@@ -199,13 +199,15 @@ for case, selected_field in cases:
             failure = str(error)
     else:
         completed = subprocess.run(command, input=sql, text=True, encoding='utf-8', capture_output=True)
-        if completed.returncode:
-            failure = completed.stderr
+        if code := completed.returncode:
+            # A native crash on Windows exits with an NTSTATUS such as 0xC0000005 and no message.
+            failure = (f'exit code {code} (0x{code & 0xFFFFFFFF:08X})\n'
+                       f'standard output:\n{completed.stdout}\nstandard error:\n{completed.stderr}')
     if expected_failure is not None:
         assert failure is not None and expected_failure in failure, (kind, function, expected_failure, failure)
         continue
     if failure is not None:
-        raise RuntimeError((kind, function, failure))
+        raise RuntimeError(f'{kind} {function}: {failure}')
     if kind != 'duckdb-python':
         lines = completed.stdout.strip().splitlines()
         if kind == 'sqlite':

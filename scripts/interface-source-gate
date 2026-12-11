@@ -195,6 +195,15 @@ stage rust-dependencies scripts/rust-dependencies
 stage rust-advisories scripts/rust-advisories
 # Seconds, and it reads every language's test harnesses, so every run makes it.
 stage test-home-test python3 scripts/test-home-test
+# An undefined name in a release script fails only where that path runs; hosted run 3 found one.
+script_names=$(cat <<'PY'
+import subprocess, sys
+files = [path for path in subprocess.check_output(['git', 'ls-files', 'scripts'], text=True).splitlines()
+         if path.endswith('.py') or open(path, 'rb').read(64).startswith(b'#!/usr/bin/env python3')]
+sys.exit(subprocess.call(['ruff', 'check', '--no-cache', '--select', 'F821', *files]))
+PY
+)
+stage script-names python3 -c "$script_names"
 if wants gate-rule; then stage gate-paths-test python3 scripts/gate-paths-test; fi
 if wants source-checkers; then stage source-checkers-test python3 scripts/source-checkers-test; fi
 stop_if_failed
