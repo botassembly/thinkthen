@@ -51,9 +51,14 @@ for (convert in list(as.character, as.integer, as.double)) {
   stopifnot(inherits(error, "error"))
 }
 stopifnot(inherits(tryCatch(ids + 1, error = identity), "error"))
-for (bad in list(1, "1e3", "1.5", " 1", "-9223372036854775809", "18446744073709551616")) {
+# Text R cannot write as a JSON integer is refused at once; the library checks the range.
+for (bad in list(1, "1e3", "1.5", " 1")) {
   condition(tt_id_integer(bad), "thinkthen_usage_error")
 }
+outside <- tt_id_integer(c("-9223372036854775809", "18446744073709551616"))
+rows <- tt_decide(details = TRUE, list(list(id = outside[[1]], body = "text"), list(id = outside[[2]], body = "text")),
+                  "Ready?", client = client)
+stopifnot(all(rows$status == "failed"), all(as.character(rows$error_code) == "record.invalid"))
 # An absent member is valid, and remains distinct from a present NULL member.
 absent <- tt_decide(details = TRUE, list(list(body = "text")), "Ready?", client = client)
 stopifnot(absent$status != "failed", is.null(absent$id[[1]]))

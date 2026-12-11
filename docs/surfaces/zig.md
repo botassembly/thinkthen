@@ -2,7 +2,7 @@
 
 ThinkThen is a classifier you call like a function. It reads text, answers one bounded question, and hands back a result you can branch on.
 
-Use Zig 0.17.0. Each ThinkThen release supports exactly one Zig version, the one in its `build.zig.zon`. Run `zig fetch --save=thinkthen https://github.com/botassembly/thinkthen/releases/download/v0.2.0/thinkthen-zig-0.2.0-linux-x86_64.tar.gz`, or name the `linux-arm64` or `macos-arm64` archive. The package includes the engine. Then import the module in `build.zig` and install the engine beside your program:
+Use Zig 0.17.0. Each ThinkThen release supports exactly one Zig version, the one in its `build.zig.zon`. Run `zig fetch --save=thinkthen https://github.com/botassembly/thinkthen/releases/download/v0.3.0/thinkthen-zig-0.3.0-linux-x86_64.tar.gz`, or name the `linux-arm64` or `macos-arm64` archive. The package includes the engine. Then import the module in `build.zig` and install the engine beside your program:
 
 ```zig
 const std = @import("std");
@@ -128,7 +128,7 @@ if (client.decide(arena, asks_refund, "Please refund my order.", &diag)) |is_ref
 }
 ```
 
-`error.Failed` reports a failed judgement, including a service failure returned for that record. The remaining `tt.Error` members keep their own meanings: usage, setup, cancellation, internal faults, allocation failure and caller-source failure are not all renamed failed judgements. The broad branch above propagates those other call errors after printing their diagnostic. No answer is read in either error branch.
+`error.Failed` reports a failed judgement, including a service failure returned for that record. The other `tt.Error` members are the other classes of error, as [Errors](#errors) lists them, and allocation and caller-source failures. The broad branch above propagates those other call errors after printing their diagnostic. No answer is read in either error branch.
 
 Not sure counts as a successful call. The result is returned and printing is safe; only its answer read can return `error.Unsure`. Printed text goes straight to the writer, with no allocation to free.
 
@@ -628,17 +628,45 @@ try stdout.interface.print("{f}\n", .{is_refund});
 
 Calling `stop.cancel()` from another thread stops every call on that client, and each returns `error.Cancelled`. A many-record call also has `call.cancel()`, which stops that one call from any thread. Close `stop` with `deinit` once no thread will use it again. The client keeps its own hold on it, so the order of the two `deinit` calls does not matter.
 
+## Any operation
+
+Every operation the library offers runs through `client.call`, including those with no function of their own on this page. Give it the request as JSON and read each result as JSON.
+
+```zig
+const Totals = struct { attempts: u64 };
+var usage_call = try client.call("{\"operation\":\"usage\"}", &diag);
+defer usage_call.deinit();
+while (try usage_call.next(&diag)) |result| {
+    const totals = try std.json.parseFromSliceLeaky(Totals, arena, result, .{ .ignore_unknown_fields = true });
+    try stdout.interface.print("{d} attempts\n", .{totals.attempts});
+}
+```
+
+`{"operation": "describe"}` lists every operation with the JSON its request takes and its results hold. Records go in the request's `records`. `next` returns `null` after the last result, and `usage_call.cancel()` stops the call from any thread. Each result's bytes belong to the library until the next `next` or `deinit`, so copy what you keep, or parse it into your arena as above.
+
 ## Errors
+
+The library gives every error one of six classes, and each class is one Zig error. The code and the message are in `diag`.
+
+| Class | What happened | Zig error |
+| --- | --- | --- |
+| The caller's mistake | A bad threshold, a closed client, or a saved question that does not fit the type you asked for | `error.Usage` |
+| A set-up problem | The client could not start, such as no API key, or the engine is not installed beside your program | `error.Setup` |
+| The backend | The service failed, refused or answered badly for the whole call | `error.Backend` |
+| A failed record | A record could not be judged, including blank input or a service failure on its own result | `error.Failed` |
+| Cancelled | `stop.cancel()` or `call.cancel()` stopped the call | `error.Cancelled` |
+| A fault in ThinkThen | Something the library did not expect | `error.Internal` |
+
+Where each shows:
 
 | What happened | Where it shows | What you get |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold | At the call | `error.Usage`, with a `usage.` code in `diag`. A list given to a one-record call, two bars given to filter, a filter or rank question in a form, and a form name that does not exist do not compile |
-| The client could not start, such as no API key | At `tt.Client.init` | `error.Usage`, with the code `usage.key-missing`. `error.Setup` when the engine is not installed beside your program |
-| The call was cancelled | At the call | `error.Cancelled` |
-| A scalar record could not be judged, including blank input or service failure on its row | At the scalar call | `error.Failed`, with code, message and HTTP status in `diag`; no result is returned |
+| A mistake in the call | At the call | `error.Usage`. A list given to a one-record call, two bars given to filter, a filter or rank question in a form, and a form name that does not exist do not compile |
+| A scalar record could not be judged | At the scalar call | `error.Failed`, with code, message and HTTP status in `diag`; no result is returned |
 | A many-record result or form entry failed | At its answer read or explicit `errIfFailed` | `error.Failed`, with its reason in `diag` and the row's `failure` |
 | A scalar annotate parent failed | At the scalar call; bulk retains the failed form | `error.Failed` |
 | An answered annotate parent contains failed entries | Call returns it; failed-entry reads or recursive `errIfFailed` report failure | `error.Failed` at that later read/check |
+| A filter's records failed | After every kept record, where `next` would return `null` | `error.Failed` once; `call.failed()` holds the failed results |
 | Allocation failed, or a custom record source could not supply input | At the operation | `error.OutOfMemory`, or `error.RecordSource` for the source API |
 | Not sure | When you read the answer | `error.Unsure` |
 | You print a result, store it, or read its `status`, `probability` or `failure` | Never | |
@@ -646,25 +674,13 @@ Calling `stop.cancel()` from another thread stops every call on that client, and
 Two error sets let you handle by meaning:
 
 - `tt.NoAnswer` is "there was no answer to read". It is `error.Unsure` or `error.Failed`, and `else |_|` on a read covers both.
-- `tt.Error` is "something went wrong". Calls return it, and it includes `error.Failed`, `error.Usage`, `error.Setup`, `error.Cancelled`, `error.Internal`, `error.OutOfMemory` and `error.RecordSource`. It never holds `error.Unsure`, because not sure is a result and not an error. So in a function that returns `tt.Error!void`, `try` on an answer read does not compile until you say what not sure should do.
+- `tt.Error` is "something went wrong". Calls return it: the six classes, `error.OutOfMemory` and `error.RecordSource`. It never holds `error.Unsure`, because not sure is a result and not an error. So in a function that returns `tt.Error!void`, `try` on an answer read does not compile until you say what not sure should do.
 
 A mistake in the read itself can't happen: each result's `answer` gives its own function's type, so there is no wrong read to call.
 
-A `tt.Diagnostic` carries `code` and `http_status`, and `{f}` prints the code's name and the message as one line, using the engine's actual diagnostic text. `diag.message()` gives the message alone. When `diag.code` is present, its `family()` groups engine codes into `usage`, `record`, `backend`, `local` and `internal`; allocation and caller-source errors need not have an engine code. A failed bulk result or entry retains the same three things in its `failure`: `code`, `message` and `http_status`. After a filter fails, `call.failed()` holds the failed results. A not-sure result carries its `probability`.
+`diag.code()` is the error's code as text, such as `usage.threshold`, written by the library; a newer library may give codes this page does not name. `diag.message()` is the library's message, `diag.http_status` the backend's status when there is one, and `{f}` prints the code and the message as one line. An engine that did not load has no code, only a message. A failed bulk result or entry keeps the same three things in its `failure`: `code`, `message` and `http_status`. A not-sure result carries its `probability`.
 
 Start every diagnostic as `.{}`. Each call clears it first. You may pass `null` where you don't want the message.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `Engine.init(allocator)` and `Result(CallResult(Answer))` | Client and three-state result |
-| `.ok.value.outcome` | A successful scalar call returns a row; failed judgements return `error.Failed` at the call. Read unsure/bulk answers through the loud read with a diagnostic |
-| `success.deinit(allocator)` per result | Arena/call ownership shown above |
-
-Keep the existing `error.Failed` and `error.Unsure` names. Shared result types, wire codes, one-element bulk calls and recursive form checks remain; the scalar parent-failure boundary changes. Existing usage/setup/authentication/cancellation classifications and diagnostic payloads are preserved.
 
 ## Ownership and freeing
 
@@ -678,15 +694,20 @@ Zig has no hidden allocations: every call that needs memory takes an allocator, 
 | `tt.Toolbox` | `tt.Toolbox.fromJson` | You, with `toolbox.deinit()`. A question selected from it borrows its text, so keep the toolbox until your last call with that question |
 | The bytes of the toolbox file | `readFileAlloc` | You, with `init.gpa.free(saved)`, any time after `fromJson` returns |
 | A many-record call | `client.decideAll` and the other `All` forms, `client.filter`, `client.rank` | You, with `call.deinit()`, which also stops it. Its bookkeeping lives in the allocator you passed |
-| `tt.Cancel` | `tt.Cancel.init` | You, with `stop.deinit()` |
+| `tt.Cancel` | `tt.Cancel.init` | You, with `stop.deinit()`. Each client and call opened with it keeps its own hold, so the order of the `deinit` calls does not matter |
+| A call from `client.call` | `client.call` | You, with `deinit`, which also stops it. Calling it twice is safe |
+| A result from `client.call`'s `next` | `next` | The library. It frees the bytes at the next `next` or at `deinit`; copy what you keep |
 | A result from a one-record call | `client.decide` and its siblings | The arena you passed. It ends when you free or reset that arena. It has no `deinit` of its own |
 | A result from `next`, a record from a filter call's `next`, and the results in `call.failed()` | A many-record call | The call. A result ends at the next `next` or at `deinit`. The failed results last until `deinit` |
 | A result from `nextInto` | A many-record call | The arena you passed |
+| The records a `tt.RecordSource` gives a call | The source's `next` | The call copies each one into the allocator you passed and frees the copy when its result arrives, or as soon as the library says it needs no more, as for a record a filter declined |
 | `tt.Span`, the slices of `tt.Name` and `tt.Relation`, a `[]const u8` choice, `detail`, `failure.message`, `id`, and a form's entries | An answer read, or a field of a result | Wherever the result lives. Never free them. They end when the result does |
 | `bool`, enum member, `std.EnumSet`, `f64` and `u64` answers, and `tt.Usage` | An answer read, or `client.usage` | Nobody. They are plain values of yours |
 | `item` | Your own record | You. A call only borrows it, so keep your records alive until the call's `deinit`, and for as long as you read `item` |
 | `tt.Diagnostic` | You declare it as `.{}`. A failing call fills it | Nobody. It keeps its text inside itself, so it outlasts the result or call that failed, and it cuts a message too long to hold |
 | Question text, kinds, rules and descriptions you pass in | You | You, any time after the call that uses them has opened |
+
+The library owns each result's bytes until the layer frees them with the library's one free function, at the next read or `deinit`. Freeing twice, or not reading a result at all, is safe on the library's side. A call's records, rows and bookkeeping come from the allocator you pass, by Zig's usual rules, so a leak-checking allocator such as `std.testing.allocator` sees them all returned. Three small allocations take no allocator: `tt.Cancel` keeps its list of calls in the C allocator and frees it when its last holder lets go, and `tt.Client.init` and a failed call's error report use a stack buffer that falls back to the page allocator when the settings or the report outgrow it, freed before they return.
 
 A result is plain data, so assigning one to another variable copies only the struct. Both copies point into the same arena, and neither is freed alone.
 

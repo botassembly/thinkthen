@@ -26,7 +26,7 @@ static void rejected(int result, int32_t code, thinkthen_error *error) {
     thinkthen_error_free(error);
 }
 
-/* The obsolete column-JSON export is replaced by a typed snapshot. This checks
+/* A SQL row stays readable through the row readers after its call is freed. This checks
  * SQL output ownership, not the canonical suite's per-function semantics. */
 static void projected(thinkthen_client *client, const char *request, int annotation) {
     thinkthen_sql_call *call = NULL;
@@ -50,29 +50,19 @@ static void projected(thinkthen_client *client, const char *request, int annotat
     } while (result != THINKTHEN_END && result >= 0);
     assert(result == THINKTHEN_END && rows == 1);
     thinkthen_sql_call_free(call);
-    thinkthen_value *value = NULL;
-    assert(thinkthen_row_values(&retained, &value, &error) == THINKTHEN_OK);
-    thinkthen_row_free(&retained);
     thinkthen_id id = {0};
-    assert(thinkthen_value_id(value, &id, &error) == THINKTHEN_OK);
+    assert(thinkthen_row_id(&retained, &id, &error) == THINKTHEN_OK);
     assert(id.kind == THINKTHEN_ID_UNSIGNED && id.unsigned_value == UINT64_MAX);
     if (annotation) {
-        size_t count = 0;
-        assert(thinkthen_value_annotation_count(value, &count, &error) == THINKTHEN_OK && count == 1);
-        thinkthen_text name = {0};
-        thinkthen_value *child = NULL;
-        assert(thinkthen_value_annotation_at(value, 0, &name, &child, &error) == THINKTHEN_OK);
-        assert(name.len == 5 && memcmp(name.data, "named", 5) == 0);
-        thinkthen_value_free(value);
-        thinkthen_status status = 0;
-        assert(thinkthen_value_status(child, &status, &error) == THINKTHEN_OK);
-        assert(status == THINKTHEN_STATUS_ANSWERED);
-        thinkthen_value_free(child);
+        thinkthen_row child = {.struct_size = sizeof child};
+        assert(thinkthen_row_answer_entry(&retained, BYTES("named"), &child, &error) == THINKTHEN_OK);
+        assert(child.status == THINKTHEN_STATUS_ANSWERED);
+        thinkthen_row_free(&child);
     } else {
         thinkthen_text choice = {0};
-        assert(thinkthen_value_choice(value, &choice, &error) == THINKTHEN_OK && choice.len != 0);
-        thinkthen_value_free(value);
+        assert(thinkthen_row_answer_choice_text(&retained, &choice, &error) == THINKTHEN_OK && choice.len != 0);
     }
+    thinkthen_row_free(&retained);
     thinkthen_error_free(&error);
 }
 
@@ -138,12 +128,9 @@ int main(int argc, char **argv) {
     } else {
         assert(result == THINKTHEN_END && rows == 1);
         assert(retained.status == THINKTHEN_STATUS_ANSWERED);
-        thinkthen_value *value = NULL;
-        assert(thinkthen_row_values(&retained, &value, &error) == THINKTHEN_OK);
         thinkthen_source source = {0};
-        assert(thinkthen_value_source(value, &source, &error) == THINKTHEN_OK);
+        assert(thinkthen_row_source(&retained, &source, &error) == THINKTHEN_OK);
         assert(source.question_identity.len != 0);
-        thinkthen_value_free(value);
     }
     thinkthen_error_free(&error);
     thinkthen_row_free(&retained);

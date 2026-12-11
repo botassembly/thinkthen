@@ -18,6 +18,7 @@
   "expected": {
     "error": "local.cancelled"
   },
+  "expected_class": "cancelled",
   "requests": 0,
   "cancelled": true,
   "not_applicable": {

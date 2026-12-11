@@ -27,7 +27,7 @@ parser.add_argument('--scope', choices=WINDOWS_SCOPES, help=argparse.SUPPRESS)
 args = parser.parse_args()
 package = args.candidate.resolve() / version() / args.target
 validate(package, args.target, args.sha)
-os.environ.setdefault('PM_JOB', 'release-' + os.environ.get('GITHUB_RUN_ID', 'qualification'))
+os.environ.setdefault('RELAY_JOB_ID', 'release-' + os.environ.get('GITHUB_RUN_ID', 'qualification'))
 failures = []
 for stream in (sys.stdout, sys.stderr):
     stream.reconfigure(errors='backslashreplace')

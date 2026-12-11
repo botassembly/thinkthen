@@ -1,0 +1,34 @@
+#!/usr/bin/env python3
+"""Refuse build and cache folders in the tracked tree.
+
+Build output was committed more than once (a Swift .build folder and an R
+__pycache__), so this check fails when any tracked path has a component named
+.build, target, node_modules, __pycache__, zig-cache, .zig-cache, zig-out or
+.gradle, or bin or obj under sdk/csharp, and prints each such path. It reads
+`git ls-files`, so it needs only git.
+"""
+from pathlib import PurePosixPath
+import subprocess
+import sys
+
+FOLDERS = {".build", "target", "node_modules", "__pycache__", "zig-cache", ".zig-cache", "zig-out", ".gradle"}
+CSHARP = {"bin", "obj"}
+
+
+def built(path):
+    parts = PurePosixPath(path).parts[:-1]
+    if FOLDERS & set(parts):
+        return True
+    return parts[:2] == ("sdk", "csharp") and bool(CSHARP & set(parts[2:]))
+
+
+def main():
+    tracked = subprocess.run(["git", "ls-files", "-z"], check=True, capture_output=True).stdout
+    found = [path for path in tracked.decode().split("\0") if path and built(path)]
+    for path in found:
+        print(f"tracked build or cache folder: {path}")
+    return 1 if found else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

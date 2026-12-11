@@ -35,10 +35,11 @@ static thinkthen_client *stub_client(thinkthen_error *error) {
 static thinkthen_question *question(thinkthen_function function, thinkthen_error *error) {
     const char *wording = function == THINKTHEN_FUNCTION_RECOGNIZE || function == THINKTHEN_FUNCTION_RELATE || function == THINKTHEN_FUNCTION_ANNOTATE ? "" : "Ready?";
     thinkthen_question *value = NULL; ok(thinkthen_question_new(function, (const char *)wording, strlen(wording), &value, error), error);
+    const char *const words[] = {"one", "two"}, *const levels[] = {"low", "high"};
     switch (function) {
-    case THINKTHEN_FUNCTION_CHOOSE: ok(thinkthen_question_add_choice(value, (const char *)"one", 3, error), error); ok(thinkthen_question_add_choice(value, (const char *)"two", 3, error), error); break;
-    case THINKTHEN_FUNCTION_TAG: ok(thinkthen_question_add_label(value, (const char *)"one", 3, error), error); break;
-    case THINKTHEN_FUNCTION_SCORE: case THINKTHEN_FUNCTION_RANK: ok(thinkthen_question_add_level(value, (const char *)"low", 3, error), error); ok(thinkthen_question_add_level(value, (const char *)"high", 4, error), error); break;
+    case THINKTHEN_FUNCTION_CHOOSE: ok(thinkthen_question_set_choices(value, words, 2, error), error); break;
+    case THINKTHEN_FUNCTION_TAG: ok(thinkthen_question_set_labels(value, words, 1, error), error); break;
+    case THINKTHEN_FUNCTION_SCORE: case THINKTHEN_FUNCTION_RANK: ok(thinkthen_question_set_levels(value, levels, 2, error), error); break;
     case THINKTHEN_FUNCTION_RECOGNIZE: ok(thinkthen_question_add_kind(value, (const char *)"person", 6, error), error); break;
     case THINKTHEN_FUNCTION_RELATE: {
         thinkthen_rule rule = {0}; rule.relation = (thinkthen_text){ (const char *)"works_for", 9 }; rule.source = (thinkthen_text){ (const char *)"person", 6 }; rule.target = (thinkthen_text){ (const char *)"organization", 12 }; rule.reads = (thinkthen_text){ (const char *)"works for", 9 }; rule.either = 1;
@@ -59,8 +60,7 @@ static void wire_one(thinkthen_client *client,thinkthen_question *question,const
 static void identity(thinkthen_client *client, thinkthen_question *question, uint8_t result[64], thinkthen_error *error) {
     thinkthen_row row = {0}; row.struct_size = sizeof(row);const thinkthen_record_input missing={sizeof missing,THINKTHEN_RECORD_MISSING,NULL,0};wire_one(client,question,&missing,&row,error);
     assert(row.status == THINKTHEN_STATUS_FAILED && row.error_code == THINKTHEN_CODE_RECORD_MISSING);
-    thinkthen_value *value = NULL; ok(thinkthen_row_values(&row, &value, error), error); thinkthen_row_free(&row);
-    thinkthen_source source = {0}; ok(thinkthen_value_source(value, &source, error), error); assert(source.question_identity.len == 64); memcpy(result, source.question_identity.data, 64); thinkthen_value_free(value);
+    thinkthen_source source = {0}; ok(thinkthen_row_source(&row, &source, error), error); assert(source.question_identity.len == 64); memcpy(result, source.question_identity.data, 64); thinkthen_row_free(&row);
 }
 static void builders_and_prefixes(void) {
     thinkthen_error error = {0}; error.struct_size = sizeof(error); thinkthen_client *client = stub_client(&error);
@@ -86,7 +86,7 @@ static void builders_and_prefixes(void) {
     thinkthen_question *rank = question(THINKTHEN_FUNCTION_RANK, &error); uint8_t before[64], after[64]; identity(client, rank, before, &error);
     thinkthen_toolbox *toolbox = NULL; ok(thinkthen_toolbox_new(&toolbox, &error), &error); ok(thinkthen_toolbox_insert(toolbox, (const char *)"priority", 8, rank, &error), &error);
     rejected(thinkthen_toolbox_insert(toolbox, (const char *)"priority", 8, rank, &error), THINKTHEN_CODE_USAGE_NAME, &error);
-    ok(thinkthen_question_add_level(rank, (const char *)"third", 5, &error), &error); thinkthen_question_free(rank);
+    const char *const three[] = {"low", "high", "third"}; ok(thinkthen_question_set_levels(rank, three, 3, &error), &error); thinkthen_question_free(rank);
     thinkthen_question *selected = NULL; rejected(thinkthen_toolbox_select(toolbox, (const char *)"absent", 6, &selected, &error), THINKTHEN_CODE_USAGE_NAME, &error); assert(selected == NULL);
     ok(thinkthen_toolbox_select(toolbox, (const char *)"priority", 8, &selected, &error), &error); thinkthen_toolbox_free(toolbox);
     identity(client, selected, after, &error); assert(memcmp(before, after, 64) == 0);
@@ -117,9 +117,7 @@ static void builders_and_prefixes(void) {
     ok(thinkthen_question_new(THINKTHEN_FUNCTION_CHOOSE, (const char *)"Ready?", 6, &incomplete, &error), &error);
     thinkthen_row row = {0}; row.struct_size = sizeof(row);
     rejected(thinkthen_run_one(client, incomplete, NULL, 0, THINKTHEN_RECORD_MISSING, &row, &error), THINKTHEN_CODE_USAGE_QUESTION, &error);
-    ok(thinkthen_question_add_choice(incomplete, (const char *)"one", 3, &error), &error);
-    rejected(thinkthen_run_one(client, incomplete, NULL, 0, THINKTHEN_RECORD_MISSING, &row, &error), THINKTHEN_CODE_USAGE_QUESTION, &error);
-    ok(thinkthen_question_add_choice(incomplete, (const char *)"two", 3, &error), &error);
+    const char *const choices[] = {"one", "two"}; ok(thinkthen_question_set_choices(incomplete, choices, 2, &error), &error);
     const thinkthen_record_input missing = {sizeof missing, THINKTHEN_RECORD_MISSING, NULL, 0};
     wire_one(client, incomplete, &missing, &row, &error);
     assert(row.function == THINKTHEN_FUNCTION_CHOOSE); thinkthen_row_free(&row); thinkthen_question_free(incomplete);
@@ -127,29 +125,27 @@ static void builders_and_prefixes(void) {
 }
 
 static void finite_inputs(void) {
-    const char *request = "{\"question\":{\"function\":\"decide\",\"question\":\"Ready?\"}}";
     thinkthen_error error = {0}; error.struct_size = sizeof(error);
     thinkthen_client *client = stub_client(&error);
+    thinkthen_question *ready = question(THINKTHEN_FUNCTION_DECIDE, &error), *bad_question = NULL;
     thinkthen_call *call = NULL;
     /* Admission errors win before descriptor access. */
-    const char *bad_question = "{\"question\":{\"function\":\"choose\",\"question\":\"Which?\"}}";
-    rejected(thinkthen_call_open_records_json(client, (const char *)bad_question, strlen(bad_question), NULL, 1, 0, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_QUESTION, &error);
-    assert(call == NULL);
-    const char *competing = "{\"question\":{\"function\":\"decide\",\"question\":\"Ready?\"},\"records\":[\"x\"]}";
-    rejected(thinkthen_call_open_records_json(client, (const char *)competing, strlen(competing), NULL, 1, 0, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
-    rejected(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), NULL, 1, sizeof(thinkthen_record_input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
+    ok(thinkthen_question_new(THINKTHEN_FUNCTION_CHOOSE, (const char *)"Which?", 6, &bad_question, &error), &error);
+    rejected(thinkthen_call_open_records_question(client, bad_question, NULL, NULL, 1, 0, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_QUESTION, &error);
+    assert(call == NULL); thinkthen_question_free(bad_question);
+    rejected(thinkthen_call_open_records_question(client, ready, NULL, NULL, 1, sizeof(thinkthen_record_input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
     /* A size-only prefix must be rejected without reading its absent fields. */
     uint32_t prefix = sizeof(prefix);
-    rejected(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), (const thinkthen_record_input *)&prefix, 1, sizeof(thinkthen_record_input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
+    rejected(thinkthen_call_open_records_question(client, ready, NULL, (const thinkthen_record_input *)&prefix, 1, sizeof(thinkthen_record_input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
     thinkthen_record_input input = { sizeof(input), THINKTHEN_RECORD_TEXT, NULL, 0 };
-    rejected(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), &input, 1, sizeof(input) - 1, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
-    rejected(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), &input, SIZE_MAX, sizeof(input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
+    rejected(thinkthen_call_open_records_question(client, ready, NULL, &input, 1, sizeof(input) - 1, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
+    rejected(thinkthen_call_open_records_question(client, ready, NULL, &input, SIZE_MAX, sizeof(input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
     input.struct_size++;
-    rejected(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), &input, 1, sizeof(input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
+    rejected(thinkthen_call_open_records_question(client, ready, NULL, &input, 1, sizeof(input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_ABI, &error);
     input.struct_size = sizeof(input); input.kind = UINT32_MAX;
-    rejected(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), &input, 1, sizeof(input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_RECORD_KIND, &error);
+    rejected(thinkthen_call_open_records_question(client, ready, NULL, &input, 1, sizeof(input), THINKTHEN_OFFSET_CODE_POINTS, &call, &error), THINKTHEN_CODE_USAGE_RECORD_KIND, &error);
     assert(call == NULL);
-    ok(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), NULL, 0, 0, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), &error);
+    ok(thinkthen_call_open_records_question(client, ready, NULL, NULL, 0, 0, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), &error);
     thinkthen_row row = {0}; row.struct_size = sizeof(row);
     assert(thinkthen_call_next(call, &row, &error) == THINKTHEN_END); thinkthen_call_free(call);
     /* Extended, unaligned slots and their bytes are copied before return. */
@@ -161,33 +157,31 @@ static void finite_inputs(void) {
         input = (thinkthen_record_input){ stride, kinds[i], i == 1 ? json : NULL, i == 1 ? sizeof(json) - 1 : 0 };
         memcpy(slots + 1 + i * stride, &input, sizeof(input));
     }
-    ok(thinkthen_call_open_records_json(client, (const char *)request, strlen(request), (const thinkthen_record_input *)(slots + 1), count, stride, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), &error);
+    ok(thinkthen_call_open_records_question(client, ready, NULL, (const thinkthen_record_input *)(slots + 1), count, stride, THINKTHEN_OFFSET_CODE_POINTS, &call, &error), &error);
     memset(slots, 0, sizeof(slots)); memset(json, '!', sizeof(json)); thinkthen_client_free(client);
     for (size_t i = 0; i < count; i++) {
         ok(thinkthen_call_next(call, &row, &error), &error); assert(row.position == i + 1);
         if (i == 1) assert(row.status != THINKTHEN_STATUS_FAILED);
         else assert(row.status == THINKTHEN_STATUS_FAILED && row.error_code == (i == 0 ? THINKTHEN_CODE_RECORD_EMPTY : i == 2 ? THINKTHEN_CODE_RECORD_MISSING : THINKTHEN_CODE_RECORD_INVALID));
         if (i == 1) {
-            thinkthen_value *value = NULL; thinkthen_id id = {0};
-            ok(thinkthen_row_values(&row, &value, &error), &error); ok(thinkthen_value_id(value, &id, &error), &error);
-            assert(id.kind == THINKTHEN_ID_UNSIGNED && id.unsigned_value == UINT64_MAX); thinkthen_value_free(value);
+            thinkthen_id id = {0}; ok(thinkthen_row_id(&row, &id, &error), &error);
+            assert(id.kind == THINKTHEN_ID_UNSIGNED && id.unsigned_value == UINT64_MAX);
         }
         thinkthen_row_free(&row);
     }
-    assert(thinkthen_call_next(call, &row, &error) == THINKTHEN_END); thinkthen_call_free(call);
+    assert(thinkthen_call_next(call, &row, &error) == THINKTHEN_END); thinkthen_call_free(call); thinkthen_question_free(ready);
     /* Conversion errors own their message and respect the supplied prefix. */
     struct { thinkthen_error error; uint64_t tail; } extended = {0};
     extended.error.struct_size = sizeof(extended); extended.tail = UINT64_C(0x7a3bd8e1);
-    assert(thinkthen_settings_conversion_error(&extended.error) < 0);
-    assert(extended.error.code == THINKTHEN_CODE_USAGE_SETTINGS && extended.error.message.len > 0);
+    assert(thinkthen_question_conversion_error(&extended.error) < 0);
+    assert(extended.error.code == THINKTHEN_CODE_USAGE_QUESTION && extended.error.message.len > 0);
     assert(extended.tail == UINT64_C(0x7a3bd8e1)); thinkthen_error_free(&extended.error); thinkthen_error_free(&extended.error);
     assert(extended.error.struct_size == sizeof(extended) && extended.error.message.data == NULL);
     rejected(thinkthen_question_conversion_error(&error), THINKTHEN_CODE_USAGE_QUESTION, &error);
     _Alignas(thinkthen_error) struct { uint32_t size; uint32_t guard; } short_error = { sizeof(uint32_t), UINT32_C(0x8e5a12b7) };
-    assert(thinkthen_settings_conversion_error((thinkthen_error *)&short_error) < 0);
     assert(thinkthen_question_conversion_error((thinkthen_error *)&short_error) < 0);
     assert(short_error.guard == UINT32_C(0x8e5a12b7));
-    assert(thinkthen_settings_conversion_error(NULL) < 0);
+    assert(thinkthen_question_conversion_error(NULL) < 0);
     thinkthen_error_free(&error);
 }
 
@@ -197,15 +191,15 @@ static int named_fixture(int argc, char **argv) {
     assert(argc == 10);
     const char *mode = argv[1];
     thinkthen_error error = {0}; error.struct_size = sizeof(error);
-    thinkthen_client *client = NULL;
-    ok(thinkthen_client_open_json((const char *)argv[2], strlen(argv[2]), &client, &error), &error);
+    thinkthen_client *client = NULL; thinkthen_settings *settings = NULL;
+    ok(thinkthen_settings_from_json((const char *)argv[2], strlen(argv[2]), &settings, &error), &error);
+    ok(thinkthen_client_open(settings, &client, &error), &error); thinkthen_settings_free(settings);
     thinkthen_function function = strcmp(argv[3], "choose") == 0 ? THINKTHEN_FUNCTION_CHOOSE : THINKTHEN_FUNCTION_RANK;
     thinkthen_question *question = NULL;
     ok(thinkthen_question_new(function, (const char *)argv[4], strlen(argv[4]), &question, &error), &error);
-    for (int i = 5; i <= 6; i++) {
-        if (function == THINKTHEN_FUNCTION_CHOOSE) ok(thinkthen_question_add_choice(question, (const char *)argv[i], strlen(argv[i]), &error), &error);
-        else ok(thinkthen_question_add_level(question, (const char *)argv[i], strlen(argv[i]), &error), &error);
-    }
+    const char *const *words = (const char *const *)&argv[5];
+    if (function == THINKTHEN_FUNCTION_CHOOSE) ok(thinkthen_question_set_choices(question, words, 2, &error), &error);
+    else ok(thinkthen_question_set_levels(question, words, 2, &error), &error);
     if (function == THINKTHEN_FUNCTION_RANK) ok(thinkthen_question_set_top(question, 1, &error), &error);
     if (strcmp(mode, "selected") == 0) {
         thinkthen_toolbox *toolbox = NULL; thinkthen_question *selected = NULL;
@@ -235,14 +229,11 @@ static int named_fixture(int argc, char **argv) {
             else thinkthen_call_end_input(call);
         } else {
             ok(status, &error);
-            thinkthen_value *value = NULL;
-            ok(thinkthen_row_values(&row, &value, &error), &error);
             thinkthen_text projected_name = {0};
-            ok(thinkthen_value_source_name(value, &projected_name, &error), &error);
+            ok(thinkthen_row_source_name(&row, &projected_name, &error), &error);
             assert((projected_name.data != NULL) == (execution_name != NULL));
             if (execution_name) assert(projected_name.len == execution_name->len);
-            thinkthen_value_free(value);
-            thinkthen_buffer json={0};ok(thinkthen_row_host_json(&row,&json,&error),&error);
+            thinkthen_buffer json={0};ok(thinkthen_row_to_json(&row,&json,&error),&error);
             fwrite(json.data,1,json.len,stdout);putchar('\n');thinkthen_buffer_free(&json); thinkthen_row_free(&row);
         }
     }
@@ -252,61 +243,48 @@ static int named_fixture(int argc, char **argv) {
 static void opaque_settings_snapshots(void) {
     thinkthen_error error = {0}; error.struct_size = sizeof(error);
     const char *json = "{\"backend\":\"openai\",\"retry\":{\"max_retries\":0}}";
-    thinkthen_settings *settings = NULL, *key = NULL, *copy = NULL;
+    thinkthen_settings *settings = NULL, *key = NULL;
     ok(thinkthen_settings_from_json((const char *)json, strlen(json), &settings, &error), &error);
     ok(thinkthen_settings_new(&key, &error), &error);
     ok(thinkthen_settings_set_api_key(key, (const char *)"opaque-canary", 13, &error), &error);
     ok(thinkthen_settings_copy_api_key(settings, key, &error), &error);
-    ok(thinkthen_settings_clone(settings, &copy, &error), &error);
-    thinkthen_settings_free(settings); thinkthen_settings_free(key);
+    thinkthen_settings_free(key);
     thinkthen_client *client = NULL;
-    ok(thinkthen_client_open(copy, &client, &error), &error);
+    ok(thinkthen_client_open(settings, &client, &error), &error);
     thinkthen_client_free(client);
     ok(thinkthen_settings_new(&key, &error), &error);
-    ok(thinkthen_settings_copy_api_key(copy, key, &error), &error);
-    rejected(thinkthen_client_open(copy, &client, &error), THINKTHEN_CODE_USAGE_KEY_MISSING, &error);
-    thinkthen_settings_free(copy); thinkthen_settings_free(key); thinkthen_error_free(&error);
+    ok(thinkthen_settings_copy_api_key(settings, key, &error), &error);
+    rejected(thinkthen_client_open(settings, &client, &error), THINKTHEN_CODE_USAGE_KEY_MISSING, &error);
+    thinkthen_settings_free(settings); thinkthen_settings_free(key); thinkthen_error_free(&error);
 }
 
 /* Input helper snapshots stay independent, and finite named inputs keep failed rows. */
 static void input_helpers(void) {
     thinkthen_error error = {.struct_size = sizeof error};
     thinkthen_client *client = stub_client(&error);
-    const char definition[] = "{\"function\":\"choose\",\"question\":\"Which?\",\"choices\":[\"red\",\"blue\"]}";
+    const char toolbox_json[] = "{\"entries\":{\"color\":{\"question\":{\"function\":\"choose\",\"question\":\"Which?\",\"choices\":[\"red\",\"blue\"]}},\"rank\":{\"question\":{\"function\":\"rank\",\"question\":\"How much?\",\"levels\":[\"low\",\"high\"]}}}}";
+    thinkthen_toolbox *toolbox = NULL;
+    ok(thinkthen_toolbox_from_json((const char *)toolbox_json, sizeof toolbox_json - 1, &toolbox, &error), &error);
     thinkthen_question *original = NULL, *copy = NULL;
-    ok(thinkthen_question_from_json((const char *)definition, sizeof definition - 1, &original, &error), &error);
+    ok(thinkthen_toolbox_select(toolbox, (const char *)"color", 5, &original, &error), &error);
     ok(thinkthen_question_clone(original, &copy, &error), &error);
     thinkthen_question_free(original);
-    const char toolbox_json[] = "{\"color\":{\"function\":\"choose\",\"question\":\"Which?\",\"choices\":[\"red\",\"blue\"]},\"rank\":{\"function\":\"rank\",\"question\":\"How much?\",\"levels\":[\"low\",\"high\"]}}";
-    thinkthen_toolbox *toolbox = NULL;
-    ok(thinkthen_toolbox_from_definitions_json((const char *)toolbox_json, sizeof toolbox_json - 1, &toolbox, &error), &error);
-    thinkthen_buffer saved = {0}, definitions = {0};
+    thinkthen_buffer saved = {0};
     ok(thinkthen_toolbox_to_json(toolbox, &saved, &error), &error);
     thinkthen_toolbox_free(toolbox); toolbox = NULL;
     ok(thinkthen_toolbox_from_json((const char *)saved.data, saved.len, &toolbox, &error), &error);
     thinkthen_buffer_free(&saved);
-    ok(thinkthen_toolbox_definitions_json(toolbox, &definitions, &error), &error);
-    thinkthen_toolbox *hydrated = NULL;
-    ok(thinkthen_toolbox_from_definitions_json((const char *)definitions.data, definitions.len, &hydrated, &error), &error);
-    thinkthen_buffer_free(&definitions);
-    thinkthen_toolbox_free(toolbox); toolbox = hydrated;
     thinkthen_question *rank_snapshot = NULL;
     ok(thinkthen_toolbox_select_as(toolbox, (const char *)"rank", 4, THINKTHEN_FUNCTION_RANK, &rank_snapshot, &error), &error);
     thinkthen_question_free(rank_snapshot);
     thinkthen_question *selected = NULL;
-    rejected(thinkthen_toolbox_select_as(toolbox, (const char *)"color", 5, THINKTHEN_FUNCTION_DECIDE, &selected, &error), THINKTHEN_CODE_USAGE_NAME, &error);
+    rejected(thinkthen_toolbox_select_as(toolbox, (const char *)"color", 5, THINKTHEN_FUNCTION_DECIDE, &selected, &error), THINKTHEN_CODE_USAGE_FUNCTION, &error);
     assert(selected == NULL);
     ok(thinkthen_toolbox_select_as(toolbox, (const char *)"color", 5, THINKTHEN_FUNCTION_CHOOSE, &selected, &error), &error);
     thinkthen_toolbox_free(toolbox);
     uint32_t selected_function = 0;
     ok(thinkthen_question_function(selected, &selected_function, &error), &error);
     assert(selected_function == THINKTHEN_FUNCTION_CHOOSE);
-    thinkthen_buffer question_json = {0};
-    ok(thinkthen_question_to_json(selected, &question_json, &error), &error);
-    thinkthen_question *reloaded = NULL;
-    ok(thinkthen_question_from_json((const char *)question_json.data, question_json.len, &reloaded, &error), &error);
-    thinkthen_buffer_free(&question_json);
-    thinkthen_question_free(selected); selected = reloaded;
     uint8_t selected_identity[64], copied_identity[64];
     identity(client, selected, selected_identity, &error);
     identity(client, copy, copied_identity, &error);
@@ -330,21 +308,23 @@ static void input_helpers(void) {
         assert(row.status == (i == 1 ? THINKTHEN_STATUS_FAILED : THINKTHEN_STATUS_ANSWERED));
         if (i == 1) assert(row.error_code == THINKTHEN_CODE_RECORD_MISSING);
         if (i==2) {thinkthen_id id={0};ok(thinkthen_row_id(&row,&id,&error),&error);assert(id.kind==THINKTHEN_ID_UNSIGNED && id.unsigned_value==UINT64_MAX);}
-        thinkthen_value *value = NULL;
-        ok(thinkthen_row_values(&row, &value, &error), &error);
         thinkthen_text actual_name = {0};
-        ok(thinkthen_value_source_name(value, &actual_name, &error), &error);
+        ok(thinkthen_row_source_name(&row, &actual_name, &error), &error);
         assert(actual_name.len == 9 && memcmp(actual_name.data, "execution", 9) == 0);
-        thinkthen_value_free(value);
         thinkthen_row_free(&row);
     }
     thinkthen_row terminal = {.struct_size = sizeof terminal};
     assert(thinkthen_call_next(call, &terminal, &error) == THINKTHEN_END);
     thinkthen_call_free(call);
     thinkthen_row_free(&terminal);
-    rejected(thinkthen_question_from_json((const char *)"{}", 2, &original, &error), THINKTHEN_CODE_USAGE_QUESTION, &error);
-    rejected(thinkthen_cancelled_error(&error), THINKTHEN_CODE_LOCAL_CANCELLED, &error);
-    assert(error.message.data == NULL);
+}
+
+/* A saved question, read as a toolbox entry of its own. */
+static thinkthen_question *saved_question(const char *definition, thinkthen_error *error) {
+    char saved[512]; assert((size_t)snprintf(saved, sizeof saved, "{\"entries\":{\"q\":{\"question\":%s}}}", definition) < sizeof saved);
+    thinkthen_toolbox *toolbox = NULL; thinkthen_question *result = NULL;
+    ok(thinkthen_toolbox_from_json(saved, THINKTHEN_NUL_TERMINATED, &toolbox, error), error);
+    ok(thinkthen_toolbox_select(toolbox, (const char *)"q", 1, &result, error), error); thinkthen_toolbox_free(toolbox); return result;
 }
 
 /* Canonical meanings survive admission, independent clones and native execution. */
@@ -361,14 +341,14 @@ static void answer_meanings(void) {
     thinkthen_error error = {.struct_size = sizeof error};
     thinkthen_client *client = stub_client(&error);
     for (size_t i = 0; i < sizeof definitions / sizeof definitions[0]; ++i) {
-        thinkthen_question *original = NULL, *copy = NULL;
-        ok(thinkthen_question_from_json((const char *)definitions[i], strlen(definitions[i]), &original, &error), &error);
+        thinkthen_question *original = saved_question(definitions[i], &error), *copy = NULL;
         uint8_t before[64], after[64];
         identity(client, original, before, &error);
         ok(thinkthen_question_clone(original, &copy, &error), &error);
         thinkthen_question_free(original);
-        thinkthen_buffer encoded = {0};
-        ok(thinkthen_question_to_json(copy, &encoded, &error), &error);
+        thinkthen_toolbox *toolbox = NULL; thinkthen_buffer encoded = {0};
+        ok(thinkthen_toolbox_new(&toolbox, &error), &error); ok(thinkthen_toolbox_insert(toolbox, (const char *)"q", 1, copy, &error), &error);
+        ok(thinkthen_toolbox_to_json(toolbox, &encoded, &error), &error); thinkthen_toolbox_free(toolbox);
         const char marker[] = "safe to proceed";
         int found = 0;
         for (size_t pos = 0; pos + sizeof marker - 1 <= encoded.len; ++pos)
@@ -412,7 +392,6 @@ int main(int argc, char **argv) {
     assert(!thinkthen_abi_compatible(THINKTHEN_ABI_VERSION, THINKTHEN_ABI_VERSION - 1));
     assert(!thinkthen_abi_compatible(THINKTHEN_ABI_VERSION + 1, THINKTHEN_ABI_VERSION));
     assert(!thinkthen_abi_compatible(THINKTHEN_ABI_VERSION, THINKTHEN_ABI_VERSION + (1u << 16)));
-    for (size_t index = 0; index < thinkthen_code_count(); index++) assert(thinkthen_code_name(thinkthen_code_at(index)) != NULL);
     assert(thinkthen_version()[0] != '\0');
     assert(strcmp(thinkthen_code_name(THINKTHEN_CODE_RECORD_MISSING), "record.missing") == 0);
     thinkthen_error error = {0}; error.struct_size = sizeof(error);
@@ -435,12 +414,10 @@ int main(int argc, char **argv) {
     assert(result.row.position == 1);
     assert(result.row.error_code == THINKTHEN_CODE_RECORD_MISSING);
     assert(isnan(result.row.probability));
-    thinkthen_value *value = NULL;
-    ok(thinkthen_row_values(&result.row, &value, &error), &error);
     thinkthen_source source = {0};
-    ok(thinkthen_value_source(value, &source, &error), &error);
+    ok(thinkthen_row_source(&result.row, &source, &error), &error);
     assert(source.backend == THINKTHEN_BACKEND_STUB);
-    assert(source.question_identity.len == 64);
+    assert(source.question_identity.len == 64 && source.question_identity.data[0] != 0);
     thinkthen_question_free(question);
     thinkthen_client_free(client);
     assert(result.row.private_data != NULL);
@@ -474,9 +451,6 @@ int main(int argc, char **argv) {
         result.row.error_code = invalid_codes[i];
         rejected(thinkthen_row_to_json(&result.row, &saved, &error), THINKTHEN_CODE_USAGE_ABI, &error);
         assert(saved.data == NULL && saved.len == 0);
-        thinkthen_value *invalid_value = NULL;
-        rejected(thinkthen_row_values(&result.row, &invalid_value, &error), THINKTHEN_CODE_USAGE_ABI, &error);
-        assert(invalid_value == NULL);
     }
     result.row.error_code = original_code;
     ok(thinkthen_row_to_json(&result.row, &saved, &error), &error);
@@ -487,15 +461,6 @@ int main(int argc, char **argv) {
     thinkthen_row_free(&result.row);
     assert(result.row.struct_size == sizeof(result));
     assert(result.tail == UINT64_C(0x53cd8b02a17f9406));
-    thinkthen_status status = 0;
-    ok(thinkthen_value_status(value, &status, &error), &error);
-    assert(status == THINKTHEN_STATUS_FAILED);
-    thinkthen_error failure = {0}; failure.struct_size = sizeof(failure);
-    ok(thinkthen_value_error(value, &failure, &error), &error);
-    assert(failure.code == THINKTHEN_CODE_RECORD_MISSING);
-    thinkthen_error_free(&failure);
-    assert(source.question_identity.data[0] != 0);
-    thinkthen_value_free(value);
     thinkthen_error_free(&error);
     thinkthen_error_free(&error);
     assert(error.struct_size == sizeof(error));

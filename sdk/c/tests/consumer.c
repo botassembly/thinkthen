@@ -16,6 +16,10 @@ int main(int argc, char **argv) {
         admission(argv[1] + 10, argv[2]);
         return 0;
     }
+    if (argc >= 5 && strcmp(argv[1], "toolbox-select") == 0) {
+        toolbox_select(argc, argv);
+        return 0;
+    }
     if (argc == 3 && strcmp(argv[1], "toolbox-invalid") == 0) {
         admission("toolbox", argv[2]);
         return 0;

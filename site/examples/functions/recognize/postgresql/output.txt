@@ -1,3 +1,0 @@
-position,msg_id,status,name,kind
-1,1,answered,Morgan,person
-1,1,answered,Example Group,organization

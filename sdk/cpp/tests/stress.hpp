@@ -8,7 +8,7 @@ static int stress_main(int argc, char** argv) {
     const auto count = std::stoull(argv[3]);
     const bool cancel = std::string{argv[1]} == "stress-cancel";
     auto records_for = [&](std::size_t offset) {
-        std::vector<tt::owned_record> records;
+        std::vector<tt::record> records;
         for (std::size_t i = 0; i < count; ++i)
             records.push_back(tt::json_record(json{{"id", "record-" + std::to_string(offset + i)}, {"body", "record " + std::to_string(offset + i)}}));
         return records;

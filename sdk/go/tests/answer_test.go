@@ -4,8 +4,6 @@ import (
 	"context"
 	"errors"
 	tt "github.com/botassembly/thinkthen/sdk/go/thinkthen"
-	"reflect"
-	"slices"
 	"testing"
 )
 
@@ -41,7 +39,7 @@ func TestAnswerNeverSilencesUncertainty(t *testing.T) {
 	if _, err := tt.Answer(c.Decide(ctx, q, "evidence")); !errors.Is(err, tt.ErrUnsure) {
 		t.Fatalf("one-line not sure hidden: %v", err)
 	}
-	if _, err := tt.Answer(c.Decide(ctx, tt.DecideQuestion{Question: "Ready?"}, any(nil))); !errors.Is(err, tt.CodeRecordMissing) || !errors.Is(err, tt.ErrRecord) {
+	if _, err := tt.Answer(c.Decide(ctx, tt.DecideQuestion{Question: "Ready?"}, any(nil))); !errors.Is(err, tt.Code("record.missing")) || !errors.Is(err, tt.ErrRecord) {
 		t.Fatalf("record error hidden: %v", err)
 	}
 	original := errors.New("call admission")
@@ -62,41 +60,5 @@ func TestAnswerNeverSilencesUncertainty(t *testing.T) {
 	}
 	if _, err := tt.Answer(annotations.Decide("ready")); !errors.Is(err, tt.ErrUnsure) {
 		t.Fatalf("child not sure hidden: %v", err)
-	}
-}
-
-// Feature: filtering drops unkept rows while keeping failed records in sequence.
-func TestKeptFilterAndFullRows(t *testing.T) {
-	c := apiClientFor(t, tt.Config{Backend: tt.Stub})
-	ctx := context.Background()
-	records := []any{"first", nil, "last"}
-	checks := collect(t, c.DecideAll(ctx, tt.DecideQuestion{Question: "Ready?"}, slices.Values(records)))
-	var want, got []any
-	for _, row := range checks {
-		if row.IsAnswered() {
-			yes, err := row.Answer()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if yes {
-				want = append(want, row.Item())
-			}
-		}
-	}
-	var final *tt.FilterError[any]
-	for item, err := range c.Filter(ctx, tt.FilterQuestion{Question: "Ready?"}, slices.Values(records)) {
-		if err != nil {
-			if !errors.As(err, &final) || !errors.Is(err, tt.CodeRecordMissing) {
-				t.Fatal(err)
-			}
-		} else {
-			if final != nil {
-				t.Fatal("kept item after error")
-			}
-			got = append(got, item)
-		}
-	}
-	if !reflect.DeepEqual(got, want) || final == nil || len(final.Rows) != 1 || final.Rows[0].Position() != 2 || final.Rows[0].Item() != nil {
-		t.Fatalf("filter lost records: %v %v", got, final)
 	}
 }

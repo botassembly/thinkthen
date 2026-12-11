@@ -11,28 +11,23 @@ import kotlinx.serialization.Serializable
 
 @Serializable private data class RankTicket(val id: Int, val body: String)
 
-// Feature: take stops upstream even when it suspends before its next handoff.
+// Feature: take stops upstream while it waits to hand over its next record.
+// A row reaches the collector only once the library is given the next record or the end, so the input keeps going.
 private suspend fun earlyStop() = coroutineScope {
-    val entered = CompletableDeferred<Unit>()
     val stopped = CompletableDeferred<Unit>()
     var produced = 0
     ThinkThen { backend = Backend.STUB; batch = 1 }.use { client ->
         val records = flow {
-            try {
-                produced++
-                emit("alpha")
-                entered.complete(Unit)
-                awaitCancellation()
-            } finally { stopped.complete(Unit) }
+            try { repeat(1000) { produced++; emit("record $it") } }
+            finally { stopped.complete(Unit) }
         }
-        val rows = client.decideStream("Ready?", records)
-            .onEach { entered.await() }.take(1).toList()
-        check(rows.size == 1 && produced == 1)
+        val rows = client.decideStream("Ready?", records).take(1).toList()
+        check(rows.size == 1 && produced < 1000) { "take(1) drained the input: $produced records" }
         stopped.await()
     }
 }
 
-// Feature: cancelling an input wait cancels the structured producer job.
+// Feature: cancelling a stream while it waits for input returns promptly and cancels the producer.
 private suspend fun blockedInput() = coroutineScope {
     val entered = CompletableDeferred<Unit>()
     val stopped = CompletableDeferred<Unit>()
@@ -44,7 +39,9 @@ private suspend fun blockedInput() = coroutineScope {
             }).collect()
         }
         entered.await()
+        val start = System.nanoTime()
         collector.cancelAndJoin()
+        check(System.nanoTime() - start < 2_000_000_000L) { "Cancelling a stream waiting for input was slow" }
         check(collector.isCancelled)
         stopped.await()
     }
@@ -63,7 +60,7 @@ private suspend fun exceptionCleanup() = coroutineScope {
         val downstream = IllegalArgumentException("downstream consumer marker")
         try {
             client.decideStream("Ready?", flow {
-                try { emit("alpha"); entered.complete(Unit); awaitCancellation() }
+                try { emit("alpha"); entered.complete(Unit); repeat(1000) { emit("record $it") } }
                 finally { stopped.complete(Unit) }
             }).collect { entered.await(); throw downstream }
             error("Expected downstream exception")
@@ -262,7 +259,89 @@ private suspend fun callerDispatcher() {
     }
 }
 
-fun main(args: Array<String>) = runBlocking {
+// Feature: records the caller holds go to the library whole, so a collector that pauses pays for no extra batches.
+private suspend fun heldRecordsFillEveryBatch() {
+    Fixture.guide("yes").use { fixture ->
+        ThinkThen { backend = Backend.SYSTEMONE; url = fixture.url; apiKey = ApiKey("loopback-only"); batch = 20; retry = RetryPolicy(0, 0.milliseconds, 60000.milliseconds) }.use { client ->
+            var read = 0
+            client.decideStream("Ready?", List(200) { "record $it" }).collect {
+                // Longer than the library's idle wait for more input.
+                if (read++ % 20 == 0) delay(150)
+            }
+            check(read == 200) { "Held records lost rows: $read" }
+            check(fixture.command("count") == "10") { "200 held records in batches of 20 made ${fixture.command("count")} requests" }
+        }
+    }
+}
+
+// Feature: a backend that refuses the whole call gives BackendException, not a failed record.
+private suspend fun rejectedKeyIsBackend(directory: Path) {
+    Fixture.case(directory.resolve("decide-rejected-key.json")).use { fixture ->
+        ThinkThen { backend = Backend.SYSTEMONE; url = fixture.url; apiKey = ApiKey("loopback-only"); retry = RetryPolicy(0, 0.milliseconds, 60000.milliseconds) }.use { client ->
+            try { client.decide("Ready?", "evidence"); error("A rejected key was answered") }
+            catch (failure: BackendException) { check(failure.code == "backend.status" && failure.httpStatus == 401) { "$failure" } }
+        }
+    }
+}
+
+/** An audit of [count] answered rows, which the library runs to the end once it starts. */
+internal fun auditRequest(source: Source, count: Int): JsonObject = buildJsonObject {
+    put("operation", "audit")
+    putJsonObject("manifest") {
+        put("version", 1)
+        putJsonObject("question") { put("function", "decide"); put("question", "Ready?") }
+        put("name", JsonNull); put("question_identity", source.questionIdentity); put("function", "decide")
+        put("backend", "stub"); put("model", source.model); put("input_representation", "text/v1"); put("offset_unit", "utf16")
+        putJsonArray("expected_cases") { for (case in 1..count) add(case) }
+    }
+    putJsonArray("rows") {
+        for (case in 1..count) addJsonObject {
+            put("function", "decide"); put("position", case); put("id", case)
+            putJsonObject("source") { put("question_identity", source.questionIdentity); put("backend", "stub"); put("model", source.model) }
+            put("status", "answered"); put("answer", true); put("probability", 0.9)
+        }
+    }
+    putJsonArray("key") {
+        for (case in 1..count) addJsonObject { put("case_id", case); put("question_identity", source.questionIdentity); put("gold", case % 2 == 0) }
+    }
+}
+
+// Feature: cancelling a Flow whose audit still runs leaves the collector's thread to other coroutines.
+private suspend fun cancellingBusyAudit() = coroutineScope {
+    ThinkThen { backend = Backend.STUB }.use { client ->
+        val source = requireNotNull(client.decide("Ready?", "ready").source)
+        val collector = launch { client.call(auditRequest(source, 100_000)).collect() }
+        // The client counts the audit once it runs, after the request is read.
+        val deadline = System.nanoTime() + 120_000_000_000L
+        while (client.usage.activeCalls == 0UL) {
+            check(collector.isActive) { "the read ended before the audit ran" }
+            check(System.nanoTime() < deadline) { "the audit did not start in two minutes" }
+            delay(5)
+        }
+        var longest = 0L
+        val ticker = launch {
+            var last = System.nanoTime()
+            while (true) { delay(1); val now = System.nanoTime(); longest = maxOf(longest, now - last); last = now }
+        }
+        val begun = System.nanoTime()
+        collector.cancelAndJoin()
+        val took = System.nanoTime() - begun
+        ticker.cancelAndJoin()
+        println("cancelling a busy audit took ${took / 1_000_000} ms; another coroutine stalled ${longest / 1_000_000} ms")
+        // The cancel wakes the read and the free returns at once, though the audit runs on.
+        check(took < 500_000_000L) { "cancelling a busy audit waited ${took / 1_000_000} ms for it" }
+        check(longest < 250_000_000L) { "Closing a busy audit held the collector's thread" }
+    }
+}
+
+// A hang guard only: a case that waits for a row that cannot come fails here, not at the job's limit.
+fun main(args: Array<String>) = runBlocking { withTimeout(60_000) { flowCases(args) } }
+
+private suspend fun flowCases(args: Array<String>) {
+    rejectedKeyIsBackend(Path.of(args.single()))
+    cancellingBusyAudit()
+    heldRecordsFillEveryBatch()
+    rowsPerSecond()
     callerDispatcher()
     streamThreads()
     earlyStop()

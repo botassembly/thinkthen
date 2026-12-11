@@ -35,7 +35,7 @@ def program(examples):
             body=body[body.index('int main()'):]
             result.append(body.replace('int main()',f'static int example_{i}()').replace('} catch (const std::exception& error)', 'return 0;\n} catch (const std::exception& error)'))
             continue
-        prefix='tt::client client;\n' if i not in (26,28) else ''
+        prefix='tt::client client;\n' if i not in (26,28,29) else ''
         suffix=''
         if i==2:prefix+=examples[1][1].split('if (is_refund.answered())')[0]
         if i in (7,8,9,10):prefix+=many
@@ -45,10 +45,11 @@ def program(examples):
         if i==14:body=body.replace('Topic','TagTopic')
         if i==22:prefix+=examples[21][1].split('auto forms =')[0]
         if i==23:suffix="""
-for(const auto* question : {asks_refund.native_handle(),asks_topic.native_handle()}) {
-    thinkthen_buffer value{}; tt::detail::invoke(thinkthen_question_to_json,question,&value);
-    std::cout.write(reinterpret_cast<const char*>(value.data),value.len);std::cout << '\\n';thinkthen_buffer_free(&value);
-}"""
+auto* saved=tt::detail::get<thinkthen_toolbox*>(thinkthen_toolbox_new);
+tt::detail::invoke(thinkthen_toolbox_insert,saved,"refund",std::size_t{6},asks_refund.native_handle());
+tt::detail::invoke(thinkthen_toolbox_insert,saved,"topic",std::size_t{5},asks_topic.native_handle());
+auto value=tt::detail::get<thinkthen_buffer>(thinkthen_toolbox_to_json,saved);
+std::cout.write(reinterpret_cast<const char*>(value.data),value.len);std::cout << '\\n';thinkthen_buffer_free(&value);thinkthen_toolbox_free(saved);"""
         if i in (24,26,28):suffix='std::cout << is_refund << "\\n";'
         if i==25:suffix='std::cout << topic << "\\n";'
         result.append(f"""static int example_{i}() try {{
@@ -96,12 +97,13 @@ def expected(i,name):
     elif i in (24,26,28):output='' if failed else ('unsure' if name=='unsure' else 'false' if name=='no' else 'true')+'\n';status=int(failed)
     elif i==25:output='' if failed else ('unsure' if name=='unsure' else 'shipping' if name=='no' else 'billing')+'\n';status=int(failed)
     elif i==27:output='1 0 0\n'
+    elif i==29:output='described\n'
     return output,status
 
 
 def run_cpp(command=None,negative=None,contract_only=False):
     examples=blocks(IDEAL/'cpp.md')
-    assert len(examples)==29 and all(lang=='cpp' for lang,_,_ in examples),'C++ guide inventory changed'
+    assert len(examples)==30 and all(lang=='cpp' for lang,_,_ in examples),'C++ guide inventory changed'
     target=Path(os.environ.get('CARGO_TARGET_DIR',ROOT/'target')).resolve()
     flags=['-I',str(ROOT/'sdk/cpp/include'),'-I',str(ROOT/'crates/thinkthen-ffi/include'),'-L',str(target/'debug'),'-lthinkthen_ffi','-Wl,-rpath,'+str(target/'debug')]
     if os.environ.get('THINKTHEN_CPP_GUIDE_FLAGS'):flags=shlex.split(os.environ['THINKTHEN_CPP_GUIDE_FLAGS'])
@@ -121,14 +123,15 @@ def run_cpp(command=None,negative=None,contract_only=False):
                 if i==17:names=['yes','rank-example','failed']
                 if i in (19,20):names=['relations','empty','failed']
                 if i in (21,22):names=['yes','no','failed','form-refund-failed','form-topic-failed','form-urgency-failed','form-refund-unsure','form-topic-unsure']
-                if i in (13,15,23,27):names=['yes']
+                if i in (13,15,23,27,29):names=['yes']
                 for name in names:
                     with scenario(name.removeprefix('form-') if name not in scripted else 'yes',case=scripted.get(name)) as (working,env):
                         (working/'toolbox.json').write_text(json.dumps({'entries':{'topic':{'question':{'function':'choose','question':'What is the message about?','choices':['billing','shipping','other'],'field':'/text'}}}}))
                         result=subprocess.run([str(executable),str(i)],cwd=working,env=env,capture_output=True,text=True,timeout=60)
                         output,status=expected(i,name)
                         if i==23:
-                            values=[json.loads(line) for line in result.stdout.splitlines()];assert len(values)==2,values
+                            values=[json.loads(line) for line in result.stdout.splitlines()];assert len(values)==1,values
+                            values=[values[0]['entries'][name]['question'] for name in ('refund','topic')]
                             assert values[0]['yes_means']=='the customer wants money back, including for a duplicate charge',values
                             assert values[0]['no_means']=='the customer wants anything else',values
                             descriptions={entry['name']:entry['description'] for entry in values[1]['choices'] if isinstance(entry,dict)}

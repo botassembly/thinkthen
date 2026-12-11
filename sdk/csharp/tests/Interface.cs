@@ -14,7 +14,7 @@ internal static partial class Program
         var unsure=ThinkThenModelFactory.Unsure<bool,string>(Function.Decide,.5,source);
         try { _=unsure.Answer; throw new Exception("unsure returned a default"); }
         catch(NoAnswerException error) { Check(error is UnsureException value&&ReferenceEquals(value.Row,unsure),"uncertainty retains its row"); }
-        var failed=ThinkThenModelFactory.Failed<bool,string>(Function.Decide,new(ErrorCode.RecordMissing,"missing"),source);
+        var failed=ThinkThenModelFactory.Failed<bool,string>(Function.Decide,new("record.missing","missing"),source);
         try { _=failed.Answer; throw new Exception("failure returned a default"); }
         catch(NoAnswerException error) { Check(error is FailedException value&&value.Code=="record.missing"&&ReferenceEquals(value.Rows[0],failed),"record failure retains its row"); }
         var labels=ValueMap<string,double>.Empty.Add("billing",.7).Add("refund",.6);
@@ -44,7 +44,7 @@ internal static partial class Program
         var copy=ThinkThenModelFactory.Answered<ValueList<Entity>,string>(Function.Recognize,[new(new(new("Ada",0,3),"person"),.9)],source,
             detail:new RecognizeDetail([new(new("Ada",0,3),ValueMap<BoundaryTag,double>.Empty.Add(BoundaryTag.Single,.9))],[new("Ada",0,3,ValueMap<string,double>.Empty.Add("person",.9))]));
         Check(names==copy&&names.GetHashCode()==copy.GetHashCode(),"recognition values compare by their own fields");
-        var caused=ThinkThenModelFactory.Failed<bool,string>(Function.Decide,new(ErrorCode.RecordMissing,"missing"){Cause=new InvalidOperationException("host")},source);
+        var caused=ThinkThenModelFactory.Failed<bool,string>(Function.Decide,new("record.missing","missing"){Cause=new InvalidOperationException("host")},source);
         Check(failed.Equals(caused)&&failed.GetHashCode()==caused.GetHashCode(),"exception causes do not participate in row values");
         Check(!yes.Equals(ThinkThenModelFactory.Answered<bool,string>(Function.Decide,false,source,probability:.8)),"answers participate in equality");
         Check(!yes.Equals(ThinkThenModelFactory.Answered<bool,string>(Function.Decide,true,source,position:2,probability:.8)),"positions participate in equality");

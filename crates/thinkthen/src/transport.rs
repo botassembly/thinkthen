@@ -68,7 +68,11 @@ pub(crate) struct Refused {
 }
 
 impl Refused {
-    fn transport(cause: ureq::Error, backend: crate::BackendName) -> Self {
+    fn transport(
+        cause: ureq::Error,
+        backend: crate::BackendName,
+        attempt: &crate::usage::Attempt,
+    ) -> Self {
         let mut error = Error::new(
             ErrorKind::Transport,
             format!(
@@ -78,6 +82,7 @@ impl Refused {
             ),
         );
         error.source = Some(std::sync::Arc::new(cause));
+        attempt.transport_failure(&error);
         Self {
             error,
             too_large: false,
@@ -92,6 +97,11 @@ impl Refused {
     }
 }
 
+pub(crate) struct Payload<'a> {
+    pub(crate) body: &'a [u8],
+    pub(crate) image_header: Option<(&'static str, &'static str)>,
+}
+
 #[expect(
     clippy::too_many_arguments,
     reason = "the send boundary receives shared accounting alongside transport policy and cancellation"
@@ -101,11 +111,12 @@ pub(crate) fn post(
     backend: &crate::backend::Remote,
     name: crate::BackendName,
     url: &str,
-    body: &[u8],
+    payload: Payload<'_>,
     policy: RetryPolicy,
     cancel: &Cancel,
     account: &crate::usage::Account,
 ) -> Result<Vec<u8>, Refused> {
+    let Payload { body, image_header } = payload;
     let key = backend.key.as_ref().ok_or_else(|| Refused {
         error: Error::new(
             ErrorKind::KeyMissing,
@@ -156,6 +167,11 @@ pub(crate) fn post(
         } else {
             request
         };
+        let request = if let Some((name, value)) = image_header {
+            request.header(name, value)
+        } else {
+            request
+        };
         let mut attempt = account.begin(body.len(), reason).map_err(|error| Refused {
             error,
             too_large: false,
@@ -170,13 +186,15 @@ pub(crate) fn post(
         let mut response = match sent {
             Ok(response) => response,
             Err(error) => {
-                if !connection_retried && (before_send(&error) || response::stale(&error)) {
+                let retry = !connection_retried && (before_send(&error) || response::stale(&error));
+                let refused = Refused::transport(error, name, &attempt);
+                if retry {
                     connection_retried = true;
                     reason = crate::usage::Reason::Connection;
                     fresh = Some(connect_agent(agent.inner.config().clone()));
                     continue;
                 }
-                return Err(Refused::transport(error, name));
+                return Err(refused);
             }
         };
         let status = response.status().as_u16();
@@ -188,7 +206,7 @@ pub(crate) fn post(
             return if cancel.is_cancelled() {
                 Err(Refused::cancelled())
             } else {
-                body.map_err(|error| Refused::transport(error, name))
+                body.map_err(|error| Refused::transport(error, name, &attempt))
             };
         }
         let (body, complete) = excerpt::capture(response.body_mut());
@@ -226,6 +244,48 @@ pub(crate) fn post(
     }
 }
 
+#[cfg(feature = "command")]
+pub(crate) fn read_image(url: &str, cancel: &Cancel) -> Result<Vec<u8>, Error> {
+    let invalid = || {
+        Error::from_contract(
+            crate::Code::RecordInvalid,
+            "the image URL must use HTTPS or loopback HTTP, with no user name or password",
+        )
+    };
+    let uri = crate::backend::validate_url(url).map_err(|_| invalid())?;
+    let loopback = uri.scheme_str() == Some("http");
+    let security = if loopback {
+        scope::Security::Loopback
+    } else {
+        scope::Security::Encrypted
+    };
+    let _exchange = scope::enter(cancel, security);
+    let mut config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(RetryPolicy::default().attempt_timeout));
+    if loopback {
+        config = config.proxy(None);
+    }
+    let refused = || {
+        Error::from_contract(
+            crate::Code::RecordInvalid,
+            "the image URL did not return a readable image within 16 MiB",
+        )
+    };
+    let agent = connect_agent(config.build());
+    let mut response = agent.get(uri).call().map_err(|_| refused())?;
+    if !response.status().is_success() {
+        return Err(refused());
+    }
+    response
+        .body_mut()
+        .with_config()
+        .limit(crate::Image::MAX_BYTES as u64)
+        .read_to_vec()
+        .map_err(|_| refused())
+}
+
 fn before_send(error: &ureq::Error) -> bool {
     matches!(error, ureq::Error::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused)
 }
@@ -251,7 +311,16 @@ fn transport_cause(error: &ureq::Error) -> String {
             {
                 return transport_cause(inner);
             }
-            match error.kind() {
+            let kind = error
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<std::io::Error>())
+                .map_or(error.kind(), std::io::Error::kind);
+            let kind = if kind == std::io::ErrorKind::UnexpectedEof {
+                response::read_failure().unwrap_or(kind)
+            } else {
+                kind
+            };
+            match kind {
                 std::io::ErrorKind::ConnectionRefused => "connection refused".to_owned(),
                 std::io::ErrorKind::ConnectionReset => "connection reset".to_owned(),
                 std::io::ErrorKind::ConnectionAborted => "connection aborted".to_owned(),

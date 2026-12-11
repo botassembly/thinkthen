@@ -10,7 +10,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
-import site from '../src/data/site.json' with { type: 'json' };
+import site from '../src/lib/site.mjs';
 import redirects from '../src/data/redirects.json' with { type: 'json' };
 import { menuPages } from '../src/lib/sitemap.mjs';
 import { ranOn } from '../src/lib/verified.mjs';
@@ -20,7 +20,7 @@ import { linkTerms } from '../src/lib/glossary-links.mjs';
 
 const qdir = path.resolve('questions');
 const out = path.resolve('src/content/docs/answers');
-// The question list writes the version as {version}; site.json holds it.
+// The question list writes the version as {version}; Cargo.toml holds it.
 const withFacts = (v) => (typeof v === 'string' ? v.replaceAll('{version}', site.version) : v);
 const questions = fs.readdirSync(qdir).filter((f) => f.endsWith('.yaml')).flatMap((f) =>
   (YAML.parse(fs.readFileSync(path.join(qdir, f), 'utf8')) ?? []).map((q) => ({ ...Object.fromEntries(Object.entries(q).map(([k, v]) => [k, withFacts(v)])), area: f.replace(/\.yaml$/, '') })),

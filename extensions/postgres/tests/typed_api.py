@@ -16,7 +16,7 @@ from psycopg2 import sql
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'databases/duckdb/tests'))
 from typed_api import fixture
-from migration_cases import command
+from migration_cases import call_cases, command
 from migration_cases import semantic, expected_row, strict_equal, validate_source
 from admission_cases import cases as admission_cases, diagnostic
 sys.path.insert(0, str(ROOT / 'databases'))
@@ -120,7 +120,8 @@ def contract_row(row, function):
             assert child.keys() <= {'function', 'status', 'answer', 'probability', 'error', 'detail'}, child
         answer, detail = engine_spans(detail), None
     else:
-        answer = engine_spans(answer)
+        # The host names spans start_offset and end_offset in detail as in the answer.
+        answer, detail = engine_spans(answer), engine_spans(detail)
     result = {'function': function, 'position': row['position'], 'status': row['status'], 'source': row['source']}
     for key, value in (('id', row['id']), ('probability', row['probability']), ('detail', detail)):
         if value is not None:
@@ -170,8 +171,10 @@ def invoke(database, request):
     for (row,) in query(database, statement, values):
         if row['source'].get('name') is None:
             row['source'].pop('name', None)
-        if question['function'] == 'relate' and row['answer'] is not None:
-            for relation in row['answer']:
+        if question['function'] == 'relate':
+            # The host says either way for every pair, in answer and detail alike.
+            pairs = (row['answer'] or []) + ((row['detail'] or {}).get('pairs') or [])
+            for relation in pairs:
                 assert type(relation['either']) is bool, relation
                 if not relation['either']:
                     relation.pop('either')
@@ -189,6 +192,29 @@ def failure(database, statement, state=None, code=None, parameters=()):
             assert error.diag.message_detail == code, (error.diag.message_detail, error.diag.message_primary)
         return error
     raise AssertionError(('query unexpectedly succeeded', statement))
+
+
+class General:
+    """An installed server for the shared general-call cases, with the stub backend allowed."""
+    surface = 'postgresql'
+
+    def __enter__(self):
+        self.server = server(child_environment())
+        self.database = self.server.__enter__()
+        query(self.database, "SET thinkthen.allowed_backends = 'stub:*'")
+        return self
+
+    def __exit__(self, *failure):
+        return self.server.__exit__(*failure)
+
+    def configure(self, settings):
+        set_settings(self.database, settings)
+
+    def general(self, request):
+        return [row for (row,) in query(self.database, 'SELECT result FROM thinkthen.call(%s)', (json.dumps(request),))]
+
+    def general_failure(self, request, code):
+        failure(self.database, 'SELECT result FROM thinkthen.call(%s)', code=code, parameters=(json.dumps(request),))
 
 
 def admission():
@@ -217,6 +243,11 @@ def native():
     with server(child_environment()) as database:
         query(database, "SET thinkthen.allowed_backends = 'stub:*'")
         set_settings(database, {'backend': 'stub'})
+        # Speed, for the record: one decide over 20,000 stub rows.
+        started = time.monotonic()
+        counted = query(database, "SELECT count(*) FROM thinkthen.decide('SELECT ''x''::text AS record FROM generate_series(1,20000)','Ready?')")
+        assert counted == [(20000,)], counted
+        print(f'PostgreSQL decide over 20000 stub rows: {time.monotonic() - started:.2f} s', flush=True)
         # Feature: a SQL NULL where a value is required is PostgreSQL's 22004, with the engine code.
         failure(database, "SELECT * FROM thinkthen.decide('SELECT ''x'' AS record',NULL)", '22004', 'usage.question')
         failure(database, "SELECT * FROM thinkthen.choose('SELECT ''x'' AS record','Which?',ARRAY['one',NULL,'two'])", '22004', 'usage.question')
@@ -241,7 +272,9 @@ def native():
                 parameters=('SELECT $1::text AS record', 'Ready?', '[[1,2]]'))
         failure(database, "SELECT * FROM thinkthen.choose('SELECT ''x'' AS record','Which?',choices => ARRAY['one'])", '22023', 'usage.question')
         failure(database, "SELECT * FROM thinkthen.decide('SELECT ''x'' AS record','Ready?',low => 0.2)", '22023', 'usage.threshold')
-        failure(database, "SELECT * FROM thinkthen.rank('SELECT ''x'' AS record','Urgent?',ARRAY['low','high'],top=>-1)", '22023', 'usage.question')
+        # Feature: a mistyped argument gets the host's usage.argument message.
+        error = failure(database, "SELECT * FROM thinkthen.rank('SELECT ''x'' AS record','Urgent?',ARRAY['low','high'],top=>-1)", '22023', 'usage.argument')
+        assert error.diag.message_primary == 'top must be a count of at least 1', error.diag.message_primary
         query(database, 'CREATE TABLE hostile.docs(record text)')
         query(database, "INSERT INTO hostile.docs VALUES('alpha')")
         for source in ["DELETE FROM hostile.docs RETURNING record",
@@ -334,7 +367,8 @@ def conformance(options):
                     raise AssertionError(('filter failure returned rows', case['request']))
                 continue
             expected = visible(question, case['expected'])
-            assert strict_equal(invoke(database, case['request']), expected), case['request']
+            actual = invoke(database, case['request'])
+            assert strict_equal(actual, expected), (case['request'], actual, expected)
         for case in json.loads((ROOT / 'construction/options.json').read_text()):
             if 'expected_error' in case:
                 try:
@@ -403,11 +437,14 @@ def conformance(options):
                             assert int(command(loopback, 'count')) == 0, filename
                             print(f'postgres {filename}: canonical diagnostic not applicable: {reason}')
                             continue
+                        # SQL arguments refuse a top below 1 as usage.argument before any question is
+                        # built (the SQL host's sql_arguments_that_ask_nothing_valid test).
+                        wanted = {'rank-top-zero.json': 'usage.argument'}.get(filename, case['expected']['error'])
                         try:
                             set_settings(database, settings)
                             invoke(database, case['request'])
                         except psycopg2.Error as error:
-                            assert error.diag.message_detail == case['expected']['error'], (path, error)
+                            assert error.diag.message_detail == wanted, (path, error)
                         else:
                             raise AssertionError(('admission succeeded', path))
                         assert int(command(loopback, 'count')) == case['requests'], path
@@ -528,7 +565,7 @@ def adapter_contracts():
             query(database, 'RESET thinkthen.' + setting)
         shared = subprocess.check_output(['pg_config', '--sharedir'], text=True).strip()
         direct = subprocess.run(['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-d', database.dsn,
-                                 '-f', str(Path(shared)/'extension/thinkthen--0.2.0.sql')],
+                                 '-f', str(next(Path(shared, 'extension').glob('thinkthen--*.sql')))],
                                 text=True, capture_output=True, check=True, env=child_environment())
         assert 'CREATE EXTENSION thinkthen' in direct.stdout and 'ERROR' not in direct.stderr, direct
         query(database, "SET thinkthen.backend='stub'")
@@ -553,20 +590,14 @@ def adapter_contracts():
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('loopback', type=Path)
-    parser.add_argument('--group', choices=['all', 'native', 'ownership', 'conformance', 'admission', 'adapter', 'ideal', 'migration'], default='all')
+    parser.add_argument('--group', choices=['all', 'native', 'ownership', 'conformance', 'admission', 'adapter', 'ideal'], default='all')
     parser.add_argument('--abi-mismatch-extension', type=Path, required=True)
     parser.add_argument('--systemone-url-env', required=True)
     parser.add_argument('--openai-url-env', required=True)
     options = parser.parse_args()
-    if options.group in ('ideal', 'migration'):
-        if options.group == 'ideal':
-            subprocess.run([sys.executable, str(ROOT / 'scripts/guide-examples'), '--surface', 'postgresql',
-                            '--postgres-loopback', str(options.loopback)], check=True)
-        else:
-            from ideal import migration
-            import os
-            os.environ['THINKTHEN_LOOPBACK'] = str(options.loopback)
-            migration(options, server, query, failure)
+    if options.group == 'ideal':
+        subprocess.run([sys.executable, str(ROOT / 'scripts/guide-examples'), '--surface', 'postgresql',
+                        '--postgres-loopback', str(options.loopback)], check=True)
         with server(child_environment()) as database:
             query(database, "SET thinkthen.allowed_backends = 'stub:*'")
             set_settings(database, {'backend': 'stub'})
@@ -597,9 +628,6 @@ if __name__ == '__main__':
     def interface_checks():
         from interface import verify as interface
         with server(child_environment()) as database:
-            query(database, "CREATE FUNCTION pg_temp.question_probe(text) RETURNS void "
-                  "AS %s,'thinkthen_question_probe' LANGUAGE C STRICT",
-                  (str(options.abi_mismatch_extension.parent / 'family-probe.so'),))
             interface(database, query, failure)
     def guide_checks():
         with server(child_environment()) as database:
@@ -618,6 +646,7 @@ if __name__ == '__main__':
         stage('abi_mismatch', abi_mismatch, options)
         stage('error_families', error_families, options)
         stage('native', native)
+        stage('general_call', call_cases, General)
         stage('interface', interface_checks)
         stage('adapter_contracts', adapter_contracts)
         stage('request_counts', request_counts, options, server, query, set_settings, child_environment)

@@ -14,14 +14,11 @@ fn live() -> isize {
 fn a_reused_error_or_row_holds_only_its_latest_result() {
     let mut error = HostError::empty(size_of::<HostError>() as u32);
     let mut row = HostRow::empty(size_of::<HostRow>() as u32);
-    let mut client = ptr::null_mut();
+    let stub = thinkthen::Settings::default().with_backend(thinkthen::BackendName::Stub);
+    let client = Box::into_raw(Box::new(ClientHandle::c(crate::engine(stub).unwrap())));
     let mut question = ptr::null_mut();
     // SAFETY: every handle and output slot stays live until its matching free.
     unsafe {
-        assert_eq!(
-            thinkthen_client_open_backend(3, &mut client, ptr::null_mut()),
-            0
-        );
         assert_eq!(
             thinkthen_question_new(1, b"Ready?".as_ptr(), 6, &mut question, ptr::null_mut()),
             0

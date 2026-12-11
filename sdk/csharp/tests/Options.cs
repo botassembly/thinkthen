@@ -29,14 +29,17 @@ internal static partial class Program
         Check(chosen.Detail is LabelsDetail { Labels.Count: 2 }, "choose detail must be typed label probabilities");
         ValueMap<string, double> probabilities = Case<LabelsDetail>(chosen.Detail!).Labels;
         Check(probabilities.Keys.ToHashSet().SetEquals(["billing", "shipping"]), "typed label names changed");
-        await Code(ErrorCode.UsageName, () => Task.FromResult(toolbox.Choose("ready")));
-        await Code(ErrorCode.UsageName, () => Task.FromResult(toolbox.Choose("absent")));
+        await Code("usage.function", () => Task.FromResult(toolbox.Choose("ready")));
+        await Code("usage.name", () => Task.FromResult(toolbox.Choose("absent")));
+        var form = await client.AnnotateAsync(new AnnotationQuestions { { "ready", DecideQuestion.Create("Ready?") } }, "alpha");
+        await Code("usage.function", () => Task.FromResult(form.Answer.Choose("ready")));
+        await Code("usage.name", () => Task.FromResult(form.Answer.Choose("absent")));
 
         var named = Case<Answered<string, string>>(await client.ChooseAsync(selected, "alpha", name: "execution"));
         Check(named.Answer == chosen.Answer && named.Source.Name == "execution", "execution name changed the answer or was lost");
         Check(named.Source.QuestionIdentity != chosen.Source.QuestionIdentity && chosen.Source.Name is null,
             "execution name did not join identity, or toolbox selection implied a name");
-        await Code(ErrorCode.UsageName, async () => { await client.ChooseAsync(selected, "alpha", name: ""); });
+        await Code("usage.name", async () => { await client.ChooseAsync(selected, "alpha", name: ""); });
 
         Row<ValueList<string>, string> tags = await client.TagAsync("Which labels?", "alpha", ["billing", "shipping"]);
         Check(Case<LabelsDetail>(tags.Detail!).Labels.Count == 2,
@@ -46,15 +49,16 @@ internal static partial class Program
             "score must expose typed level probabilities without an aggregate probability");
         Check(Case<Answered<double, string>>(score).Probability is null, "score invented an aggregate probability");
 
+        // Settings are read as written and judged by the library when a client opens, including
+        // values C#'s typed members cannot hold.
         foreach (string settingsJson in new[]
         {
-            """{"backend":"stub","url":"not an absolute uri"}""",
-            """{"backend":"stub","batch":2147483648}""",
+            """{"backend":"openai","url":"not an absolute uri"}""",
             """{"backend":"stub","retry":{"max_retries":4294967295}}""",
-            """{"backend":"stub","retry":{"initial_backoff_ms":18446744073709551615}}"""
         })
-            await Code(ErrorCode.UsageSettings, () => Task.FromResult(JsonSerializer.Deserialize<ThinkThenOptions>(settingsJson, JsonOptions)));
-        await Code(ErrorCode.UsageSettings, async () =>
+            try { using var refused = new ThinkThenClient(JsonSerializer.Deserialize<ThinkThenOptions>(settingsJson, JsonOptions)); throw new Exception("the library accepted settings it refuses: " + settingsJson); }
+            catch (UsageException) { }
+        await Code("usage.settings", async () =>
         {
             await using var fractional = new ThinkThenClient(new()
             { Backend = Backend.Stub, Retry = new() { InitialBackoff = TimeSpan.FromTicks(1) } });
@@ -65,7 +69,7 @@ internal static partial class Program
         using (var valid = new ThinkThenClient(new() { Backend = Backend.Stub, Retry = new() { MaxRetries = maximum } }))
             Successful(await valid.DecideAsync("Ready?","alpha"));
         foreach (int retries in new[] {-1,maximum+1})
-            await Code(ErrorCode.UsageSettings, () => { using var invalid = new ThinkThenClient(new() { Backend = Backend.Stub, Retry = new() { MaxRetries = retries } }); return Task.CompletedTask; });
+            await Code("usage.settings", () => { using var invalid = new ThinkThenClient(new() { Backend = Backend.Stub, Retry = new() { MaxRetries = retries } }); return Task.CompletedTask; });
 
         // Null host arguments follow .NET; malformed UTF-8 still uses shared conversion admission.
         foreach (Action admit in new Action[]
@@ -84,9 +88,9 @@ internal static partial class Program
             try { admit(); throw new Exception("null host argument was accepted"); }
             catch (ArgumentNullException) { }
         }
-        await Code(ErrorCode.UsageQuestion, () => Task.FromResult(Toolbox.Create(new Dictionary<string, ToolboxQuestion>
+        await Code("usage.question", () => Task.FromResult(Toolbox.Create(new Dictionary<string, ToolboxQuestion>
             { ["\ud800"] = new AnnotationQuestion.Decide(DecideQuestion.Create("Ready?")) })));
-        await Code(ErrorCode.UsageQuestion, () => Task.FromResult(AnnotationQuestions.Create(new Dictionary<string, AnnotationQuestion>
+        await Code("usage.question", () => Task.FromResult(AnnotationQuestions.Create(new Dictionary<string, AnnotationQuestion>
             { ["\udc00"] = new AnnotationQuestion.Decide(DecideQuestion.Create("Ready?")) })));
 
         var rankedToolbox = Toolbox.Create(new Dictionary<string, ToolboxQuestion>
@@ -94,7 +98,7 @@ internal static partial class Program
         int rankedCount = 0;
         await foreach (var item in client.RankAsync(rankedToolbox.Rank("priority"), Records(new[] { "alpha", "beta" }))) rankedCount++;
         Check(rankedCount == 2, "general toolbox lost typed rank selection");
-        await Code(ErrorCode.UsageQuestion, () => Task.FromResult(AnnotationQuestions.Parse(
+        await Code("usage.question", () => Task.FromResult(AnnotationQuestions.Parse(
             """{"priority":{"function":"rank","question":"Urgency?","levels":["routine","urgent"]}}""")));
 
         var annotated = await client.Toolbox(AnnotationQuestions.Parse(toolboxJson)).AnnotateAsync("alpha");
@@ -125,7 +129,7 @@ internal static partial class Program
         foreach (string id in new[] { "null", "true", "{}", "[]", "1.5", "18446744073709551616", "-9223372036854775809" })
         {
             var row = await CallFailed(remote.DecideAsync("Ready?", Json("{\"id\":" + id + ",\"body\":\"alpha\"}")));
-            Check(Case<IFailed>(row).Error.ErrorCode == ErrorCode.RecordInvalid,
+            Check(Case<IFailed>(row).Error.Code == "record.invalid",
                 $"invalid id {id} was admitted or rounded");
             Check(row.Position==1&&row.Id is null,"invalid identifiers leave no admitted ID");
         }
@@ -138,18 +142,18 @@ internal static partial class Program
             Check(Row(row)["id"]!.ToJsonString() == id, "identifier changed JSON type or precision");
         }
         foreach (string invalidText in new[] { "\ud800", "\udc00" })
-            Check(await CallFailed(remote.DecideAsync("Ready?", invalidText)) is IFailed { Error.ErrorCode: ErrorCode.RecordInvalid },
+            Check(await CallFailed(remote.DecideAsync("Ready?", invalidText)) is IFailed { Error.Code: "record.invalid" },
                 "bad UTF-16 record must remain a failed row");
         var absent = await client.DecideAsync("Ready?", Json("{\"body\":\"alpha\"}"));
         Check(absent.Id is null && Row(absent)["id"] is null, "missing id acquired a synthetic value");
         foreach (object? missing in new object?[] { null, Json("null") })
         {
             var row = await CallFailed(remote.DecideAsync("Ready?", missing));
-            Check(Case<IFailed>(row).Error.ErrorCode == ErrorCode.RecordMissing,
+            Check(Case<IFailed>(row).Error.Code == "record.missing",
                 "nullable input did not map to the explicit missing-record operation");
         }
-        Check(Case<IFailed>(await CallFailed(remote.DecideAsync<int?>("Ready?", null))).Error.ErrorCode
-            == ErrorCode.RecordMissing, "generic nullable value did not map to missing input");
+        Check(Case<IFailed>(await CallFailed(remote.DecideAsync<int?>("Ready?", null))).Error.Code
+            == "record.missing", "generic nullable value did not map to missing input");
         Check(await monitor.Command("count") == "0", "stub or failed record contacted a service");
 
         var source = new object?[] { new Message("one", "alpha"), null, new Message("three", "beta") };
@@ -157,7 +161,7 @@ internal static partial class Program
         await foreach(var row in client.DecideStreamAsync("Ready?",Records(source)))
         {
             Check(ReferenceEquals(row.Item,source[checked((int)row.Position-1)]),"ordinary streams preserve the exact original managed item");
-            if(row.Position==2) Check(row is IFailed { Error.ErrorCode:ErrorCode.RecordMissing },"missing records retain a failed row");
+            if(row.Position==2) Check(row is IFailed { Error.Code:"record.missing" },"missing records retain a failed row");
             count++;
         }
         Check(count==3,"ordinary streams retain failed and unselected records");
@@ -175,17 +179,17 @@ internal static partial class Program
                 Retry = new RetryPolicy { MaxRetries = 0 }
             });
             var failed = Case<IFailed>(await CallFailed(unavailable.DecideAsync("Ready?", "alpha")));
-            Check(failed.Error.ErrorCode == ErrorCode.BackendTransport && failed.Source.Backend == backend,
+            Check(failed.Error.Code == "backend.transport" && failed.Source.Backend == backend,
                 "single backend failure retains its typed failed row for the selected backend");
         }
         try { await client.ChooseAsync("Which?", "alpha", null!); throw new Exception("null choices were accepted"); }
         catch (ArgumentNullException) { }
         try { await client.DecideAsync("\ud800", "alpha"); throw new Exception("invalid question encoding was accepted"); }
         catch (ThinkThenException error)
-        { Check(error.ErrorCode == ErrorCode.UsageQuestion && error.InnerException is System.Text.EncoderFallbackException, "host conversion lost its engine code or cause"); }
+        { Check(error.Code == "usage.question" && error.InnerException is System.Text.EncoderFallbackException, "host conversion lost its engine code or cause"); }
         var cycle = new Cycle(); cycle.Next = cycle;
         var invalid = await CallFailed(remote.DecideAsync("Ready?", cycle));
-        Check(invalid is IFailed { Error.ErrorCode: ErrorCode.RecordInvalid }, "failed conversion did not retain its own failed row");
+        Check(invalid is IFailed { Error.Code: "record.invalid" }, "failed conversion did not retain its own failed row");
         Check(await monitor.Command("count") == "0", "invalid host conversion contacted a backend");
         var owner = new ThinkThenClient(new() { Backend = Backend.Stub });
         var retained = Case<Answered<string, string>>(await owner.ChooseAsync("Which?", "alpha", ["first", "second"]));

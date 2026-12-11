@@ -1,7 +1,6 @@
 """Exercise the installed R package against shared rows and held local requests."""
 import argparse
 import contextlib
-import hashlib
 import json
 import os
 import pathlib
@@ -14,16 +13,12 @@ parser = argparse.ArgumentParser()
 parser.add_argument("--root", type=pathlib.Path, required=True)
 parser.add_argument("--library", type=pathlib.Path, required=True)
 parser.add_argument("--scratch", type=pathlib.Path, required=True)
-parser.add_argument("--module-abi-only", action="store_true")
 parser.add_argument("--interrupt-only", action="store_true")
-parser.add_argument("--native-module", type=pathlib.Path)
 args = parser.parse_args()
 sys.path.insert(0, str(args.root / "scripts"))
 from test_control import read_line
-families = {entry["name"]: entry["family"] for entry in
-            json.loads((args.root / "schemas/contract.json").read_text())["codes"]}
-if args.module_abi_only and args.native_module is None:
-    parser.error("--module-abi-only requires --native-module")
+classes = {entry["name"]: entry["class"] for entry in
+           json.loads((args.root / "schemas/contract.json").read_text())["codes"]}
 # Copy prepared optional table packages before isolating the installed consumer.
 # Discover their actual dependency closure instead of keeping a second list.
 prepared_environment = dict(os.environ)
@@ -63,40 +58,9 @@ if args.interrupt_only:
     sys.exit(0)
 
 
-def module_abi():
-    subprocess.run([sys.executable, str(args.root / "scripts/module-abi-fixtures"),
-                    "r", str(args.library / "thinkthen")],
-                   env=environment, cwd=args.scratch, check=True)
-
-
-if args.module_abi_only:
-    # Reuse the module from the installed-package gate; install only R's facade.
-    module = args.native_module.resolve(strict=True)
-    digest = hashlib.sha256(module.read_bytes()).hexdigest()
-    stage = args.scratch / "package" / "thinkthen"
-    stage.mkdir(parents=True)
-    for name in ("DESCRIPTION", "NAMESPACE", "LICENSE"):
-        shutil.copy2(args.root / "sdk/r" / name, stage / name)
-    shutil.copytree(args.root / "sdk/r/R", stage / "R")
-    (stage / "inst/libs").mkdir(parents=True)
-    shutil.copy2(module, stage / "inst/libs/thinkthen.so")
-    subprocess.run(["R", "CMD", "INSTALL", "--library=" + str(args.library), str(stage)],
-                   env=environment, cwd=args.scratch, check=True)
-    installed = args.library / "thinkthen/libs/thinkthen.so"
-    assert hashlib.sha256(installed.read_bytes()).hexdigest() == digest
-    assert hashlib.sha256(module.read_bytes()).hexdigest() == digest
-    print("R native module reused unchanged:", module, digest, flush=True)
-    module_abi()
-    subprocess.run(["Rscript", "--vanilla", "-e",
-                    'library(thinkthen); stopifnot(tt_decide(details = TRUE, "text", "Ready?", '
-                    'client=tt_client(backend="stub"))$status == "answered")'],
-                   env=environment, cwd=args.scratch, check=True)
-    sys.exit(0)
-
-
 @contextlib.contextmanager
-def backend(path):
-    server = subprocess.Popen([environment["THINKTHEN_LOOPBACK"], str(path)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
+def backend(*arguments):
+    server = subprocess.Popen([environment["THINKTHEN_LOOPBACK"], *map(str, arguments)], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=environment)
     try:
         url = f"http://127.0.0.1:{read_line(server.stdout).strip()}/v1"
         yield server, url
@@ -121,11 +85,18 @@ def expected_r(value):
 from comparison import typed_numbers, assert_fields, shared_rows
 
 
-print(rscript(args.root / "sdk/r/tests/readme.R", args.root / "sdk/r/README.md",
-              env=dict(environment, THINKTHEN_BACKEND="stub")), end="", flush=True)
-module_abi()
-for script in ("interface.R", "contract.R", "typed-surface.R", "typed-frames.R", "surface.R", "frames.R", "frame-serialization.R"):
-    print(rscript(args.root / "sdk/r/tests" / script), end="", flush=True)
+# Run every surface script, then name each that failed.
+script_failures = []
+for script in ("interface.R", "typed-surface.R", "typed-frames.R", "surface.R", "frames.R", "frame-serialization.R"):
+    try:
+        print(rscript(args.root / "sdk/r/tests" / script), end="", flush=True)
+    except AssertionError as failure:
+        print(failure, flush=True)
+        script_failures.append(script)
+assert not script_failures, ("R surface scripts failed", script_failures)
+
+with backend("--stress", "healthy") as (server, url):
+    print(rscript(args.root / "sdk/r/tests/batches.R", env=dict(environment, THINKTHEN_TEST_URL=url)), end="", flush=True)
 
 manifest = json.loads((args.root / "conformance/typed/manifest.json").read_text())
 coverage = {name: set() for name in manifest["backends"]}
@@ -157,7 +128,7 @@ for name in manifest["cases"]:
             if isinstance(case["expected"], dict):
                 assert actual.get("error") == case["expected"]["error"], (name, provider, actual)
                 assert actual.get("http_status") == case["expected"].get("http_status"), (name, provider, actual)
-                assert actual["family"] == f"thinkthen_{families[actual['error']]}_error", actual
+                assert actual["family"] == f"thinkthen_{classes[actual['error']]}_error", actual
                 assert not actual.get("rows"), (name, provider, actual)
                 server.stdin.write("count\n")
                 server.stdin.flush()
@@ -167,6 +138,9 @@ for name in manifest["cases"]:
                 expected = [case["request"]["records"][row["position"]-1]
                             for row in case["expected"] if row.get("answer") is True]
                 assert actual["kept"] == expected_r(expected), (name, provider, actual, expected)
+                failed = [{"position": row["position"], "code": row["error"]["code"]}
+                          for row in case["expected"] if row["status"] == "failed"]
+                assert actual.get("failed", []) == failed, (name, provider, actual, failed)
                 server.stdin.write("count\n")
                 server.stdin.flush()
                 assert int(read_line(server.stdout)) == case["requests"], (name, provider)
@@ -261,7 +235,7 @@ with socket.socket() as reservation:
     path = args.scratch / "unreachable.json"
     path.write_text(json.dumps(case))
     actual = typed_numbers(json.loads(rscript(args.root / "sdk/r/tests/run.R", path, env=child)))
-    assert actual["rows"][0]["status"] == "failed" and actual["rows"][0]["error"]["code"] == "backend.transport", actual
+    assert actual["kept"] == [] and actual["failed"] == [{"position": 1, "code": "backend.transport"}], actual
 
 from interrupts import check as check_interrupts
 check_interrupts(args.root, args.scratch, environment)

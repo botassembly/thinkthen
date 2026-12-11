@@ -12,8 +12,7 @@ test = false
 doctest = false
 
 [dependencies]
-thinkthen = { workspace = true, features = ["native"] }
-serde.workspace = true
+thinkthen = { workspace = true, features = ["layer"] }
 serde_json.workspace = true
 napi = { version = "=2.16.17", default-features = false, features = ["napi8", "compat-mode"] }
 napi-derive = "=2.16.13"

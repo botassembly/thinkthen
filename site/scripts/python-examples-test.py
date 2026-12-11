@@ -1,4 +1,5 @@
 """Exercise the site's Python example policy through its real checker."""
+import json
 from pathlib import Path
 import subprocess
 import sys
@@ -10,18 +11,18 @@ CHECK = Path(__file__).with_name('check-python-examples.py')
 
 class PythonExamples(unittest.TestCase):
     def run_check(self, source, *, section='When to make a client', settings=False,
-                  readme='```python\nimport thinkthen as tt\ntt.decide("question", "text")\n```'):
+                  guide='```python\nimport thinkthen as tt\ntt.decide("question", "text")\n```'):
         with tempfile.TemporaryDirectory(prefix='python-example-policy-') as directory:
             root = Path(directory)
-            page = root / 'site/src/content/docs/sdks/python.mdx'
+            page = root / 'site/src/data/guides.json'
             page.parent.mkdir(parents=True)
-            page.write_text(f'## {section}\n\n<Example id="settings" />\n')
+            page.write_text(json.dumps({'sdks/python': {'after': [[f'## {section}', '<Example id="settings" />']]}}))
             program = root / 'site/examples' / ('settings' if settings else 'ordinary') / 'show.py'
             program.parent.mkdir(parents=True)
             program.write_text(source)
-            target = root / 'sdk/python/README.md'
+            target = root / 'docs/surfaces/python.md'
             target.parent.mkdir(parents=True)
-            target.write_text(readme)
+            target.write_text(guide)
             return subprocess.run([sys.executable, CHECK, root], capture_output=True, text=True)
 
     def test_module_calls_pass(self):
@@ -51,13 +52,13 @@ class PythonExamples(unittest.TestCase):
                 self.assertEqual(self.run_check('import thinkthen as tt\ntt.Client()',
                                  section=section, settings=True).returncode, 0)
 
-    def test_readme_requires_module_calls_outside_settings(self):
-        readme = '```python\nimport thinkthen as tt\ntt.Client()\n```'
-        result = self.run_check('print("ok")', readme=readme)
+    def test_guide_requires_module_calls_outside_settings(self):
+        guide = '```python\nimport thinkthen as tt\ntt.Client()\n```'
+        result = self.run_check('print("ok")', guide=guide)
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertIn('README.md', result.stderr)
+        self.assertIn('python.md', result.stderr)
         self.assertEqual(self.run_check('print("ok")',
-                         readme='## When to make a client\n' + readme).returncode, 0)
+                         guide='## When to make a client\n' + guide).returncode, 0)
 
 
 if __name__ == '__main__':

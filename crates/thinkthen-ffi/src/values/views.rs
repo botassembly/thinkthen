@@ -1,8 +1,8 @@
-//! Borrowed typed fields stay valid until their ValueHandle is freed.
+//! Borrowed typed fields stay valid until their row is freed or filled again.
 use crate::builders::TextView;
 use thinkthen::results;
-/// A part of a text, as thinkthen_find and the find, piece and kind accessors write it.
-/// Its text borrows from the value, or from the caller's own text for thinkthen_find.
+/// A part of a text, as thinkthen_row_answer_span and the piece and kind details write it.
+/// Its text borrows from the row.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct SpanView {
@@ -15,7 +15,7 @@ pub struct SpanView {
     /// Where the part ends, exclusive, in the same unit.
     pub end: u64,
 }
-/// A recognized name, as thinkthen_value_name_at writes it; its texts borrow from the value.
+/// A recognized name, as thinkthen_row_answer_names writes it; its texts borrow from the row.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct NameView {
@@ -30,7 +30,7 @@ pub struct NameView {
     /// How likely the name is right, from 0 to 1.
     pub probability: f64,
 }
-/// One name a relation joins; its texts borrow from the value.
+/// One name a relation joins; its texts borrow from the row.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct EndpointView {
@@ -43,8 +43,8 @@ pub struct EndpointView {
     /// Where the name ends, exclusive.
     pub end: u64,
 }
-/// A relation between two names, as thinkthen_value_relation_at and thinkthen_value_pair_at
-/// write it; its texts borrow from the value.
+/// A relation between two names, as thinkthen_row_answer_relations and thinkthen_row_detail_pairs
+/// write it; its texts borrow from the row.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct RelationView {
@@ -59,7 +59,7 @@ pub struct RelationView {
     /// 1 when the rule runs both ways, 0 otherwise.
     pub either: u8,
 }
-/// A label and its probability, as the detail accessors write it; label borrows from the value.
+/// A label and its probability, as the detail readers write it; label borrows from the row.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct ProbabilityView {
@@ -68,7 +68,7 @@ pub struct ProbabilityView {
     /// Its probability, from 0 to 1.
     pub probability: f64,
 }
-/// Which question, backend and model gave a row, failed rows included; texts borrow from the value.
+/// Which question, backend and model gave a row, failed rows included; texts borrow from the row.
 #[repr(C)]
 #[derive(Debug, Default)]
 pub struct SourceView {
@@ -85,7 +85,7 @@ pub struct SourceView {
 pub struct IdView {
     /// Which field holds the id: THINKTHEN_ID_ABSENT, _STRING, _SIGNED or _UNSIGNED.
     pub kind: u32,
-    /// The id, for THINKTHEN_ID_STRING; borrows from the value.
+    /// The id, for THINKTHEN_ID_STRING; borrows from the row.
     pub text: TextView,
     /// The id, for THINKTHEN_ID_SIGNED.
     pub signed_value: i64,

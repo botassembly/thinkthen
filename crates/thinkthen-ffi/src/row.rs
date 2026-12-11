@@ -5,24 +5,18 @@
 )]
 use crate::{
     HostRow,
-    values::{NameView, Owned, RelationView, ValueHandle},
+    values::{NameView, RelationView, ValueHandle},
 };
 use std::{collections::BTreeMap, ffi::CString, sync::Arc};
-use thinkthen::{Error, Question, native, results::AnyRow};
+use thinkthen::{Error, Question, layer};
 
 #[derive(Debug, Default)]
 pub(crate) struct Domain {
     pub(crate) words: Vec<String>,
-    pub(crate) field: thinkthen::Pointer,
-    pub(crate) spatial: bool,
     pub(crate) entries: BTreeMap<String, Arc<Domain>>,
 }
 impl Domain {
-    fn from_entry(
-        question: &thinkthen::questions::AnnotatableQuestion,
-        fallback: &thinkthen::Pointer,
-    ) -> Self {
-        let field = question.field_override().unwrap_or(fallback).clone();
+    fn from_entry(question: &thinkthen::questions::AnnotatableQuestion) -> Self {
         use thinkthen::questions::AnnotatableQuestion as Q;
         let question: Question = match question {
             Q::Decide(q) => q.clone().into(),
@@ -34,33 +28,19 @@ impl Domain {
             Q::Relate(q) => q.clone().into(),
             _ => return Self::default(),
         };
-        let mut domain = Self::from_question(&question);
-        domain.field = field;
-        domain
+        Self::from_question(&question)
     }
     pub(crate) fn from_question(question: &Question) -> Self {
         let entries = if let Question::Annotate(q) = question {
             q.questions()
                 .iter()
-                .map(|(name, q)| {
-                    (
-                        name.clone(),
-                        Arc::new(Self::from_entry(q, question.field_pointer())),
-                    )
-                })
+                .map(|(name, q)| (name.clone(), Arc::new(Self::from_entry(q))))
                 .collect()
         } else {
             BTreeMap::new()
         };
         Self {
-            words: native::question_words(question),
-            field: question.field_pointer().clone(),
-            spatial: matches!(
-                question.function(),
-                thinkthen::FunctionName::Find
-                    | thinkthen::FunctionName::Recognize
-                    | thinkthen::FunctionName::Relate
-            ),
+            words: layer::question_words(question),
             entries,
         }
     }
@@ -69,10 +49,11 @@ impl Domain {
 #[derive(Debug)]
 pub struct RowData {
     pub(crate) value: ValueHandle,
-    pub(crate) selected: BTreeMap<String, crate::selected::SelectedText>,
     pub(crate) domain: Arc<Domain>,
     pub(crate) display: CString,
     pub(crate) names: Vec<NameView>,
+    /// A tag row's applied labels, for thinkthen_row_answer_tag_labels.
+    pub(crate) tags: Vec<crate::builders::TextView>,
     pub(crate) relations: Vec<RelationView>,
     pub(crate) labels: Vec<crate::values::ProbabilityView>,
     pub(crate) levels: Vec<f64>,
@@ -82,15 +63,17 @@ pub struct RowData {
     kind_probabilities: Vec<Vec<crate::values::ProbabilityView>>,
     pub(crate) pairs: Vec<RelationView>,
     pub(crate) id_override: Option<Box<serde_json::value::RawValue>>,
+    /// The row's finished SQL values, made at the first thinkthen_sql_row_cell.
+    pub(crate) sql_cells: std::sync::OnceLock<Vec<thinkthen::layer::SqlCell>>,
 }
 impl RowData {
     pub(crate) fn new(value: ValueHandle, domain: Arc<Domain>) -> Result<Self, Error> {
         let mut result = Self {
             value,
             domain,
-            selected: BTreeMap::new(),
             display: CString::default(),
             names: Vec::new(),
+            tags: Vec::new(),
             relations: Vec::new(),
             id_override: None,
             labels: Vec::new(),
@@ -100,21 +83,13 @@ impl RowData {
             piece_tags: Vec::new(),
             kind_probabilities: Vec::new(),
             pairs: Vec::new(),
+            sql_cells: std::sync::OnceLock::new(),
         };
         #[cfg(test)]
         crate::memory::LIVE.with(|live| live.set(live.get() + 1));
-        let display = match &result.value.0 {
-            Owned::Row(row) => {
-                macro_rules! display {($($variant:ident),*)=>{match row {$(AnyRow::$variant(row)=>row.to_string(),)* _=>return Err(native::abi_error())}};}
-                display!(
-                    Decide, Choose, Tag, Score, Filter, Rank, Find, Recognize, Relate, Annotate
-                )
-            }
-            Owned::Entry(entry) => entry.to_string(),
-        };
-        // C strings cannot carry NUL. The display projection escapes it; JSON and answers stay exact.
-        result.display =
-            CString::new(display.replace('\0', "\\0")).map_err(|_| native::internal_error())?;
+        let display = thinkthen::printed(&result.value.0);
+        // C strings cannot carry NUL, which the printed form escapes; JSON and answers stay exact.
+        result.display = CString::new(display).map_err(|_| layer::internal_error())?;
         use thinkthen::{FunctionName, questions};
         match result.value.function()? {
             FunctionName::Recognize if result.value.status()? == thinkthen::Status::Answered => {
@@ -123,6 +98,14 @@ impl RowData {
                     .answer::<questions::Recognize>()?
                     .iter()
                     .map(crate::values::views::name)
+                    .collect();
+            }
+            FunctionName::Tag if result.value.status()? == thinkthen::Status::Answered => {
+                result.tags = result
+                    .value
+                    .answer::<questions::Tag>()?
+                    .iter()
+                    .map(|label| crate::values::views::text(label))
                     .collect();
             }
             FunctionName::Relate => {
@@ -219,7 +202,6 @@ impl RowData {
             }
             _ => {}
         }
-        result.capture_selected();
         Ok(result)
     }
 }
@@ -232,18 +214,15 @@ pub(crate) unsafe fn data<'a>(row: *const HostRow) -> Result<&'a RowData, Error>
             || (*row).status != data.value.status()?.abi()
             || (*row).error_code != data.value.error()?.map_or(0, |e| e.code().abi())
         {
-            return Err(native::abi_error());
+            return Err(layer::abi_error());
         }
-        let position = match &data.value.0 {
-            Owned::Row(row) => row.position(),
-            Owned::Entry(_) => 0,
-        };
+        let position = data.value.0.position();
         let probability = data.value.probability()?;
         if (*row).position != position
             || !((*row).probability == probability
                 || ((*row).probability.is_nan() && probability.is_nan()))
         {
-            return Err(native::abi_error());
+            return Err(layer::abi_error());
         }
         Ok(data)
     }
@@ -259,9 +238,7 @@ impl HostRow {
         out.status = value.status()?.abi();
         out.error_code = value.error()?.map_or(0, |e| e.code().abi());
         out.probability = value.probability()?;
-        if let Owned::Row(row) = &value.0 {
-            out.position = row.position();
-        }
+        out.position = value.0.position();
         out.private_data = Box::into_raw(Box::new(RowData::new(value, domain)?));
         Ok(out)
     }

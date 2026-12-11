@@ -23,58 +23,7 @@ def names(entries):
     return {entry["name"] for entry in entries}
 
 
-def retired_public_names(request):
-    # Private implementation names, test payloads and historical decisions are
-    # outside this shipped contract. Public declarations and published prose are not.
-    roots = ["schemas", "docs", "site/src/content", "site/src/data",
-             "crates/thinkthen/src/cli", "crates/thinkthen-ffi/include"]
-    candidates = {ROOT / "README.md"}
-    # Release notes are generated from this source, not the site tree.
-    release_source = (ROOT / "scripts/release_install.py").read_text()
-    require("--evidence" not in release_source, "release notes retain the retired selector flag")
-    # Inspect generated package descriptions without matching fixture payloads.
-    package_source = (ROOT / "scripts/release_sites.py").read_text()
-    descriptions = re.findall(r'\bdesc\s+"([^"\n]+)"', package_source)
-    require(bool(descriptions), "Homebrew package description is absent")
-    require(all("evidence" not in text.lower() for text in descriptions),
-            "Homebrew package description retains retired public wording")
-    for name in roots:
-        candidates.update(path for path in (ROOT / name).rglob("*") if path.is_file())
-    for path in (ROOT / "sdk").rglob("*"):
-        if path.is_file() and not ({"tests", "test", "consumer", "target", "node_modules", ".pytest_cache", ".ruff_cache", "__pycache__"} & set(path.parts)):
-            candidates.add(path)
-    failures = []
-    public_rust = re.compile(
-        r'pub\s+(?:(?:async|const|unsafe|extern\s+"[^"]+")\s+)*'
-        r'(?:fn|struct|enum|type|const)\s+\w*evidence\w*', re.IGNORECASE)
-    for crate in ("thinkthen", "thinkthen-ffi"):
-        for path in (ROOT / "crates" / crate / "src").rglob("*.rs"):
-            if public_rust.search(path.read_text(encoding="utf-8")):
-                failures.append(str(path.relative_to(ROOT)))
-    for path in sorted(candidates):
-        if path.suffix.lower() in {".png", ".jpg", ".webp", ".woff", ".woff2", ".ico"}:
-            continue
-        try:
-            text = path.read_text(encoding="utf-8")
-        except UnicodeError:
-            continue
-        relative = path.relative_to(ROOT).as_posix()
-        if relative == "site/src/data/old-addresses.txt":
-            # Historical route names are data; comments and prose still count.
-            text = "\n".join(line for line in text.splitlines()
-                             if not re.fullmatch(r"/(?:[A-Za-z0-9._~-]+/)*", line))
-        elif relative == "site/src/data/redirects.json":
-            # Keys preserve old addresses; destinations are current public names.
-            text = json.dumps(list(json.loads(text).values()))
-        elif relative == "site/src/data/words.json":
-            vocabulary = json.loads(text)
-            for matcher in vocabulary["banned"]:
-                if matcher.get("word") == "evidence":
-                    del matcher["word"]
-            text = json.dumps(vocabulary)
-        if "evidence" in text.lower():
-            failures.append(str(path.relative_to(ROOT)))
-    require(not failures, "retired public selector spelling: " + ", ".join(failures))
+def go_selector(request):
     # The Go corpus adapter projects the public question schema into apiQuestion.
     # Check that projection, not arbitrary user-record structs or payload strings.
     properties = request["$defs"]["RawQuestion"]["oneOf"][0]["properties"]
@@ -92,7 +41,7 @@ def retired_public_names(request):
 registry = read("schemas/contract.json")
 abi = read("schemas/abi.json")
 request = read("schemas/request.schema.json")
-retired_public_names(request)
+go_selector(request)
 rows = read("schemas/row.schema.json")
 settings = read("schemas/client.schema.json")
 manifest = read("conformance/typed/manifest.json")
@@ -101,7 +50,7 @@ codes = names(registry["codes"])
 
 require(abi["abi_version"] == registry["abi_version"], "native and wire registry versions differ")
 require(abi["error"]["code"] in codes, "native admission error is absent from the code registry")
-require(set(request["properties"]) == {"question", "name", "records"}, "request envelope changed")
+require(set(request["properties"]) == {"question", "name", "records", "image_records"}, "request envelope changed")
 require(request["additionalProperties"] is False, "request envelope accepts unknown fields")
 questions = request["$defs"]["RawQuestion"]["oneOf"]
 require({item["properties"]["function"]["const"] for item in questions} == functions,

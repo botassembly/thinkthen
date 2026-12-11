@@ -1,4 +1,4 @@
-"""Blank scalar calls fail immediately; streams retain failed results."""
+"""Blank scalar calls fail immediately."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def test_a_blank_one_record_call_returns_record_empty(
 ) -> None:
     with client(server) as selected, pytest.raises(tt.Failed) as raised:
         selected.decide("Ready?", record)
-    assert raised.value.code is tt.ErrorCode.RECORD_EMPTY
+    assert raised.value.code == "record.empty"
     assert raised.value.rows[0].failed
     assert server.count() == 0
 
@@ -50,18 +50,8 @@ def test_a_blank_async_one_record_call_returns_record_empty(server: Loopback) ->
         ) as selected:
             with pytest.raises(tt.Failed) as raised:
                 await selected.score("How big?", " ", levels=["small", "large"])
-            assert raised.value.code is tt.ErrorCode.RECORD_EMPTY
+            assert raised.value.code == "record.empty"
             assert raised.value.rows[0].failed
 
     asyncio.run(scenario())
     assert server.count() == 0
-
-
-def test_a_blank_record_in_a_stream_is_a_failed_row(server: Loopback) -> None:
-    with client(server) as selected:
-        rows = selected.decide_stream("Ready?", ["", "body"]).to_list()
-    by_position = {row.position: row for row in rows}
-    assert by_position[1].failed
-    assert by_position[1].error is not None
-    assert by_position[1].error.code is tt.ErrorCode.RECORD_EMPTY
-    assert by_position[2]

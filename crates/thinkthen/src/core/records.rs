@@ -152,6 +152,7 @@ impl From<u64> for RecordId {
 #[derive(Debug, Clone)]
 enum Input {
     Text(String),
+    Image(super::image::Image),
     Json(Box<RawValue>),
     Failed(Box<Error>),
 }
@@ -165,6 +166,23 @@ pub struct Record {
     original_encoding: Option<(RecordKind, Vec<u8>)>,
 }
 impl Record {
+    /// Supply an admitted image as the whole record's evidence.
+    #[must_use]
+    pub fn image(image: super::image::Image) -> Self {
+        Self {
+            input: Input::Image(image),
+            id: None,
+            selection: Vec::new(),
+            original_encoding: None,
+        }
+    }
+
+    pub(crate) fn image_evidence(&self) -> Option<&super::image::Image> {
+        match &self.input {
+            Input::Image(image) => Some(image),
+            _ => None,
+        }
+    }
     /// Retain literal text without interpreting it as JSON.
     #[must_use]
     pub fn text(text: impl Into<String>) -> Self {
@@ -287,7 +305,8 @@ impl Record {
             original_encoding: None,
         }
     }
-    /// Borrow the original admitted representation, independent of field selection.
+    /// Borrow the original text or JSON representation, independent of field selection.
+    /// Image evidence has no text or JSON original and returns `(Invalid, &[])`.
     #[must_use]
     pub fn original(&self) -> (RecordKind, &[u8]) {
         if let Some((kind, bytes)) = &self.original_encoding {
@@ -299,7 +318,7 @@ impl Record {
             Input::Failed(error) if error.code() == Code::RecordMissing => {
                 (RecordKind::Missing, &[])
             }
-            Input::Failed(_) => (RecordKind::Invalid, &[]),
+            Input::Image(_) | Input::Failed(_) => (RecordKind::Invalid, &[]),
         }
     }
     /// Preserve a native input's original counted bytes before typed ID insertion.
@@ -316,38 +335,10 @@ impl Record {
         self.selection = selection;
         self
     }
-    #[cfg(feature = "native")]
-    pub(crate) fn selected_text<'a>(
-        &'a self,
-        pointer: &Pointer,
-    ) -> Option<std::borrow::Cow<'a, str>> {
-        match &self.input {
-            Input::Text(text) => Some(std::borrow::Cow::Borrowed(text)),
-            Input::Json(_) => self
-                .prepare(pointer)
-                .field
-                .ok()
-                .map(std::borrow::Cow::Owned),
-            Input::Failed(_) => None,
-        }
-    }
-    #[cfg(feature = "native")]
-    pub(crate) fn selected_entry_text<'a>(
-        &'a self,
-        pointer: &Pointer,
-    ) -> Option<std::borrow::Cow<'a, str>> {
-        match &self.input {
-            Input::Text(text) if pointer.is_root() => Some(std::borrow::Cow::Borrowed(text)),
-            _ => self
-                .prepare(&super::record::ROOT_POINTER)
-                .field_at(pointer)
-                .ok()
-                .map(std::borrow::Cow::Owned),
-        }
-    }
     pub(crate) fn prepare(&self, pointer: &Pointer) -> super::Record {
         match &self.input {
             Input::Text(text) => super::Record::text(text),
+            Input::Image(image) => super::Record::image(image.clone()),
             Input::Json(raw) if self.selection.len() > 1 => {
                 super::Record::json_fields(raw.get(), &self.selection)
             }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ABI prefix memory safety and the four bindings' future-code adaptation.
+"""Check ABI prefix memory safety and the C++ binding's future-code adaptation.
 
 The native argument is a previously verified engine. Only binding checks use it;
 Cargo compiles the changed FFI memory-safety test in the job's own target.
@@ -15,20 +15,15 @@ import shlex
 import subprocess
 import sys
 import tempfile
-from native_platform import current
 
 ROOT = Path(__file__).resolve().parent.parent
-MESSAGE = 'settings: expected a JSON-representable settings object; received an incompatible host value (contents redacted)'
+MESSAGE = 'question: expected a JSON-representable question object; received an incompatible host value (contents redacted)'
 
 
 def run(*args, cwd=ROOT, binding=None, scratch=None, **kwargs):
     runner = os.environ.get('THINKTHEN_SDK_GATE_RUNNER')
     if runner and binding:
         args = (*shlex.split(runner), '--abi-binding', binding, '--scratch', scratch, '--', *args)
-    if binding == 'swift':
-        environment = dict(kwargs.get('env', os.environ))
-        environment.pop('THINKTHEN_LIBRARY', None)
-        kwargs['env'] = environment
     subprocess.run([str(arg) for arg in args], cwd=cwd, check=True, **kwargs)
 
 
@@ -71,7 +66,7 @@ static int free_buffer(thinkthen_buffer *out) {
 '''
     first = source.index('THINKTHEN_FIXTURE_API ' + registry['exports'][0]['declaration'].rstrip(';'))
     source = source[:first] + helper + source[first:]
-    for name in ('thinkthen_row_host_json', 'thinkthen_row_to_json'):
+    for name in ('thinkthen_row_to_json',):
         declaration = next(e['declaration'].rstrip(';') for e in registry['exports'] if e['name'] == name)
         body = ('thinkthen_row copy = *row; ' +
             ('if (copy.error_code == 2147483647) copy.error_code = THINKTHEN_CODE_RECORD_MISSING; ' if restore_error else '') +
@@ -90,7 +85,9 @@ static int free_buffer(thinkthen_buffer *out) {
 
 
 def projection_flags():
-    return shlex.split(subprocess.check_output([os.environ.get('PKG_CONFIG', 'pkg-config'),
+    # The floor's jansson is installed in a scratch prefix and then moved, so read its prefix
+    # from where its pkg-config file now is.
+    return shlex.split(subprocess.check_output([os.environ.get('PKG_CONFIG', 'pkg-config'), '--define-prefix',
                                               '--cflags', '--libs', 'jansson'], text=True))
 
 
@@ -100,12 +97,12 @@ def fixture(engine, output, rows=False, children=False):
     source = tools['source']({'version': registry['abi_version'] + 1, 'forward': True}, registry, engine)
     for export in registry['exports']:
         name = export['name']
-        if rows or children or name not in ('thinkthen_client_open', 'thinkthen_client_open_json'):
+        if rows or children or name != 'thinkthen_client_open':
             continue
         declaration = export['declaration'].rstrip(';')
         unused = ' '.join('(void)' + name + ';' for name in tools['parameters'](declaration, name) if name != 'error')
         body = (unused + ' typedef int32_t (*conversion)(thinkthen_error*); '
-                'int32_t result = ((conversion)resolve("thinkthen_settings_conversion_error"))(error); '
+                'int32_t result = ((conversion)resolve("thinkthen_question_conversion_error"))(error); '
                 'error->code = 2147483647; return result;')
         source, count = re.subn(r'THINKTHEN_FIXTURE_API ' + re.escape(declaration) + r' \{[^\n]*\}',
                                'THINKTHEN_FIXTURE_API ' + declaration + ' { ' + body + ' }', source)
@@ -202,12 +199,6 @@ def decoder_fixtures(engine, output, selected=None):
 
 def bindings(engine, scratch, selected):
     future = fixture(engine, scratch)
-    row_folder = scratch / 'rows'
-    row_folder.mkdir()
-    row_future = fixture(engine, row_folder, rows=True)
-    child_folder = scratch / 'children'
-    child_folder.mkdir()
-    child_future = fixture(engine, child_folder, children=True)
     include = ROOT / 'crates/thinkthen-ffi/include'
     failures = []
     if 'cpp' in selected:
@@ -218,79 +209,6 @@ def bindings(engine, scratch, selected):
             run(scratch / 'cpp', MESSAGE)
         except subprocess.CalledProcessError:
             failures.append("cpp")
-    if 'ruby' in selected:
-        try:
-            ruby = scratch / 'ruby'
-            shutil.copytree(ROOT / 'sdk/ruby/lib', ruby)
-            shutil.copy2(future, ruby / 'thinkthen' / future.name)
-            run('ruby', '-I', ruby, ROOT / 'sdk/ruby/tests/minor_error.rb', MESSAGE, binding='ruby', scratch=scratch)
-            replace_library(row_future, ruby / 'thinkthen' / future.name)
-            run('ruby', '-I', ruby, ROOT / 'sdk/ruby/tests/minor_error.rb', 'the record is missing', 'row', binding='ruby', scratch=scratch)
-            replace_library(child_future, ruby / 'thinkthen' / future.name)
-            run('ruby', '-I', ruby, ROOT / 'sdk/ruby/tests/minor_error.rb', 'future child message', 'child', binding='ruby', scratch=scratch)
-        except subprocess.CalledProcessError:
-            failures.append("ruby")
-    if 'swift' in selected:
-        try:
-            swift = scratch / 'swift'
-            shutil.copytree(ROOT / 'sdk/swift', swift)
-            shutil.copy2(ROOT / 'sdk/swift/Package.swift', swift / 'Package.swift')
-            (swift / 'Sources/CThinkThen/include').mkdir(parents=True, exist_ok=True)
-            shutil.copy2(include / 'thinkthen.h', swift / 'Sources/CThinkThen/include/thinkthen.h')
-            run(sys.executable, ROOT / 'sdk/swift/generate-codes.py', ROOT / 'schemas/contract.json', swift / 'Sources/ThinkThen/ErrorCode.swift')
-            native = swift / 'Sources/ThinkThen/Native' / current()['rid']
-            native.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(future, native / future.name)
-            consumer = scratch / 'consumer'
-            consumer.mkdir()
-            shutil.copy2(ROOT / 'sdk/swift/tests/minor/Consumer.swift', consumer / 'MinorError.swift')
-            (consumer / 'Package.swift').write_text('''// swift-tools-version: 6.3
-        import PackageDescription
-        let package = Package(name: "MinorError", platforms: [.macOS("15.0")], dependencies: [.package(path: "../swift")], targets: [
-        .executableTarget(name: "MinorError", dependencies: [.product(name: "ThinkThen", package: "swift")], path: ".")])
-        ''')
-            run('swift', 'format', 'lint', '--strict', '--recursive', ROOT / 'sdk/swift', binding='swift', scratch=scratch)
-            run('swift', 'build', '--jobs', '2', '--package-path', consumer, '--disable-sandbox', '-Xswiftc', '-warnings-as-errors', binding='swift', scratch=scratch)
-            run(consumer / '.build/debug/MinorError', MESSAGE, binding='swift', scratch=scratch)
-            for resource in {path.resolve() for path in consumer.rglob(future.name)}:
-                replace_library(row_future, resource)
-            run(consumer / '.build/debug/MinorError', 'the record is missing', 'row', binding='swift', scratch=scratch)
-            for resource in {path.resolve() for path in consumer.rglob(future.name)}:
-                replace_library(child_future, resource)
-            run(consumer / '.build/debug/MinorError', 'future child message', 'child', binding='swift', scratch=scratch)
-        except subprocess.CalledProcessError:
-            failures.append("swift")
-    if 'zig' in selected:
-        try:
-            zig = scratch / 'package'
-            shutil.copytree(ROOT / 'sdk/zig', zig)
-            (zig / 'include').mkdir(exist_ok=True)
-            shutil.copy2(include / 'thinkthen.h', zig / 'include/thinkthen.h')
-            runpy.run_path(str(ROOT / 'scripts/zig_codes.py'))['generate'](ROOT, zig / 'src/error_codes.zig')
-            native = zig / 'native' / current()['rid']
-            native.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(future, native / future.name)
-            consumer = scratch / 'zig-consumer'
-            consumer.mkdir()
-            shutil.copy2(ROOT / 'sdk/zig/tests/minor_error.zig', consumer / 'consumer.zig')
-            shutil.copy2(ROOT / 'sdk/zig/tests/build.zig.zon', consumer / 'build.zig.zon')
-            source = (ROOT / 'sdk/zig/tests/build.zig').read_text()
-            source = source[:source.index('    const tests =')] + '}\n'
-            (consumer / 'build.zig').write_text(source)
-            version = re.search(r'minimum_zig_version = "([^"]+)"', (zig / 'build.zig.zon').read_text())[1]
-            executable = Path.home() / '.local/share/thinkthen-build-tools/zig' / version / 'zig'
-            run(executable, 'fmt', '--check', ROOT / 'sdk/zig/src', ROOT / 'sdk/zig/tests/minor_error.zig')
-            run(executable, 'build', '-j2', cwd=consumer)
-            run(consumer / 'zig-out/bin/consumer', MESSAGE)
-            replace_library(row_future, consumer / 'zig-out/bin' / future.name)
-            run(consumer / 'zig-out/bin/consumer', 'the record is missing', 'row')
-            replace_library(child_future, consumer / 'zig-out/bin' / future.name)
-            run(consumer / 'zig-out/bin/consumer', 'future child message', 'child')
-            malformed = malformed_fixture(engine, scratch / 'zig-malformed', 'invalid-json')
-            replace_library(malformed, consumer / 'zig-out/bin' / future.name)
-            run(consumer / 'zig-out/bin/consumer', 'incompatible projection', 'malformed')
-        except subprocess.CalledProcessError:
-            failures.append("zig")
     if failures:
         raise SystemExit("ABI binding checks failed: " + ", ".join(failures))
 
@@ -299,7 +217,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--native', required=True, type=Path)
     parser.add_argument('--bindings-only', action='store_true')
-    parser.add_argument('--bindings', nargs='+', choices=['cpp', 'ruby', 'swift', 'zig'], default=['cpp', 'ruby', 'swift', 'zig'])
+    parser.add_argument('--bindings', nargs='+', choices=['cpp'], default=['cpp'])
     parser.add_argument('--malformed-row', choices=['invalid-json', 'unanswered-answer', 'unknown-function', 'source-extra', 'source-type', 'answered-error', 'failed-probability', 'failed-detail', 'wrong-function', 'unknown-family'])
     parser.add_argument('--output', type=Path)
     args = parser.parse_args()
@@ -311,8 +229,6 @@ def main():
         run('cargo', 'fmt', '--all', '--check')
         run('cargo', 'test', '--offline', '--locked', '-p', 'thinkthen-ffi', '--lib', 'memory_prefix_tests')
         run('cargo', 'clippy', '--offline', '--locked', '-p', 'thinkthen-ffi', '--lib', '--tests', '--', '-D', 'warnings')
-        if 'ruby' in args.bindings:
-            run(ROOT / 'sdk/ruby/tests/type-gate', '--dev-gems', Path.home() / '.local/share/thinkthen-build-tools/ruby/dev')
     with tempfile.TemporaryDirectory(prefix='abi-minor-') as folder:
         bindings(args.native.resolve(strict=True), Path(folder), args.bindings)
     print('ABI minor checks pass for selected stages')

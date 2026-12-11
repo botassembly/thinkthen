@@ -1,0 +1,28 @@
+{
+  "main": "supports",
+  "questions": {
+    "supports": {"function": "decide", "question": "Does the statement support the claim, rather than report evidence that does not support it?"},
+    "no_difference": {"function": "decide", "question": "Does the statement report no difference, no significant association, or comparable results between carriers of the variant and a comparison group?"},
+    "like_wild_type": {"function": "decide", "question": "Does the statement say the variant behaved like the wild-type or unmutated form?"},
+    "resistance": {"function": "decide", "question": "Does the statement describe the variant with resistance, disease progression, or lack of response to a treatment?"},
+    "descriptive": {"function": "decide", "question": "Does the statement only describe how often the variant occurs, or the features of patients who carry it, without testing a treatment or an outcome?"},
+    "pooled": {"function": "decide", "question": "Is the reported result for a mixed group of patients or variants rather than for the specific variant named?"},
+    "direct": {"function": "decide", "question": "Does the statement report a clear result, such as a response, sensitivity, resistance or a survival difference, attributed to the variant itself?"},
+    "mixed": {"function": "decide", "question": "Does the statement report a favorable result on one measure and a null or unfavorable result on another?"}
+  },
+  "field": "/text",
+  "records": "statements.jsonl",
+  "labels": "labels.jsonl",
+  "split": {
+    "held_out": [
+      24, 53, 165, 433, 626, 705, 759, 785, 916, 977,
+      991, 1059, 1179, 1211, 1213, 1245, 1366, 1405, 1409, 1496,
+      1583, 1620, 1629, 1784, 1833, 1880, 2292, 2441, 2484, 2684,
+      2905, 2913, 3008, 4298, 4335, 4336, 4769, 4868, 4879, 4956,
+      5099, 5535, 5728, 5811, 6209, 6469, 7383, 7556, 7919, 10138,
+      10142, 10237, 11111, 11652, 11684, 12005, 12536, 12851, 12999, 13392
+    ],
+    "group_by": "/paper"
+  },
+  "eval": "audit"
+}

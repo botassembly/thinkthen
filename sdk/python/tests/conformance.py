@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
+import math
 import os
 import subprocess
 import sys
+import weakref
 from collections.abc import Iterable, Mapping
 from dataclasses import fields, is_dataclass
 from enum import Enum
@@ -23,7 +26,8 @@ if TYPE_CHECKING:
 
 
 def child_environment() -> dict[str, str]:
-    names = ("PATH", "HOME", "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
+    folders = ("XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME")
+    names = ("PATH", "HOME", *folders, "SYSTEMROOT", "TMPDIR", "TEMP", "TMP")
     return {name: os.environ[name] for name in names if name in os.environ}
 
 
@@ -267,12 +271,56 @@ def admission_cases(directory: Path) -> None:
             else:
                 admitted(value)
         except tt.ThinkThenError as error:
-            assert error.code.value == case["code"], case["name"]
+            assert error.code == case["code"], case["name"]
             assert str(error) == message, (case["name"], str(error), message)
             assert "secret-placeholder" not in str(error)
         else:
             raise AssertionError(f"admitted malformed fixture: {case['name']}")
         print(f"Admission {route}: {case['name']}")
+
+
+def layer_refusal_cases(directory: Path) -> None:
+    fixture = json.loads(
+        (directory / "public-contract" / "layer-refusals.json").read_text()
+    )
+    entries = {
+        name: {"question": question} for name, question in fixture["toolbox"].items()
+    }
+    toolbox = tt.Toolbox.from_json(json.dumps({"entries": entries}))
+    for case in fixture["cases"]:
+        if case.get("site") == "nonfinite_threshold":
+            # JSON cannot carry an infinite threshold, so Python names the site.
+            for value in (math.inf, math.nan, (0.2, math.inf)):
+                try:
+                    tt.Client(backend="stub").decide("Ready?", "body", threshold=value)
+                except tt.ThinkThenError as error:
+                    assert (error.code, str(error)) == (case["code"], case["message"])
+                else:
+                    raise AssertionError(f"admitted threshold {value}")
+            print(f"Layer refusal: {case['name']}")
+            continue
+        if case["boundary"] == "layer" or "labels" in case["select"]:
+            # Python selects no enum-typed question and reads forms and
+            # answers through the core, so it raises no layer site itself.
+            print(
+                f"Not applicable: {case['name']}: Python makes no such refusal itself"
+            )
+            continue
+        select = case["select"]
+        message = case["messages"]["python"] if "messages" in case else case["message"]
+        try:
+            selector = toolbox
+            if case["boundary"] == "saved":
+                # Python's own saved read, which the library refuses in Python's words.
+                saved = {name: {"question": q} for name, q in case["toolbox"].items()}
+                selector = tt.Toolbox.from_json(json.dumps({"entries": saved}))
+            getattr(selector, select["function"])(select["name"])
+        except tt.ThinkThenError as error:
+            assert error.code == case["code"], case["name"]
+            assert str(error) == message, (case["name"], str(error))
+        else:
+            raise AssertionError(f"selected: {case['name']}")
+        print(f"Layer refusal: {case['name']}")
 
 
 def settings_options(directory: Path) -> None:
@@ -306,16 +354,81 @@ def settings_options(directory: Path) -> None:
                 with request_stream(client, case["request"]) as stream:
                     actual = [row_json(row) for row in stream]
             except tt.ThinkThenError as error:
-                assert error.code.value == case["expected_error"], case["name"]
+                assert error.code == case["expected_error"], case["name"]
             else:
                 assert "expected_error" not in case, case["name"]
                 assert_expected(actual, case["expected"])
         print(f"Settings options: {case['name']}")
 
 
+# The public exception each class of error raises.
+CLASSES = {
+    "usage": tt.UsageError,
+    "backend": tt.BackendError,
+    "record": tt.Failed,
+    "cancelled": tt.Cancelled,
+}
+
+
+class Held(dict[str, str]):
+    """A record whose liveness weak references can observe."""
+
+
+def source_case(client: tt.Client, case: dict[str, Any]) -> int:
+    """Filter records made one at a time; return the most still alive as each
+    record is made and at each kept one."""
+    source, expected = case["source"], case["expected"]
+    alive: set[int] = set()
+
+    def text(n: int) -> str:
+        if (
+            "empty_every" in source
+            and n % source["empty_every"] == source["empty_from"]
+        ):
+            return ""
+        return str(source["odd" if n % 2 else "even"]).replace("{n}", str(n))
+
+    kept = peak = 0
+
+    def records() -> Iterable[Held]:
+        nonlocal peak
+        for n in range(1, source["count"] + 1):
+            gc.collect()
+            peak = max(peak, len(alive))
+            record = Held(text=text(n))
+            alive.add(n)
+            weakref.finalize(record, alive.discard, n)
+            yield record
+
+    failed: list[int] = []
+    try:
+        with client.filter(
+            case["request"]["question"]["question"], records(), field="/text"
+        ) as stream:
+            for record in stream:
+                kept += 1
+                assert record["text"].startswith("keep"), record
+                del record
+                gc.collect()
+                peak = max(peak, len(alive))
+    except tt.Failed as error:
+        assert error.code == expected.get("error"), error.code
+        failed = [row.position for row in error.rows]
+        assert all(row.item["text"] == expected["failed_item"] for row in error.rows), [
+            row.item for row in error.rows
+        ]
+    assert failed == expected["failed"], failed
+    gc.collect()
+    assert kept == expected["kept"], kept
+    assert peak <= expected["max_held"], peak
+    assert len(alive) == expected["held_after"], len(alive)
+    return peak
+
+
 def run_all(directory: Path, scratch: Path) -> None:
     root = directory.parent.parent if directory.name == "typed" else directory.parent
     admission_cases(root / "conformance")
+    layer_refusal_cases(root / "conformance")
     settings_options(root)
     if not (directory / "manifest.json").exists():
         directory = directory / "typed"
@@ -369,7 +482,9 @@ def run_all(directory: Path, scratch: Path) -> None:
                                 assert row.kept is expected.get("answer", False)
                 except tt.ThinkThenError as error:
                     assert not actual, (filename, actual)
-                    actual = {"error": error.code.value}
+                    if "expected_class" in case:
+                        assert type(error) is CLASSES[case["expected_class"]], filename
+                    actual = {"error": error.code}
                     if error.http_status is not None:
                         actual["http_status"] = error.http_status
                 finally:
@@ -378,6 +493,25 @@ def run_all(directory: Path, scratch: Path) -> None:
                 assert_expected(actual, case["expected"])
                 assert server.count() == case["requests"], (backend, filename)
                 count += 1
+    for backend in manifest["backends"]:
+        for filename in manifest.get("source_cases", []):
+            path = directory / filename
+            case = json.loads(path.read_text())
+            settings = manifest["client"] | case.get("client", {})
+            with (
+                Loopback(path) as server,
+                tt.Client(
+                    backend=backend,
+                    api_key="synthetic-loopback-key",
+                    url=server.url,
+                    model=settings["model"],
+                    batch=settings["batch"],
+                    retry=tt.RetryPolicy(max_retries=settings["retry"]["max_retries"]),
+                ) as client,
+            ):
+                peak = source_case(client, case)
+            print(f"Source case {case['name']} on {backend}: at most {peak} held")
+            count += 1
     print(f"Installed wheel: {count} canonical backend cases passed")
 
 

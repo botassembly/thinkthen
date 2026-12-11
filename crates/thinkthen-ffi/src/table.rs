@@ -8,14 +8,14 @@ use crate::{
     exports::{THINKTHEN_OK, operation},
     memory::{live, text},
 };
-use thinkthen::{Error, native};
+use thinkthen::{Error, layer};
 
 unsafe fn names<'a>(values: *const TextView, count: usize) -> Result<Vec<&'a str>, Error> {
     if count == 0 {
         return Ok(Vec::new());
     }
     if values.is_null() {
-        return Err(native::abi_error());
+        return Err(layer::abi_error());
     }
     /* SAFETY: the caller lends count initialized text views until return. */
     unsafe { std::slice::from_raw_parts(values, count) }

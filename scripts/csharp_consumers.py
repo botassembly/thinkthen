@@ -3,7 +3,6 @@ import json
 import os
 from pathlib import Path
 import re
-import runpy
 import shutil
 import subprocess
 import sys
@@ -119,16 +118,6 @@ def projection(stage):
     for name in ('yes','unsure','failed','relations'):
         with scenario(name) as (work, environment):
             subprocess.run(['dotnet',str(assembly),'--ideal-host',name],cwd=work,env=environment,check=True)
-    producer=runpy.run_path(str(ROOT / 'scripts/abi-minor-check'))
-    filename='libthinkthen_ffi.dylib' if sys.platform=='darwin' else 'libthinkthen_ffi.so'
-    engine,=assembly.parent.rglob(filename)
-    original=stage / 'projection-original' / filename
-    original.parent.mkdir()
-    shutil.copy2(engine,original)
-    fixtures=stage / 'malformed'
-    for kind in ('invalid-json','unanswered-answer','unknown-function'):
-        producer['malformed_fixture'](original,fixtures / kind,kind)
-    run(sys.executable,ROOT / 'sdk/csharp/tests/malformed.py',assembly.parent,fixtures)
 
 
 def metadata(stage):
@@ -150,7 +139,12 @@ def abi(stage):
     fixtures = Path(os.environ['THINKTHEN_NATIVE_FIXTURES'])
     manifest = json.loads((fixtures / 'manifest.json').read_text())
     filename = 'libthinkthen_ffi.' + host['suffix']
+    bound = json.loads((ROOT / 'scripts/thin-layers/csharp.json').read_text())['native']
     for case in manifest['cases']:
+        if case.get('missing') and case['missing'] not in bound:
+            # A library without a function C# never calls is one C# can use.
+            print('Installed C# ABI fixture not applicable:', case['name'], 'lacks', case['missing'], 'which C# does not bind', flush=True)
+            continue
         folder = stage / ('abi-' + case['name'])
         shutil.copytree(stage / 'bin', folder)
         native = folder / 'runtimes' / host['rid'] / 'native' / filename

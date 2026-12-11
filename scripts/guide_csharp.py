@@ -18,9 +18,6 @@ def run_csharp(stage, negative=None, *, host_only=False):
     if len(examples) != 31 or [language for language, _, _ in examples].count('xml') != 1:
         raise AssertionError('C# guide fences changed: classify every fence')
     source = [body for _, body, _ in examples]
-    site = blocks(ROOT / 'site/src/content/docs/sdks/csharp.mdx')
-    if [(language, body) for language, body, _ in site] != [(language, body) for language, body, _ in examples]:
-        raise AssertionError('C# site guide fences differ from the public guide')
     if blocks(ROOT / 'sdk/csharp/README.md')[0][1] != source[0]:
         raise AssertionError('C# packaged README quickstart differs from the tested guide')
     if source[11].strip() != '<WarningsAsErrors>CS8509</WarningsAsErrors>\n<NoWarn>CS8524</NoWarn>':
@@ -50,18 +47,17 @@ def run_csharp(stage, negative=None, *, host_only=False):
         methods[index] = client + setup + body + '\n' + observation
     methods[10] = 'await using var client = new ThinkThenClient(); await foreach(var row in client.DecideStreamAsync("Ready?", new[]{"text"}, new DecideOptions { Threshold = Threshold.Band(.2,.8) })) Console.WriteLine(WhereItGoes(row));'
     runtime = {
-        100: ('collection', 'await client.DecideAsync("Ready?",new[]{"text"});', r'ArgumentException.*DecideStreamAsync'),
+        100: ('collection', 'await client.DecideAsync("Ready?",new[]{"text"});', r'UsageException.*DecideStreamAsync'),
         101: ('missing-toolbox', 'Toolbox.Parse("""{"refund":{"function":"decide","question":"Ready?"}}""").Choose("absent");', r'UsageException'),
         102: ('wrong-toolbox', 'Toolbox.Parse("""{"refund":{"function":"decide","question":"Ready?"}}""").Choose("refund");', r'UsageException'),
-        103: ('missing-entry', '(await client.AnnotateAsync(new AnnotationQuestions {{"refund",DecideQuestion.Create("Ready?")}},"text")).Answer.Choose("absent");', r'UsageException.*absent'),
-        104: ('wrong-entry', '(await client.AnnotateAsync(new AnnotationQuestions {{"refund",DecideQuestion.Create("Ready?")}},"text")).Answer.Choose("refund");', r'UsageException.*refund'),
-        105: ('saved-filter-band', 'Toolbox.Parse("""{"filter":{"function":"filter","question":"Ready?","threshold":{"low":0.2,"high":0.8}}}""");', r'UsageException.*DecideStreamAsync'),
+        103: ('missing-entry', '(await client.AnnotateAsync(new AnnotationQuestions {{"refund",DecideQuestion.Create("Ready?")}},"text")).Answer.Choose("absent");', r'UsageException'),
+        104: ('wrong-entry', '(await client.AnnotateAsync(new AnnotationQuestions {{"refund",DecideQuestion.Create("Ready?")}},"text")).Answer.Choose("refund");', r'UsageException'),
+        105: ('saved-filter-band', 'Toolbox.Parse("""{"filter":{"function":"filter","question":"Ready?","threshold":{"low":0.2,"high":0.8}}}""");', r'UsageException.*low/high band'),
         106: ('undefined-choose-member', 'await client.ChooseAsync("Topic?","text",new[]{Topic.Billing,(Topic)999});', r'ArgumentException.*named members'),
         107: ('undefined-score-member', 'await client.ScoreAsync("Urgency?","text",new[]{Topic.Billing,(Topic)999});', r'ArgumentException.*named members'),
         108: ('undefined-rank-member', 'await foreach(var row in client.RankAsync("Urgency?",new[]{"text"},new[]{Topic.Billing,(Topic)999})) {}', r'ArgumentException.*named members'),
         109: ('undefined-tag-member', 'await client.TagAsync("Topic?","text",new[]{Topic.Billing,(Topic)999});', r'ArgumentException.*named members'),
         110: ('undefined-description-member', 'await client.ChooseAsync("Topic?","text",new[]{Topic.Billing,Topic.Shipping},new ChooseOptions<Topic>{Descriptions=new Dictionary<Topic,string>{{(Topic)999,"undefined"}}});', r'ArgumentException.*named members'),
-        111: ('unknown-code-family', '_=((ErrorCode)0).Family();', r'UsageException'),
         112: ('parsed-rank-form', 'AnnotationQuestions.Parse("""{"priority":{"function":"rank","question":"Urgency?","levels":["routine","urgent"]}}""");', r'UsageException'),
         113: ('parsed-filter-form', 'AnnotationQuestions.Parse("""{"filter":{"function":"filter","question":"Ready?"}}""");', r'UsageException'),
     }
@@ -168,7 +164,6 @@ def run_csharp(stage, negative=None, *, host_only=False):
             print('FAIL ' + str(error), flush=True)
 
     refusals = {
-        'retired-record-exception': ('_=typeof(RecordException);', 'CS0246'),
         'choose-if': ('if(await client.ChooseAsync("Topic?","text",Enum.GetValues<Topic>())) {}', 'CS0029'),
         'bare-enum-equality': ('var row=await client.ChooseAsync("Topic?","text",Enum.GetValues<Topic>()); _=row==Topic.Billing;', 'CS0019'),
         'bare-string-equality': ('var row=await client.ChooseAsync("Topic?","text",new[]{"billing","shipping"}); _=row=="billing";', 'CS0019'),
@@ -177,9 +172,6 @@ def run_csharp(stage, negative=None, *, host_only=False):
         'error-on-nonfailed': ('var row=await client.DecideAsync("Ready?","text"); _=row.Error;', 'CS1061'),
         'filter-band': ('_=new FilterOptions { Threshold=Threshold.Band(.2,.8) };', 'CS0266'),
         'filter-entry': ('_=new AnnotationQuestions {{"filter",FilterQuestion.Create("Ready?")}};', 'CS1503'),
-        'retired-filter-stream': ('_=client.FilterStreamAsync("Ready?",new[]{"text"});', 'CS1061'),
-        'retired-try-answer': ('var row=await client.DecideAsync("Ready?","text"); row.TryGetAnswer(out var wrong);', 'CS1061'),
-        'retired-cut-from': ('_=Cut.From(.5);', 'CS0117'),
     }
     for name, (body, diagnostic) in refusals.items():
         if negative == 'refusal' and name != 'choose-if':

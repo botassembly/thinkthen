@@ -3,9 +3,9 @@ use super::Manifest;
 use serde::Serialize;
 
 /// A defined measurement or the reason it cannot be calculated.
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
-pub enum Metric {
+pub(crate) enum Metric {
     /// A measurement with a nonzero, eligible denominator.
     Value(f64),
     /// No measurement is justified by these observations.
@@ -26,80 +26,80 @@ impl Metric {
     }
 }
 /// Dispositions use the complete manifest inventory, not only successful rows.
-#[derive(Debug, Clone, Default, Serialize)]
-pub struct Counts {
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
+pub(crate) struct Counts {
     /// Cases declared in the manifest.
-    pub expected_cases: usize,
+    pub(crate) expected_cases: usize,
     /// Expected cases without a saved result.
-    pub missing_results: usize,
+    pub(crate) missing_results: usize,
     /// Cases carrying a gold label, including absent results.
-    pub labeled_cases: usize,
+    pub(crate) labeled_cases: usize,
     /// Labeled answered results.
-    pub answered_labeled: usize,
+    pub(crate) answered_labeled: usize,
     /// Correct labeled answered results.
-    pub correct: usize,
+    pub(crate) correct: usize,
     /// Incorrect labeled answered results.
-    pub wrong: usize,
+    pub(crate) wrong: usize,
     /// Labeled unsure results.
-    pub unsure_labeled: usize,
+    pub(crate) unsure_labeled: usize,
     /// Labeled failed results.
-    pub failed_labeled: usize,
+    pub(crate) failed_labeled: usize,
     /// Saved results without a gold label.
-    pub unlabeled_results: usize,
+    pub(crate) unlabeled_results: usize,
     /// Answered results without a gold label.
-    pub unlabeled_answered: usize,
+    pub(crate) unlabeled_answered: usize,
     /// Unsure results without a gold label.
-    pub unlabeled_unsure: usize,
+    pub(crate) unlabeled_unsure: usize,
     /// Failed results without a gold label.
-    pub unlabeled_failed: usize,
+    pub(crate) unlabeled_failed: usize,
     /// Gold find-none cases, including cases without results.
-    pub gold_none: usize,
+    pub(crate) gold_none: usize,
     /// Answered none on a gold-none case.
-    pub correct_none: usize,
+    pub(crate) correct_none: usize,
     /// Answered none on a gold-span case.
-    pub false_none: usize,
+    pub(crate) false_none: usize,
     /// Labeled results without a usable probability.
-    pub excluded_missing_probability: usize,
+    pub(crate) excluded_missing_probability: usize,
     /// Unsure choose/find results without their winning selection.
-    pub excluded_unknown_winner: usize,
+    pub(crate) excluded_unknown_winner: usize,
 }
 /// One equal-width probability bin; the last bin includes one.
-#[derive(Debug, Clone, Serialize)]
-pub struct Bin {
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub(crate) struct Bin {
     /// Inclusive lower bound.
-    pub lower: f64,
+    pub(crate) lower: f64,
     /// Upper bound, exclusive except for the final bin.
-    pub upper: f64,
+    pub(crate) upper: f64,
     /// Number of eligible labeled observations.
-    pub count: usize,
+    pub(crate) count: usize,
     /// Mean backend probability.
-    pub mean_probability: Metric,
+    pub(crate) mean_probability: Metric,
     /// Observed yes rate for decide/filter; winner correctness otherwise.
-    pub observed_rate: Metric,
+    pub(crate) observed_rate: Metric,
     #[serde(skip)]
     probability_sum: f64,
     #[serde(skip)]
     observed: usize,
 }
 /// Offline audit of one explicitly identified question and route group.
-#[derive(Debug, Clone, Serialize)]
-pub struct AuditReport {
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
+pub(crate) struct AuditReport {
     /// Report format version.
-    pub version: u32,
+    pub(crate) version: u32,
     /// Original metadata; a model alias is not promoted into a revision.
-    pub manifest: Manifest,
+    pub(crate) manifest: Manifest,
     /// Complete case dispositions.
-    pub counts: Counts,
+    pub(crate) counts: Counts,
     /// Correct divided by answered labeled results.
-    pub answered_accuracy: Metric,
+    pub(crate) answered_accuracy: Metric,
     /// Answered labeled results divided by all labeled cases.
-    pub coverage: Metric,
+    pub(crate) coverage: Metric,
     /// Unsure labeled results divided by all labeled cases.
-    pub abstention: Metric,
+    pub(crate) abstention: Metric,
     /// Binary tied-rank AUC; only decide/filter with both classes.
-    pub auc: Metric,
+    pub(crate) auc: Metric,
     /// Equal-width bins of raw backend probabilities.
-    pub bins: Vec<Bin>,
+    pub(crate) bins: Vec<Bin>,
 }
 impl AuditReport {
     pub(super) fn new(manifest: Manifest, bins: usize) -> Self {

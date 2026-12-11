@@ -9,7 +9,7 @@ if [ "${1:-}" = --prepare ]; then work=$2; mkdir -p "$work"; else
 fi
 cp show.go "$work/main.go"
 version=$(awk '$1 == "go" { print $2; exit }' "$root/sdk/go/thinkthen/go.mod")
-printf 'module example\n\ngo %s\n\nrequire github.com/botassembly/thinkthen/sdk/go/thinkthen v0.2.0\n\nreplace github.com/botassembly/thinkthen/sdk/go/thinkthen => %s\n' \
+printf 'module example\n\ngo %s\n\nrequire github.com/botassembly/thinkthen/sdk/go/thinkthen v0.3.0\n\nreplace github.com/botassembly/thinkthen/sdk/go/thinkthen => %s\n' \
   "$version" "$root/sdk/go/thinkthen" > "$work/go.mod"
 export PKG_CONFIG_PATH="$packages/c/lib/pkgconfig"
 export GOFLAGS=-mod=mod

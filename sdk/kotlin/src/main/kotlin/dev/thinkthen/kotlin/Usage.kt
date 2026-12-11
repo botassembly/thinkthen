@@ -18,11 +18,3 @@ public data class TokenUsage(
     /** Known subtotal, or null on overflow. */ public val reported: ULong?,
     /** Finished attempts whose token usage is unknown. */ public val unknownAttempts: ULong,
 )
-
-internal fun dev.thinkthen.Usage.kotlinUsage(): Usage = Usage(
-    attempts().toString().toULong(), responses().toString().toULong(),
-    statusRetries().toString().toULong(), connectionRetries().toString().toULong(),
-    requestBodyBytes().toString().toULong(), activeAttempts().toString().toULong(), activeCalls().toString().toULong(),
-    TokenUsage(inputTokens().reported()?.toString()?.toULong(), inputTokens().unknownAttempts().toString().toULong()),
-    TokenUsage(outputTokens().reported()?.toString()?.toULong(), outputTokens().unknownAttempts().toString().toULong()),
-)

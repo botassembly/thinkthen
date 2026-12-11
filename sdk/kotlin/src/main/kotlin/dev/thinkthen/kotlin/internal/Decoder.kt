@@ -1,19 +1,20 @@
 package dev.thinkthen.kotlin.internal
 
-import dev.thinkthen.internal.DriverCall
 import dev.thinkthen.kotlin.*
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.builtins.ListSerializer
 import kotlinx.serialization.json.*
 
 internal class Decoder<A, D>(private val answer: (JsonElement) -> A, private val detail: (JsonElement) -> D,
-    private val encodeAnswer: (A) -> JsonElement, private val encodeDetail: (D) -> JsonElement) {
-    fun <T> row(packet: DriverCall.DriverRow, item: T): Row<A, T> {
-        val host = fixedJson.parseToJsonElement(packet.fields().toString(Charsets.UTF_8)).jsonObject
-        val canonical = fixedJson.parseToJsonElement(packet.canonical().toString(Charsets.UTF_8)).jsonObject
-        val detail = packet.detail().takeIf { it.isNotEmpty() }?.let { fixedJson.parseToJsonElement(it.toString(Charsets.UTF_8)) }
-        val fields = JsonObject(host + (detail?.let { mapOf("detail" to it) } ?: emptyMap()))
-        return read(coordinates(fields, canonical).jsonObject, packet.position(), item)
+    private val encodeAnswer: (A) -> JsonElement, private val encodeDetail: (D) -> JsonElement,
+    /** A form's saved choose choices and tag labels by entry name, so an enum read can check them, as Java does. */
+    private val domains: Map<String, List<String>> = emptyMap()) {
+    /** This decoder for a form whose choose and tag entries hold these saved words. */
+    fun withDomains(words: Map<String, List<String>>): Decoder<A, D> = Decoder(answer, detail, encodeAnswer, encodeDetail, words)
+    /** Turn one row, as the library wrote it, into Kotlin's row type. Spans in `saved`, when present, count characters. */
+    fun <T> row(row: JsonObject, item: T): Row<A, T> {
+        val canonical = row["saved"]?.jsonObject ?: row
+        return read(coordinates(JsonObject(row - "saved"), canonical).jsonObject, row.long("position"), item)
     }
     @Suppress("UNCHECKED_CAST")
     fun <T> read(fields: JsonObject, position: Long, item: T, inheritedId: RecordId? = null, inheritedSource: Source? = null): Row<A, T> {
@@ -30,14 +31,14 @@ internal class Decoder<A, D>(private val answer: (JsonElement) -> A, private val
                 val value = if (function == FunctionName.ANNOTATE) {
                     Annotations(fields.getValue("answer").jsonObject.mapValues { (_, child) ->
                         decoderFor(child.jsonObject.text("function")).read(child.jsonObject, position, item, id, source)
-                    }) as A
+                    }, domains) as A
                 } else answer(fields.getValue("answer"))
                 Row.Answered(function, position, id, source, value, fields["probability"]?.jsonPrimitive?.double, resultDetail, item, encodeAnswer, encodeResultDetail)
             }
             else -> throw SerializationException("Unknown native row status")
         }
     }
-    fun <B> mapped(read: (A) -> B, write: (B) -> JsonElement): Decoder<B, D> = Decoder({ read(answer(it)) }, detail, write, encodeDetail)
+    fun <B> mapped(read: (A) -> B, write: (B) -> JsonElement): Decoder<B, D> = Decoder({ read(answer(it)) }, detail, write, encodeDetail, domains)
     companion object {
         private fun noDetail(ignored: JsonElement): Nothing = throw SerializationException("Unexpected native detail: ${ignored::class.simpleName}")
         private fun labels(value: JsonElement): LabelDetail = LabelDetail.of(value.jsonObject.getValue("labels").jsonObject.mapValues { item -> item.value.jsonPrimitive.double })
@@ -67,7 +68,7 @@ internal class Decoder<A, D>(private val answer: (JsonElement) -> A, private val
     }
 }
 
-internal fun decodeError(value: JsonObject): RowError = RowError(ErrorCode.fromWire(value.text("code")), value.text("message"), value["http_status"]?.jsonPrimitive?.int)
+internal fun decodeError(value: JsonObject): RowError = RowError(value.text("code"), value.text("message"), value["http_status"]?.jsonPrimitive?.int)
 
 internal fun decoderFor(function: String): Decoder<*, *> = when (function) {
     "decide" -> Decoder.DECIDE; "choose" -> Decoder.CHOOSE; "tag" -> Decoder.TAG; "score" -> Decoder.SCORE

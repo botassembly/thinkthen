@@ -17,8 +17,7 @@ count = 0
 with tempfile.TemporaryDirectory(prefix='go-examples-', dir=consumer) as scratch:
     for source in (root / 'sdk/go/README.md', root / 'docs/surfaces/go.md'):
         for number, program in enumerate(re.findall(r'```go\n(.*?)```', source.read_text(), re.S), 1):
-            # scripts/surface-example runs the collection example and checks its rows.
-            if not program.startswith('package main\n') or 'records.jsonl' in program:
+            if not program.startswith('package main\n'):
                 continue
             count += 1
             folder = Path(scratch) / str(count)

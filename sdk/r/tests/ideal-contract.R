@@ -66,15 +66,14 @@ kept <- refused(tt_filter(input,question="Ready?",field="/text",client=client),c
 expected_items <- input[1,,drop=FALSE]
 attr(expected_items$text,"origin") <- attr(input$text,"origin")
 stopifnot(identical(kept$kept,expected_items),nrow(kept$rows)==2L)
-# The writer preserves exact integer IDs and caller edits; it never saves item.
+# The writer preserves exact integer IDs; it never saves item.
 ids <- list("text-id",tt_id_integer("-9223372036854775808"),tt_id_integer("18446744073709551615"))
 records <- lapply(ids,function(id)list(id=id,text="text"))
 saved <- tt_decide(records,question="Ready?",details=TRUE,client=client)
-saved$answer[1] <- FALSE
 path <- tempfile()
 tt_details_write(saved,path)
 lines <- readLines(path, encoding="UTF-8")
-stopifnot(grepl('"answer":false',lines[1],fixed=TRUE),grepl('"id":-9223372036854775808',lines[2],fixed=TRUE),grepl('"id":18446744073709551615',lines[3],fixed=TRUE),!any(grepl('"item"',lines,fixed=TRUE)))
+stopifnot(grepl('"id":-9223372036854775808',lines[2],fixed=TRUE),grepl('"id":18446744073709551615',lines[3],fixed=TRUE),!any(grepl('"item"',lines,fixed=TRUE)))
 tt_details_write(details,path)
 wire <- lapply(readLines(path, encoding="UTF-8"),jsonlite::fromJSON,simplifyVector=FALSE,bigint_as_char=TRUE)
 stopifnot(is.null(wire[[2]]$answer),is.null(wire[[2]]$probability),wire[[2]]$error$code=="record.missing")

@@ -44,7 +44,7 @@ class Backend
   attr_reader :url
 
   def initialize(*arguments)
-    environment = ENV.to_h.select { |name, _| %w[PATH HOME TMPDIR SystemRoot LLVM_PROFILE_FILE].include?(name) }
+    environment = ENV.to_h.select { |name, _| %w[PATH HOME XDG_CONFIG_HOME XDG_STATE_HOME XDG_CACHE_HOME TMPDIR SystemRoot LLVM_PROFILE_FILE].include?(name) }
     @input, @output, @wait = Open3.popen2(environment, ENV.fetch("THINKTHEN_LOOPBACK"),
                                        *arguments, unsetenv_others: true)
     @url = "http://127.0.0.1:#{Timeout.timeout(30) { @output.readline.strip }}/v1"
@@ -262,19 +262,6 @@ end
 def shared_cases
   folder = File.join(ENV.fetch("THINKTHEN_CASES"), "typed")
   manifest = JSON.parse(File.read(File.join(folder, "manifest.json"), encoding: Encoding::UTF_8))
-  registry = JSON.parse(File.read(File.expand_path(manifest.fetch("registry"), folder), encoding: Encoding::UTF_8))
-  equal(registry.fetch("codes").to_h { |code| [code.fetch("value"), code.fetch("name")] },
-        ThinkThen.const_get(:NativeContract)::CODE_NAMES, "generated code mapping")
-  registry.fetch("codes").each do |code|
-    equal(code.fetch("family"), ThinkThen.send(:native).thinkthen_code_family(code.fetch("value")), "ABI error family")
-    expected_class = {"usage" => ThinkThen::UsageError, "backend" => ThinkThen::SetupError,
-                      "internal" => ThinkThen::InternalError, "record" => ThinkThen::FailedError,
-                      "local" => ThinkThen::SetupError}.fetch(code.fetch("family"))
-    expected_class = ThinkThen::CancelledError if code.fetch("name") == "local.cancelled"
-    expected_class = ThinkThen::SetupError if code.fetch("name") == "usage.key-missing"
-    equal(expected_class, ThinkThen.send(:native).send(:error_class, code.fetch("value"), code.fetch("name")), "public error family class")
-  end
-  equal(nil, ThinkThen.send(:native).thinkthen_code_family(2147483647), "unknown ABI code has no family")
   # The shortcut client owns process-wide configuration. Keep its lifetime in a child.
   pid = fork do
     path = File.join(folder, "decide-precision.json")
@@ -296,7 +283,7 @@ def shared_cases
     end
   end
   Process.wait(pid)
-  assert($?.success?, "shared case through module shortcuts")
+  assert($?.success?, "shared case through module shortcuts: #{$?.inspect}")
   stub = JSON.parse(File.read(ENV.fetch("THINKTHEN_STUB_CASES"), encoding: Encoding::UTF_8), max_nesting: false)
   stub.each { |test| equal(expected_projection(test), execute_case(test, test.fetch("client")), "stub contract") }
   manifest.fetch("backends").each do |backend_name|
@@ -316,6 +303,71 @@ def shared_cases
           strict_contract(normalized_contract(expected_projection(test)), normalized_contract(rows))
         end
         equal(test.fetch("requests"), backend.command("count").to_i, "#{backend_name}: #{filename} request count")
+      end
+    end
+  end
+end
+
+# Feature: a filter over records made one at a time frees each record the call has settled,
+# so it holds only the records in flight and the failed ones.
+def source_cases
+  folder = File.join(ENV.fetch("THINKTHEN_CASES"), "typed")
+  manifest = JSON.parse(File.read(File.join(folder, "manifest.json"), encoding: Encoding::UTF_8))
+  manifest.fetch("backends").each do |backend_name|
+    manifest.fetch("source_cases").each do |filename|
+      path = File.join(folder, filename)
+      test = JSON.parse(File.read(path, encoding: Encoding::UTF_8))
+      source, expected = test.fetch("source"), test.fetch("expected")
+      Backend.open(path) do |backend|
+        settings = manifest.fetch("client").merge(test.fetch("client", {}))
+        live, peak, kept, failed = ObjectSpace::WeakMap.new, 0, 0, []
+        # A count before collecting is at least the live count, so collect only when it is over.
+        # Counting by iteration keeps no array of the records alive through the collection.
+        count = lambda do
+          alive = 0
+          live.each_key { alive += 1 }
+          alive
+        end
+        held = lambda do
+          GC.start(full_mark: true, immediate_sweep: true) if count.call > expected.fetch("max_held")
+          count.call
+        end
+        records = Enumerator.new do |out|
+          1.upto(source.fetch("count")) do |n|
+            empty = source.key?("empty_every") && n % source.fetch("empty_every") == source.fetch("empty_from")
+            text = empty ? +"" :
+              source.fetch(n.odd? ? "odd" : "even").sub("{n}", n.to_s)
+            live[text] = true
+            peak = [peak, held.call].max
+            out << text
+          end
+        end
+        # The call runs on its own thread, so once it ends no stale stack slot can keep the
+        # caller's error, and the failed records its rows carry, alive through the collection.
+        Thread.new do
+          ThinkThen::Client.open(backend: backend_name.to_sym, url: backend.url, api_key: "synthetic-loopback-key",
+                                 model: settings.fetch("model"), batch: settings.fetch("batch"),
+                                 retry: ThinkThen::RetryPolicy.new(max_retries: 0)) do |client|
+            begin
+              client.filter(test.fetch("request").fetch("question").fetch("question"), records) do |item|
+                kept += 1
+                assert(item.start_with?("keep"), "kept #{item}")
+                peak = [peak, held.call].max
+              end
+            rescue ThinkThen::FailedError => error
+              equal(expected["error"], error.code.to_s, "#{filename}: error")
+              failed = error.rows.map(&:position)
+              assert(error.rows.all? { |row| row.item == expected.fetch("failed_item") }, "#{filename}: a failed row lost its record")
+            end
+          end
+        end.join
+        records = nil
+        GC.start(full_mark: true, immediate_sweep: true)
+        equal(expected.fetch("kept"), kept, "#{filename}: kept")
+        equal(expected.fetch("failed"), failed, "#{filename}: failed")
+        assert(peak <= expected.fetch("max_held"), "#{filename}: #{peak} records held at once")
+        equal(expected.fetch("held_after"), count.call, "#{filename}: records held after the call")
+        puts "Source case #{filename} on #{backend_name}: at most #{peak} held"
       end
     end
   end
@@ -354,6 +406,55 @@ def admission_cases
     equal(expected, error.message, "#{test.fetch('name')} message")
     assert(!error.message.include?("secret-placeholder"), "admission redacts string contents")
     puts "public admission: #{test.fetch('name')} (#{route})"
+  end
+end
+
+# Feature: a refusal the core also makes gives the core's code and words.
+def layer_refusal_cases
+  path = File.join(ENV.fetch("THINKTHEN_CASES"), "public-contract", "layer-refusals.json")
+  fixture = JSON.parse(File.read(path, encoding: Encoding::UTF_8))
+  questions = fixture.fetch("toolbox").to_h do |name, definition|
+    options = definition.reject { |key, _| %w[function question].include?(key) }.transform_keys(&:to_sym)
+    [name, ThinkThen::Question.new(definition.fetch("function"), definition["question"], **options)]
+  end
+  toolbox = ThinkThen::Toolbox.new(questions: questions)
+  fixture.fetch("cases").each do |test|
+    select = test["select"]
+    if test["site"] == "nonfinite_threshold"
+      # JSON cannot carry these bars, so Ruby names the site and the library words the refusal.
+      [Float::NAN, Float::INFINITY, -Float::INFINITY, 0.2..Float::INFINITY].each do |threshold|
+        error = raises(ThinkThen::UsageError) { ThinkThen::DecideQuestion.new("Ready?", threshold: threshold) }
+        equal([test.fetch("code"), test.fetch("message")], [error.code.to_s, error.message], "#{test.fetch('name')}: #{threshold}")
+      end
+      ThinkThen::Client.open(backend: :stub) do |client|
+        error = raises(ThinkThen::UsageError) { client.decide("Ready?", "record", threshold: Float::NAN) }
+        equal(test.fetch("code"), error.code.to_s, "#{test.fetch('name')}: a call")
+      end
+      puts "layer refusal: #{test.fetch('name')}"
+      next
+    end
+    reason = if test.fetch("boundary") == "layer"
+      "Ruby rows are plain values; it reads no form entry and no enum, so it never makes this refusal"
+    elsif select.key?("labels")
+      "Ruby has no enum type, so a toolbox selection names no labels"
+    end
+    if reason
+      puts "not applicable: #{test.fetch('name')}: #{reason}"
+      next
+    end
+    error = raises(ThinkThen::Error) do
+      selector = toolbox
+      if test.fetch("boundary") == "saved"
+        # Ruby's own saved read, which the library refuses in Ruby's words.
+        entries = test.fetch("toolbox").transform_values { |question| {"question" => question} }
+        selector = ThinkThen::Toolbox.from_json(JSON.generate("entries" => entries))
+      end
+      selector.public_send(select.fetch("function"), select.fetch("name"))
+    end
+    message = test.key?("messages") ? test.fetch("messages").fetch("ruby") : test.fetch("message")
+    equal(test.fetch("code"), error.code.to_s, "#{test.fetch('name')} code")
+    equal(message, error.message, "#{test.fetch('name')} message")
+    puts "layer refusal: #{test.fetch('name')}"
   end
 end
 

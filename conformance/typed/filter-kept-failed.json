@@ -1,0 +1,49 @@
+{
+  "name": "filter-kept-failed",
+  "request": {
+    "question": {
+      "function": "filter",
+      "question": "Ready?",
+      "threshold": 0.8
+    },
+    "records": [
+      "refund",
+      null,
+      "parcel",
+      "refund later"
+    ]
+  },
+  "call": {
+    "kept_only": true
+  },
+  "replies": [
+    {
+      "contains": "refund",
+      "probability": 0.9
+    },
+    {
+      "probability": 0.1
+    }
+  ],
+  "expected_rows": [
+    {
+      "function": "filter",
+      "position": 1,
+      "answer": true,
+      "probability": 0.9,
+      "status": "answered"
+    },
+    {
+      "function": "filter",
+      "position": 4,
+      "answer": true,
+      "probability": 0.9,
+      "status": "answered"
+    }
+  ],
+  "expected": {
+    "error": "record.missing"
+  },
+  "expected_class": "record",
+  "requests": 1
+}

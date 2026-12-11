@@ -18,18 +18,11 @@ fun main() = runBlocking {
 
 // Feature: host durations reach engine settings admission without Kotlin validation.
 private fun engineSettingsErrors() {
-    for ((duration, encoded) in listOf(1.nanoseconds to "0.000001", (-1).milliseconds to "-1", Duration.INFINITE to "null")) {
-        val expected = try {
-            dev.thinkthen.internal.DriverClient("""{"backend":"stub","retry":{"max_retries":0,"initial_backoff_ms":$encoded,"attempt_timeout_ms":1000}}""".toByteArray()).close()
-            error("Expected engine rejection")
-        } catch (failure: dev.thinkthen.internal.DriverException) { failure.error() }
+    for (duration in listOf(1.nanoseconds, (-1).milliseconds, Duration.INFINITE)) {
         try {
             ThinkThen { backend = Backend.STUB; retry = RetryPolicy(0,duration,1000.milliseconds) }.close()
             error("Expected engine rejection")
-        } catch (failure: ThinkThenException) {
-            check(failure.code.wireName == expected.name())
-            check(failure.message == expected.message()) { "Engine: ${expected.message()}; Kotlin: ${failure.message}" }
-        }
+        } catch (failure: UsageException) { check(failure.code == "usage.settings") { "$duration: ${failure.code}" } }
     }
 }
 
@@ -50,9 +43,10 @@ private suspend fun detailStrings() {
 private suspend fun usageOwnership() {
     val client = ThinkThen { backend = Backend.STUB }
     client.decide("Ready?", "alpha")
+    // Close waits for the call's work, which can stop a moment after its last row.
+    client.close()
     val before = client.usage
     check(before.attempts == 0uL && before.inputTokens.reported == 0uL)
-    client.close()
     client.close()
     check(client.usage == before)
     check(client.usage.activeCalls == 0uL)

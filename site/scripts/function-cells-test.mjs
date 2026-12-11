@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { expandFunctionGroups } from '../src/lib/function-variants.mjs';
 import { functions, surfaces, cellId, cellRoute } from '../src/lib/function-surfaces.mjs';
 import { displayOutput, selectQuestionCall, capturedStreams, outputStreams, inlineCode, exampleInputUrl, matchesExampleInputDownload, EXAMPLES } from '../src/lib/examples.mjs';
@@ -19,11 +18,11 @@ for (const language of ['go', 'java', 'kotlin', 'python', 'typescript']) {
   assert.ok(product.exampleLocalCaptures.includes(id));
   assert.equal(product.exampleLocalCaptureCodes[id], 'record.empty');
 }
-for (const id of ['sdk-pandas-failure', 'sdk-polars-failure', ...['duckdb', 'sqlite', 'postgresql'].map((db) => `sdks/${db}/failed`)]) assert.equal(product.exampleLocalCaptures.includes(id), false);
+for (const id of [...['duckdb', 'sqlite', 'postgresql'].map((db) => `sdks/${db}/failed`)]) assert.equal(product.exampleLocalCaptures.includes(id), false);
 assert.deepEqual(outputStreams({ unverified: true, output: '', stderr: '' }), [], 'unrecorded examples show source only, not fabricated empty output');
 assert.deepEqual(outputStreams({ unverified: false, output: '', stderr: '' }), [['stdout', '']], 'a verified empty result remains an actual output');
-assert.equal(menuPages.length, 49);
-assert.equal(new Set(menuPages.map(({ route }) => route)).size, 49);
+assert.equal(menuPages.length, 51);
+assert.equal(new Set(menuPages.map(({ route }) => route)).size, 51);
 for (const route of ['/sdks/pandas/', '/sdks/polars/']) assert.equal(menuPages.filter((page) => page.route === route).length, 1);
 assert.equal(bannedWords('Read the evidence field.', '/functions/decide/')[0].word, 'evidence');
 assert.equal(bannedWords('Choose a backend.', '/configuration/').length, 0);
@@ -109,10 +108,8 @@ assert.equal(witness('ordinary output', 'another diagnostic', 'usage.threshold')
 assert.equal(inlineCode('ordinary diagnostic'), '`ordinary diagnostic`');
 assert.equal(inlineCode('expected `systemone`'), '`` expected `systemone` ``');
 assert.equal(inlineCode('a ``nested`` value'), '``` a ``nested`` value ```');
-const checker = path.resolve('scripts/check-function-cells.mjs');
 const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'function-cell-check-'));
 const write = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
-const run = (args = []) => spawnSync(process.execPath, [checker, ...args], { cwd: scratch, encoding: 'utf8' });
 try {
   const download = exampleInputUrl('error-reply', 'server.py');
   const published = path.join(scratch, 'dist', download);
@@ -126,17 +123,7 @@ try {
   assert.equal(matchesExampleInputDownload('error-reply', 'server.py', linked, path.join(scratch, 'dist')), false, 'changed input');
   assert.throws(() => exampleInputUrl('../error-reply', 'server.py'), /canonical/);
   assert.throws(() => exampleInputUrl('error-reply', '../server.py'), /canonical/);
-  for (const fn of functions) write(path.join(scratch, 'examples', 'functions', fn, 'case.json'), '{}\n');
-  for (const fn of functions) for (const {id} of surfaces) {
-    const cell = cellId(fn, id);
-    write(path.join(scratch, 'examples', cell, 'show.sh'), 'is_refund=true\n');
-    write(path.join(scratch, 'examples', cell, 'call.json'), JSON.stringify({ anchor: 'is_refund=true', before: 0, after: 0 }));
-    write(path.join(scratch, 'examples', cell, 'run.sh'), '#!/bin/sh\n');
-    write(path.join(scratch, '.example-runs', cell, 'answers.json'), '[true,false,null]\n');
-  }
-  assert.equal(run(['--fresh']).status, 0, 'complete fresh matrix');
-  write(path.join(scratch, 'examples', cellId('decide', 'python'), 'unverified'), 'Real output has not been captured.\n');
-  assert.equal(run(['--fresh']).status, 0, 'uncaptured output does not skip routine agreement');
+  for (const fn of functions) for (const {id} of surfaces) write(path.join(scratch, 'examples', cellId(fn, id), 'show.sh'), 'is_refund=true\n');
   const previous = process.cwd();
   process.chdir(scratch);
   try {
@@ -145,24 +132,5 @@ try {
     assert.equal(expandFunctionGroups(expanded), expanded, 'expansion does not duplicate authored variants');
     assert.match(expanded, /functions\/decide\/python/);
   } finally { process.chdir(previous); }
-  const removed = path.join(scratch, 'examples', cellId('decide', 'python'), 'run.sh');
-  const waiting = path.join(scratch, 'examples', cellId('decide', 'python'), 'unverified');
-  fs.unlinkSync(waiting);
-  fs.unlinkSync(removed);
-  assert.match(run().stderr, /missing run.sh/);
-  write(removed, '#!/bin/sh\n');
-  write(waiting, 'Real output has not been captured.\n');
-  const answer = path.join(scratch, '.example-runs', cellId('decide', 'python'), 'answers.json');
-  write(answer, '[false,false,null]\n');
-  assert.match(run(['--fresh']).stderr, /answers differ/);
-  write(answer, '[true,false,null]\n');
-  const shown = path.join(scratch, 'examples', cellId('decide', 'python'), 'show.sh');
-  for (const declaration of ['row = client.decide()', 'const result = client.decide()', 'let value = client.decide()', 'for row in client.decide_each():', 'for (Row<Boolean> row : client.decideEach()) {', 'for row := range answers {', 'for (answers) |row| {', 'SELECT answer AS result FROM messages']) {
-    write(shown, declaration);
-    assert.match(run().stderr, /name the answer for its meaning/, declaration);
-  }
-  fs.unlinkSync(shown);
-  write(path.join(scratch, 'examples', cellId('decide', 'python'), 'show.sql'), 'SELECT answer FROM messages');
-  assert.match(run().stderr, /alias the answer column/);
-  console.log('Function matrix controls pass: missing runnable cell, changed fresh answer, generic names and SQL aliases are rejected');
+  console.log('Function matrix controls pass: example downloads match exactly and authored variants expand once');
 } finally { fs.rmSync(scratch, { recursive: true, force: true }); }

@@ -11,8 +11,8 @@ public sealed class Annotations<TRecord> : IAnnotations, IEquatable<Annotations<
     public IReadOnlyDictionary<string,IRow> Entries => entries;
     private Row<A,TRecord> Get<A>(string name,Function function)
     {
-        if (!entries.TryGetValue(name,out var row) || row.Function!=function)
-            throw new UsageException(new(ErrorCode.UsageArgument,$"No {Contract.FunctionName((uint)function)} annotation named {name}; available names: {string.Join(", ",entries.Keys)}"));
+        if (!entries.TryGetValue(name,out var row)) throw Errors.Site("usage.name","form_name",name);
+        if (row.Function!=function) throw Errors.Site("usage.function","form_function",name);
         return (Row<A,TRecord>)row;
     }
     /// <summary>Provides Decide.</summary>
@@ -28,7 +28,7 @@ public sealed class Annotations<TRecord> : IAnnotations, IEquatable<Annotations<
     public Row<ValueList<T>,TRecord> Tag<T>(string name) where T : struct,Enum
     { var row=Tag(name); Validate<T>(name); return Map(row,items=>new ValueList<T>(items.Select(Domain<T>.Read))); }
     private void Validate<T>(string name) where T:struct,Enum
-    { foreach(var word in domains[name]) _=Domain<T>.Read(word); }
+    { if (!domains[name].SequenceEqual(Domain<T>.Words)) throw Errors.Site("usage.question","saved_domain"); }
     /// <summary>Provides Score.</summary>
     public Row<double,TRecord> Score(string name) => Get<double>(name,Function.Score);
     /// <summary>Provides Find.</summary>
@@ -47,7 +47,7 @@ public sealed class Annotations<TRecord> : IAnnotations, IEquatable<Annotations<
         Answered<A,TRecord> value => new Answered<B,TRecord>(value.Function,value.Position,value.Id,value.Source,value.Item,convert(value.Answer),value.Probability,value.Detail) { Canonical=value.Canonical },
         Unsure<A,TRecord> value => new Unsure<B,TRecord>(value.Function,value.Position,value.Id,value.Source,value.Item,value.Probability!.Value,value.Detail) { Canonical=value.Canonical },
         Failed<A,TRecord> value => new Failed<B,TRecord>(value.Function,value.Position,value.Id,value.Source,value.Item,value.Error) { Canonical=value.Canonical },
-        _ => throw Json.Abi()
+        _ => throw Errors.Abi()
     };
     /// <inheritdoc/>
     public bool Equals(Annotations<TRecord>? other) => other is not null && entries.Equals(other.entries);

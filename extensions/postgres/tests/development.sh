@@ -4,7 +4,7 @@ set -eu
 [ "$(uname -s)" = Linux ] || { echo 'PostgreSQL adapter proof needs Linux' >&2; exit 77; }
 . scripts/native-tools-env
 scope=${1:-adapter}
-case "$scope" in adapter|ideal|migration) ;; *) echo 'usage: development.sh [adapter|ideal|migration]' >&2; exit 2 ;; esac
+case "$scope" in adapter|ideal) ;; *) echo 'usage: development.sh [adapter|ideal]' >&2; exit 2 ;; esac
 if [ -z "${THINKTHEN_SQL_TEST_ARCHIVE:-}" ]; then
     scripts/native-test-assets prepare
     eval "$(scripts/native-test-assets env)"

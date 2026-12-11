@@ -31,7 +31,7 @@ def ruby_threshold_and_field
           "path components escape to the same JSON pointer")
     equal(client.decide("Ready?", record, field: "").to_h,
           client.decide("Ready?", record, field: []).to_h, "empty path selects root")
-    [0.2...0.8, (..0.8), (0.2..), "0.2:0.8", {low: 0.2, high: 0.8}].each do |threshold|
+    [0.2...0.8, (..0.8), (0.2..), "0.2:0.8"].each do |threshold|
       begin
         client.decide("Ready?", "record", threshold: threshold)
       rescue TypeError, ArgumentError
@@ -199,116 +199,27 @@ def ruby_held_calls
   end
 end
 
-# Feature: streaming rows reuse one native reader without per-row thread allocation.
-def ruby_reader_lifetime
-  ThinkThen::Client.open(backend: :stub) do |client|
-    created = 0
-    trace = TracePoint.new(:thread_begin) { created += 1 }
-    begin
-      rows = trace.enable(target_thread: nil) { client.decide_each("Ready?", Array.new(128, "record")).to_a }
-      equal(128, rows.length, "reader returns every row")
-      equal((1..128).to_a, rows.map(&:position), "reader preserves positions")
-      assert(rows.all?(&:answered?), "reader preserves answers")
-      equal(1, created, "one reader serves the whole stream")
-    ensure
-      trace.disable
-    end
-  end
-end
-
-# Feature: interruption at native completion still has the cancellation type.
+# Feature: interruption as a read completes still has the cancellation type.
 def ruby_completion_interruption
   ThinkThen::Client.open(backend: :stub) do |client|
     stream = client.decide_each("Ready?", ["record"])
     interrupted = false
+    # The first row is built only after its read completed, so the interrupt arrives then.
     trace = TracePoint.new(:return) do |event|
-      if !interrupted && event.method_id == :value && event.defined_class.name == "ThinkThen::NativeRead"
+      if !interrupted && event.method_id == :initialize && event.self.is_a?(ThinkThen::DecideRow)
         interrupted = true
         raise Interrupt
       end
     end
     begin
       error = raises(ThinkThen::CancelledError) { trace.enable { stream.to_a } }
-      assert(interrupted, "interruption follows completed native worker")
-      equal(:"local.cancelled", error.code, "completed worker cancellation code")
+      assert(interrupted, "interruption follows a completed read")
+      equal(:"local.cancelled", error.code, "completed read cancellation code")
       assert(error.cause.is_a?(Interrupt), "completion interruption remains the cause")
       assert(stream.closed?, "completion interruption releases the call")
     ensure
       trace.disable
       stream.close
-    end
-  end
-end
-
-# Feature: repeated interruptions keep row storage until the native read stops.
-def ruby_repeated_interruption(again = proc { |worker| 2.times { worker.raise(Interrupt) } })
-  ThinkThen::Client.open(backend: :stub) do |client|
-    native = ThinkThen.send(:native)
-    read_class = ThinkThen.const_get(:NativeRead)
-    original_new = read_class.method(:new)
-    original_next = native.method(:thinkthen_call_next)
-    original_free = native.method(:thinkthen_row_free)
-    waiting, cleanup, resume, release = 4.times.map { Queue.new }
-    completed = freed_early = false
-    read_class.define_singleton_method(:new) do |buffer|
-      read = original_new.call(buffer)
-      ready = read.instance_variable_get(:@ready)
-      attempts = 0
-      ready.define_singleton_method(:pop) do
-        attempts += 1
-        if attempts == 1
-          waiting << true
-        elsif attempts == 2
-          cleanup << true
-          resume.pop
-          release << true
-        end
-        super()
-      end
-      read
-    end
-    native.singleton_class.remove_method(:thinkthen_call_next)
-    native.define_singleton_method(:thinkthen_call_next) do |pointer, row, error|
-      release.pop
-      result = freed_early ? 1 : original_next.call(pointer, row, error)
-      completed = true
-      result
-    end
-    native.singleton_class.remove_method(:thinkthen_row_free)
-    native.define_singleton_method(:thinkthen_row_free) do |row|
-      freed_early ||= !completed
-      release << true if freed_early
-      original_free.call(row)
-    end
-    worker = Thread.new do
-      begin
-        client.decide_each("Ready?", ["record"]).to_a
-      rescue Exception
-        # Several asynchronous interrupts can remain pending after cancellation.
-      end
-    end
-    waiting.pop
-    Thread.pass until worker.status == "sleep"
-    worker.raise(Interrupt)
-    cleanup.pop
-    Thread.pass until worker.status == "sleep"
-    again.call(worker)
-    resume << true
-    worker.join
-    assert(completed, "native read stops")
-    assert(!freed_early, "native completion precedes row storage release")
-  ensure
-    resume << true if resume
-    release << true if release
-    worker&.join
-    read_class&.singleton_class&.remove_method(:new)
-    if original_next
-      native.singleton_class.remove_method(:thinkthen_call_next)
-      native.define_singleton_method(:thinkthen_call_next, original_next)
-    end
-    if original_free
-      native.singleton_class.remove_method(:thinkthen_row_free)
-      native.define_singleton_method(:thinkthen_row_free, original_free)
     end
   end
 end

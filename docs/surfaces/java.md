@@ -14,7 +14,7 @@ Three rules hold for every function on this page.
 
 1. **Reading the answer throws when there is none.** On a successfully returned one-record result, `result.answer()` can throw `UnsureException`. On a many-record result, form entry or saved row, it can also throw `FailedException`. A missing answer never reads as "no" or as an empty value.
 2. **Checking the state never throws.** `result.isAnswered()`, `result.isUnsure()`, `result.isFailed()` and `result.probability()` are always safe to call.
-3. **Printing never throws.** `System.out.println(result)` shows the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints.
+3. **Printing a result a call returned never throws.** `System.out.println(result)` shows the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints. The core prints each row, so printing a row you built yourself that the core refuses, such as one with no source, or a choose or find row with no probability, throws `UsageException`.
 
 ## decide
 
@@ -273,7 +273,7 @@ try (var refundRequests = client.filter("Does the customer request a refund?", m
 }
 ```
 
-filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `FilterOptions.builder().threshold(Threshold.cut(0.7)).build()` moves the bar. Two bars are refused: `Threshold.band` does not compile there, and a saved filter question that holds two bars throws `UsageException`. When you want not sure, use `client.decideStream`, as in the section above.
+filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `FilterOptions.builder().threshold(Threshold.cut(0.7)).build()` moves the bar. Two bars are refused: `Threshold.band` does not compile there, and a saved filter question that holds two bars throws `UsageException`. When you want not sure, use `client.decideStream`, as in the section above. A filter lets go of each record as soon as the call has settled it, kept or declined, so over a `Stream` or `Iterator` it holds only the records still in flight and the failed ones, which come back on the error.
 
 If a record fails, you still get every kept record first. Then filter throws one `FailedException`, and its `rows()` holds every failed result with its `item()`.
 
@@ -503,11 +503,11 @@ decide and filter take `yesMeans` and `noMeans`. choose, tag, score and rank tak
 
 ## Records and fields
 
-A record is a `String`, or a `Map`, a `List` or other JSON-like value. `.field(Pointer.of("/text"))` on the options picks one field of a `Map`. Without it, ThinkThen judges the whole record. A record of your own class needs a `RecordCodec`, set once on the client builder with `recordCodec(...)`.
+A record is a `String`, or a `Map`, a `List` or other JSON-like value. `.field(Pointer.of("/text"))` on the options picks one field of a `Map`. Without it, ThinkThen judges the whole record. A record of your own class needs a `RecordCodec`, set once on the client builder with `recordCodec(...)`; without one it fails with `record.invalid`.
 
 Give `Map` records an `id`. Each result carries it back as `id()`.
 
-A one-record call given a `List` or other collection throws `IllegalArgumentException` and names the `Stream` form. A blank record (an empty string, only spaces, or an empty `Map`) throws `FailedException` at the scalar call with code `record.empty`; a `null` record does so with `record.missing`. Neither sends that input to the service. The same inputs remain failed results in the `Stream` forms, even with one input. Collection length never chooses the scalar rule.
+A one-record call given a `List` or other collection throws `UsageException` and names the `Stream` form. A blank record (an empty string, only spaces, or an empty `Map`) throws `FailedException` at the scalar call with code `record.empty`; a `null` record does so with `record.missing`. Neither sends that input to the service. The same inputs remain failed results in the `Stream` forms, even with one input. Collection length never chooses the scalar rule.
 
 ## Async
 
@@ -532,7 +532,9 @@ A failed scalar judgement completes the future exceptionally with `FailedExcepti
 
 Cancelling the future stops the call.
 
-The many-record forms are the same `Stream`s in every program. Reading one waits for each result, so read it on a virtual thread when the calling thread must stay free.
+The many-record forms are the same `Stream`s in every program. Reading one waits for each result, so read it on a virtual thread when the calling thread must stay free. ThinkThen starts no threads of its own: a future or a virtual thread borrows a thread from the common pool while it waits, and gives it back.
+
+A stream asks your `Iterable` or `Stream` for the next record when the library is ready for it, so a result that finishes while your iterator waits arrives when that record comes or the input ends.
 
 ## Saved questions
 
@@ -593,41 +595,39 @@ try (var client = ThinkThen.builder().build()) {
 
 Java already has the ways to stop work, and ThinkThen follows each of them:
 
-- Interrupt the thread that is waiting on a call.
+- Interrupt the thread that is waiting on a one-record call, or reading a stream on a virtual thread.
 - Cancel the `CompletableFuture` from `client.async()`.
-- Close the `Stream` of a many-record call.
+- Close the `Stream` of a many-record call, from any thread.
 
-The stopped call throws `java.util.concurrent.CancellationException`. An interrupted thread keeps its interrupt flag.
+The stopped call throws `java.util.concurrent.CancellationException`. An interrupted thread keeps its interrupt flag. A stream read on a platform thread sees an interrupt before its next read; to stop a read already waiting, close the stream.
+
+## Any operation
+
+`client.call(request)` runs any operation the library offers, from a `JsonValue` object that names it, and gives each result as a `JsonValue` in a `Stream` you close. `{"operation": "describe"}` lists the operations with the schema of each request and result, and the error codes. An operation added to the library is callable this way the day it lands, before it has a typed method. Records go in the request's `records` member.
 
 ## Errors
 
+The library gives every error one of six classes, and each class is one exception type. `code()` is the error's code as a string, such as `"usage.threshold"`.
+
 | What happened | When it throws | What is thrown |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold or a list given to a one-record call | At the call | `UsageException`, `IllegalArgumentException` |
-| The client could not start, such as no API key | When the client is built | `SetupException` |
-| The call was cancelled | At the call | `CancellationException` |
+| A mistake in the call, such as a bad threshold or a list given to a one-record call | At the call | `UsageException`; a builder given a repeated name throws `IllegalArgumentException` |
+| The client could not start, such as no API key or a library that did not load | When the client is built or first used | `SetupException` |
+| The backend refused or failed the whole call | At the call | `BackendException` |
+| The call was cancelled | At the call | `CancellationException`, whose cause is a `CancelledException` |
+| Something inside ThinkThen went wrong | At the call | `InternalException` |
 | A one-record judgement failed, including blank/null input or a service failure on its row | At the scalar call | `FailedException` |
 | A many-record result or form entry failed | At its answer read or `throwIfFailed()` | `FailedException` |
 | An annotate parent failed | At the scalar call; retained as a failed form in a stream | `FailedException` at the scalar call or a later failed-form read/check |
 | An answered annotate parent contains failed entries | The call returns it; reading a failed entry or explicitly checking the form throws | `FailedException` |
 | Not sure | When you read the answer | `UnsureException` |
-| You print a result, store it, or ask about its state | Never | |
+| You print a result a call returned, store it, or ask about its state | Never | |
 
 Every one of these is unchecked, so no method needs a `throws` clause for it.
 
 Two catches let you catch by meaning:
 
 - `catch (NoAnswerException e)` catches `UnsureException` and `FailedException`: there was no answer to read.
-- `catch (FailedException | ThinkThenException e)` catches failed judgements and engine call errors. `ThinkThenException` is the parent of `UsageException`, `SetupException` and `InternalException`. A Java class has one parent, and `FailedException` has `NoAnswerException`, so this catch names both. It does not catch `UnsureException`, because not sure is a result and not an error. It also does not catch the standard `IllegalArgumentException` or `CancellationException`; handle those separately when needed.
+- `catch (FailedException | ThinkThenException e)` catches failed judgements and every call error. `ThinkThenException` is the sealed parent of `UsageException`, `SetupException`, `BackendException`, `CancelledException` and `InternalException`. A Java class has one parent, and `FailedException` has `NoAnswerException`, so this catch names both. It does not catch `UnsureException`, because not sure is a result and not an error. It also does not catch the JDK's `IllegalArgumentException` or `CancellationException`; read the latter's cause for the `CancelledException`.
 
-`FailedException` retains the former `RecordException` payload: `code()`, `httpStatus()` and `rows()`, the failed results. Only the concrete host exception name changes; the sealed result case remains `Failed`, and wire codes such as `record.empty` and existing engine error families do not change. `UnsureException` carries `probability()` and `row()`.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://repo.maven.apache.org/maven2/io/github/botassembly/thinkthen-jvm/0.1.2/thinkthen-jvm-0.1.2-sources.jar). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| Maven `io.github.botassembly:thinkthen-jvm`; `new Door()` | `io.github.botassembly:thinkthen-java` and `ThinkThen` |
-| `door.decide(q, bytes).value().outcome()` | Scalar judgement failures throw `FailedException` at the call; a returned result is answered or unsure, with loud `answer()` for unsure |
-| Per-call facts | Client usage |
+`FailedException` carries `code()`, `httpStatus()` and `rows()`, the failed results. `UnsureException` carries `probability()` and `row()`.

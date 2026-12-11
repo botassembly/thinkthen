@@ -1,4 +1,4 @@
-//! Single-record execution uses the same reserved-capacity native driver.
+//! Single-record execution: one record through the general call.
 #![allow(
     unsafe_code,
     reason = "the single-record export borrows counted bytes and sized native output slots"
@@ -9,30 +9,32 @@ use crate::{
     memory::{live, row_size},
 };
 use thinkthen::{
-    Engine, Error, OffsetUnit, Question, Request,
-    native::{self, Event},
+    Error, OffsetUnit, OperationCall, Question, Request, RowEvent as Event, layer,
     records::Record,
     results::{AnyRow, Status},
 };
 
-/// Run one admitted record, promoting only its own failure at the call.
+/// Run one admitted record through the general call, promoting only its own failure.
+///
+/// The call opens with its one record, as every C call given its records at open does.
 pub(crate) fn evaluate(
-    client: &Engine,
+    client: &ClientHandle,
     question: Question,
     record: Record,
 ) -> Result<AnyRow, Error> {
     let request = Request::new(question);
-    let mut call = native::Call::open(client, &request, OffsetUnit::Utf8)?;
-    if !matches!(call.next_event()?, Event::NeedsInput) {
-        return Err(native::internal_error());
-    }
-    call.send(record)?;
-    call.end_input();
-    let Event::Row(row) = call.next_event()? else {
-        return Err(native::internal_error());
+    let mut call = OperationCall::ask(
+        &client.0,
+        &request,
+        Some(vec![record]),
+        client.1,
+        OffsetUnit::Utf8,
+    )?;
+    let Event::Row(row) = call.next_row()? else {
+        return Err(layer::internal_error());
     };
-    if !matches!(call.next_event()?, Event::Finished) {
-        return Err(native::internal_error());
+    if !matches!(call.next_row()?, Event::Finished) {
+        return Err(layer::internal_error());
     }
     if let Some(error) = row.error() {
         return Err(error.clone());
@@ -83,10 +85,10 @@ pub unsafe extern "C" fn thinkthen_run_one(
                 question.function(),
                 thinkthen::FunctionName::Filter | thinkthen::FunctionName::Rank
             ) {
-                return Err(native::argument_error(thinkthen::Code::UsageFunction));
+                return Err(layer::argument_error(thinkthen::Code::UsageFunction));
             }
             let domain = std::sync::Arc::new(crate::row::Domain::from_question(&question));
-            let row = evaluate(&live(client)?.0, question, record)?;
+            let row = evaluate(live(client)?, question, record)?;
             let result =
                 HostRow::from_value(size, crate::values::ValueHandle::from_any(row), domain)?;
             result.write(out);

@@ -160,6 +160,9 @@ def expected(index, part, name):
     if index == 31:
         return ([{'status': status(name, True), 'records': '3'}] if part == 0 else
                 original() if name == 'unsure' else [])
+    if index == 33:
+        # The general call lists its operations, describe among them, without a backend.
+        return [{'listed': 'true'}]
     raise AssertionError(('unaccounted guide example', index))
 
 
@@ -268,7 +271,7 @@ def refusals_and_forms(package, negative=None):
                 ("SELECT * FROM thinkthen_decide((SELECT 42 AS record), 'Ready?')", 'usage.sql-selection'),
                 ("SELECT * FROM thinkthen_decide((SELECT 'text' AS body), 'Ready?')", 'usage.sql-selection'),
                 ("SELECT * FROM thinkthen_decide((SELECT 'text' AS record), 'Ready?', record := 42)", 'usage.option'),
-                ("SELECT * FROM thinkthen_choose((SELECT 'text' AS record), 'Which?', choices := ['billing'], descriptions := MAP {'unknown':'No such choice'})", 'usage.option'),
+                ("SELECT * FROM thinkthen_choose((SELECT 'text' AS record), 'Which?', choices := ['billing','shipping'], descriptions := MAP {'unknown':'No such choice'})", 'usage.argument'),
                 ("SELECT * FROM thinkthen_annotate((SELECT 'text' AS record), questions := '{\"bad\":{}}'::JSON)", 'usage.question'),
                 ("SELECT * FROM thinkthen_decide((SELECT 'text' AS record), 'Ready?', raise_if_failed := 'yes')", 'usage.option'),
             ]

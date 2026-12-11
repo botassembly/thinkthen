@@ -106,21 +106,20 @@ vec_cast.tt_relation.tt_relation <- function(x, to, ...) x
 .tt_entry_suffixes <- c("_status", "_probability", "_error_code",
   "_error_message", "_error_http_status", "_detail")
 
+# The levels of R's status factor; the backend factor's come from describe.
+.tt_statuses <- c("answered", "unsure", "failed")
+
 .tt_metadata <- function(rows) {
-  statuses <- unname(.tt_status_names)
-  if (any(!vapply(rows, function(row) row$status %in% statuses, logical(1)))) .tt_check_abi_failure()
   codes <- vapply(rows, function(row) if (is.null(row$error)) NA_character_ else row$error$code, character(1))
-  if (any(!is.na(codes) & !codes %in% .tt_code_names)) .tt_check_abi_failure()
   list(
     position = .tt_scalar(rows, "position", NA_real_, as.double),
     id = lapply(rows, `[[`, "id"),
     item = vector("list", length(rows)),
-    status = factor(.tt_scalar(rows, "status", NA_character_), levels = statuses),
+    status = factor(.tt_scalar(rows, "status", NA_character_), levels = .tt_statuses),
     probability = .tt_scalar(rows, "probability", NA_real_, as.double),
     source = lapply(rows, function(row) {
       source <- row$source
-      if (!source$backend %in% .tt_backend_names) .tt_check_abi_failure()
-      source$backend <- factor(source$backend, levels = unname(.tt_backend_names))
+      source$backend <- factor(source$backend, levels = .tt_backends())
       structure(source, class = "tt_source")
     }),
     error_code = codes,
@@ -137,7 +136,7 @@ vec_cast.tt_relation.tt_relation <- function(x, to, ...) x
     children <- lapply(rows, function(row) row$answer[[name]])
     errors <- lapply(children, `[[`, "error")
     columns[name] <- list(.tt_answer_values(children, verb, definition))
-    state <- factor(.tt_scalar(children, "status", NA_character_), levels = unname(.tt_status_names))
+    state <- factor(.tt_scalar(children, "status", NA_character_), levels = .tt_statuses)
     columns[paste0(name, .tt_entry_suffixes)] <- list(
       state, .tt_scalar(children, "probability", NA_real_, as.double),
       .tt_scalar(errors, "code", NA_character_), .tt_scalar(errors, "message", NA_character_),
@@ -158,14 +157,9 @@ vec_cast.tt_relation.tt_relation <- function(x, to, ...) x
   result
 }
 
-.tt_check_abi_failure <- function() {
-  rlang::abort(.tt_abi_message, class = c("thinkthen_setup_error", "thinkthen_error"),
-               code = .tt_abi_code, call = NULL, trace = rlang::trace_back(bottom = globalenv()))
-}
-
 vec_ptype2.tt_details.tt_details <- function(x, y, ...) {
   if (!identical(class(x), class(y)) || !identical(attr(x,".thinkthen_function"),attr(y,".thinkthen_function")) ||
-      !identical(attr(x,".thinkthen_children"),attr(y,".thinkthen_children"))) .tt_r_error("Result row types must match.", "rows")
+      !identical(attr(x,".thinkthen_children"),attr(y,".thinkthen_children"))) .tt_layer_error("usage.argument")
   out <- vctrs::vec_ptype2(tibble::as_tibble(x), tibble::as_tibble(y))
   class(out) <- class(x)
   attr(out, ".thinkthen_function") <- attr(x, ".thinkthen_function")
@@ -174,7 +168,7 @@ vec_ptype2.tt_details.tt_details <- function(x, y, ...) {
 }
 vec_cast.tt_details.tt_details <- function(x, to, ...) {
   if (!identical(class(x), class(to)) || !identical(attr(x,".thinkthen_function"),attr(to,".thinkthen_function")) ||
-      !identical(attr(x,".thinkthen_children"),attr(to,".thinkthen_children"))) .tt_r_error("Result row types must match.", "rows")
+      !identical(attr(x,".thinkthen_children"),attr(to,".thinkthen_children"))) .tt_layer_error("usage.argument")
   out <- vctrs::vec_cast(tibble::as_tibble(x), tibble::as_tibble(to))
   class(out) <- class(to)
   attr(out, ".thinkthen_function") <- attr(to, ".thinkthen_function")

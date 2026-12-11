@@ -86,9 +86,28 @@ Portal tt_source(TtOwner *owner, text *sql, Jsonb *parameters, const char *recor
     return source;
 }
 
+/* A selected id as JSON text: a number, boolean or JSON value as it is, anything else quoted. */
+static char *id_json(Datum value, Oid type)
+{
+    StringInfoData quoted;
+    Oid output;
+    bool variable;
+    char *encoded;
+    if (type == BOOLOID) return pstrdup(DatumGetBool(value) ? "true" : "false");
+    getTypeOutputInfo(type, &output, &variable);
+    encoded = OidOutputFunctionCall(output, value);
+    if (type == JSONOID || type == JSONBOID || type == NUMERICOID || type == INT2OID
+        || type == INT4OID || type == INT8OID || type == FLOAT4OID || type == FLOAT8OID)
+        return encoded;
+    initStringInfo(&quoted);
+    escape_json(&quoted, encoded);
+    return quoted.data;
+}
+
 void tt_fetch(TtOwner *owner, uint32 kind, MemoryContext fetch_context)
 {
     thinkthen_sql_input *records;
+    thinkthen_text *ids;
     uint64 index;
     uint64 count;
     int result;
@@ -102,37 +121,20 @@ void tt_fetch(TtOwner *owner, uint32 kind, MemoryContext fetch_context)
     }
     previous = MemoryContextSwitchTo(fetch_context);
     records = palloc0(sizeof(*records) * count);
+    ids = palloc0(sizeof(*ids) * count);
     for (index = 0; index < count; index++) {
         bool is_null;
         Datum value = SPI_getbinval(SPI_tuptable->vals[index], SPI_tuptable->tupdesc, owner->record_column, &is_null);
         text *record;
         size_t length;
         CHECK_FOR_INTERRUPTS();
-        owner->input_position++;
         if (owner->id_column > 0) {
             bool id_null;
-            Oid type = TupleDescAttr(SPI_tuptable->tupdesc, owner->id_column - 1)->atttypid;
             Datum id_value = SPI_getbinval(SPI_tuptable->vals[index], SPI_tuptable->tupdesc, owner->id_column, &id_null);
             if (!id_null) {
-                TtId *entry = hash_search(owner->ids, &owner->input_position, HASH_ENTER, NULL);
-                char *encoded;
-                size_t id_length;
-                Oid output;
-                bool variable;
-                getTypeOutputInfo(type, &output, &variable);
-                encoded = OidOutputFunctionCall(output, id_value);
-                if (type == BOOLOID) encoded = DatumGetBool(id_value) ? "true" : "false";
-                else if (type != JSONOID && type != JSONBOID && type != NUMERICOID && type != INT2OID
-                    && type != INT4OID && type != INT8OID && type != FLOAT4OID && type != FLOAT8OID) {
-                    StringInfoData quoted;
-                    initStringInfo(&quoted);
-                    escape_json(&quoted, encoded);
-                    encoded = quoted.data;
-                }
-                encoded = tt_utf8(encoded, strlen(encoded), &id_length);
-                entry->value.data = (char *)MemoryContextAlloc(owner->id_context, id_length);
-                memcpy((void *)entry->value.data, encoded, id_length);
-                entry->value.len = id_length;
+                char *encoded = id_json(id_value, TupleDescAttr(SPI_tuptable->tupdesc, owner->id_column - 1)->atttypid);
+                ids[index].data = tt_utf8(encoded, strlen(encoded), &length);
+                ids[index].len = length;
             }
         }
         if (is_null) {
@@ -146,7 +148,7 @@ void tt_fetch(TtOwner *owner, uint32 kind, MemoryContext fetch_context)
         records[index].data = tt_utf8(VARDATA_ANY(record), VARSIZE_ANY_EXHDR(record), &length);
         records[index].len = length;
     }
-    TT_BRIDGE(result = thinkthen_sql_call_send_chunk_postgres(owner->call, records, count, &owner->error));
+    TT_BRIDGE(result = thinkthen_sql_call_send_with_ids(owner->call, records, ids, count, &owner->error));
     MemoryContextSwitchTo(previous);
     tt_check(owner, result);
     SPI_freetuptable(SPI_tuptable);

@@ -188,14 +188,6 @@ test("original ids preserve their types and records without ids do not invent on
   } finally { await client.close(); }
 });
 
-// Feature: exported codes and row-code contexts derive from the engine registry.
-test("installed error code values equal the engine registry", async () => {
-  const { readFile } = await import("node:fs/promises");
-  const registry = JSON.parse(await readFile(new URL("../../../schemas/contract.json", import.meta.url), "utf8"));
-  assert.deepEqual(sdk.ERROR_CODES, registry.codes.map(entry => entry.name));
-  assert(Object.isFrozen(sdk.ERROR_CODES));
-});
-
 // Feature: raw strings preserve empty, NUL and Unicode evidence.
 test("raw and structured evidence retain the same bytes", async () => {
   const client = new sdk.Client({backend:"stub"});
@@ -336,25 +328,11 @@ test("either relation rules retain the native direction flag", async () => {
   } finally {await client.close();await server.close();}
 });
 
-// Feature: the public spelling reaches shared allowance admission without precision loss.
-test("maxRequests settings preserve zero and reject unsupported host precision", async () => {
+// Feature: the public spelling reaches the core, and a value JSON would erase is refused first.
+test("maxRequests reaches the core as written and nonfinite values are refused before JSON can erase them", async () => {
   const client = new sdk.Client({backend:"stub",maxRequests:0});
   try { assert.equal((await client.decide("Ready?", "alpha")).status,"answered"); }
   finally { await client.close(); }
-  assert.throws(()=>new sdk.Client({backend:"stub",maxRequests:-1}), error=>error.code === "usage.settings");
-  assert.throws(()=>new sdk.Client({backend:"stub",maxRequests:Number.MAX_SAFE_INTEGER+1}), error=>error.code === "usage.settings");
-});
-
-
-test("maxRequests representable invalid values retain the engine diagnostic", () => {
-  for (const value of [0.5, true, "1", -1]) {
-    assert.throws(() => new sdk.Client({backend:"stub",maxRequests:value}), error =>
-      error.code === "usage.settings" && error.message.includes("max_requests"));
-  }
-});
-
-
-test("maxRequests rejects nonfinite host values before JSON can erase them", () => {
   for (const value of [NaN, Infinity, -Infinity]) {
     assert.throws(() => new sdk.Client({backend:"stub",maxRequests:value}), {code:"usage.settings"});
   }

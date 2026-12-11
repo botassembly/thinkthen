@@ -22,8 +22,8 @@ export type Records<T extends RecordInput = RecordInput> = (Iterable<T> | AsyncI
 export type KeyPath = readonly (string | number)[];
 /** Backend settings admitted once when the client is constructed. */
 export interface ClientOptions {
-  /** Select the service backend; otherwise use THINKTHEN_BACKEND, then systemone. */
-  readonly backend?: Backend;
+  /** Select a built-in or configured backend. Defaults to THINKTHEN_BACKEND, the configured default, or systemone. */
+  readonly backend?: string;
   /** Override the selected backend model. */
   readonly model?: string;
   /** Override the backend URL; credentials may use plaintext only on loopback. */
@@ -91,7 +91,7 @@ export interface Source {
 }
 /** Stable engine error details for one failed record. */
 export interface ErrorInfo {
-  /** Stable engine error code; generated from the shared registry. */
+  /** The core's error code for the record. */
   readonly code: RowErrorCode;
   /** Engine diagnostic without credentials or raw backend replies. */
   readonly message: string;
@@ -483,50 +483,47 @@ export declare class Client implements AsyncDisposable {
   readonly filter: typeof filter;
   /** Rank records highest first with their original records. */
   readonly rank: typeof rank;
+  /** Run any operation the core offers, from a request naming it, such as {operation: "describe"}. */
+  readonly call: typeof call;
 }
-export { ERROR_CODES } from "./errors.js";
-import type { ErrorCode, RowErrorCode, UsageCode, BackendCode } from "./errors.js";
-export type { ErrorCode, RowErrorCode, UsageCode, BackendCode } from "./errors.js";
-/** A failure carrying the shared engine code and message. */
+/** Run any operation the core offers through the shared default client. Each result is plain JSON values, with whole numbers past the safe range as bigint; records stream in after any the request carries. */
+export function call(request: object, records?: Records, options?: {
+  /** Cancel this call with an AbortSignal. */
+  readonly signal?: AbortSignal }): RowStream<unknown>;
+/** Every operation with its request and result schemas, the error codes and the interface version. Needs no client or key. */
+export function describe(): unknown;
+/** An error code: text the core supplies, such as "usage.question". Only the six classes below are typed. */
+export type ErrorCode = string;
+/** The code of a failed record. */
+export type RowErrorCode = ErrorCode;
+/** The code of a caller's mistake. */
+export type UsageCode = ErrorCode;
+/** The code of a backend failure. */
+export type BackendCode = ErrorCode;
+/** A failure carrying the core's code and message. Each has one of six classes: UsageError, SetupError, BackendError, FailedError, CancelledError or InternalError. */
 export declare class ThinkThenError extends Error {
   /** Preserve the engine diagnostic and optional underlying cause. */
   constructor(error: {
-  /** Stable engine error code; generated from the shared registry. */
+  /** The core's error code. */
   readonly code: ErrorCode;
   /** Engine diagnostic without credentials or raw backend replies. */
   readonly message: string;
   /** HTTP status when the backend supplied one. */
   readonly httpStatus?: number }, options?: ErrorOptions);
-  /** Stable engine error code; generated from the shared registry. */
+  /** The core's error code. */
   readonly code: ErrorCode;
   /** HTTP status when the backend supplied one. */
   readonly httpStatus?: number; }
-/** Invalid configuration, question, argument or client lifetime. */
-export declare class UsageError extends ThinkThenError {
-  /** Preserve the engine diagnostic and optional underlying cause. */
-  constructor(error: {
-  /** Stable engine error code; generated from the shared registry. */
-  readonly code: UsageCode;
-  /** Engine diagnostic without credentials or raw backend replies. */
-  readonly message: string;
-  /** HTTP status when the backend supplied one. */
-  readonly httpStatus?: number }, options?: ErrorOptions);
-  /** Stable engine error code; generated from the shared registry. */
-  readonly code: UsageCode; }
-/** The native client or backend could not start. */
+/** The caller's mistake: a question, setting, argument or client lifetime the core refuses. */
+export declare class UsageError extends ThinkThenError {}
+/** A set-up problem: the native client, its key or its backend could not start. */
 export declare class SetupError extends ThinkThenError {}
-/** An unexpected engine fault. */
+/** The backend failed the call. */
+export declare class BackendError extends ThinkThenError {}
+/** A fault in ThinkThen. */
 export declare class InternalError extends ThinkThenError {}
 /** Cancellation error named AbortError, with the signal reason as its cause. */
-export declare class CancelledError extends ThinkThenError {
-  /** Preserve the engine diagnostic and optional underlying cause. */
-  constructor(error: {
-  /** Stable engine error code; generated from the shared registry. */
-  readonly code: "local.cancelled";
-  /** Engine diagnostic without credentials or raw backend replies. */
-  readonly message: string }, options?: ErrorOptions);
-  /** Stable engine error code; generated from the shared registry. */
-  readonly code: "local.cancelled"; }
+export declare class CancelledError extends ThinkThenError {}
 
 /** A full row or an annotation entry; entries omit position, id and source. */
 export type Judgment = Outcome<unknown, unknown> & {
@@ -545,10 +542,16 @@ export declare class UnsureError extends NoAnswerError {
 }
 /** A failed record or annotation entry; filters carry all failed rows. */
 export declare class FailedError extends ThinkThenError {
-  /** Use the first failure's engine code and retain each affected record once. */
-  constructor(rows: readonly Extract<Judgment, { readonly status: "failed" }>[]);
-  /** First failed row or annotation entry. */
-  readonly row: Extract<Judgment, { readonly status: "failed" }>;
+  /** Use the given error, or else the first failure's, and retain each affected record once. */
+  constructor(rows: readonly Extract<Judgment, { readonly status: "failed" }>[], error?: {
+  /** The core's error code. */
+  readonly code: ErrorCode;
+  /** Engine diagnostic without credentials or raw backend replies. */
+  readonly message: string;
+  /** HTTP status when the backend supplied one. */
+  readonly httpStatus?: number });
+  /** First failed row or annotation entry; undefined when the error carries no rows. */
+  readonly row: Extract<Judgment, { readonly status: "failed" }> | undefined;
   /** Failed records in input order; a form contributes its first failed entry with parent context. */
   readonly rows: readonly Extract<Judgment, { readonly status: "failed" }>[];
 }

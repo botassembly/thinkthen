@@ -1,16 +1,13 @@
 """Drive the installed Swift consumer with the authoritative typed manifest."""
 from contextlib import contextmanager
 import json
-from http.server import BaseHTTPRequestHandler, HTTPServer
-from threading import Event, Thread
-from urllib.request import Request, urlopen
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 
-env = {key: os.environ[key] for key in ("PATH", "HOME", "TMPDIR", "LLVM_PROFILE_FILE", "SystemRoot", "THINKTHEN_SWIFT_AUDIT_LIBRARY") if key in os.environ}
+env = {key: os.environ[key] for key in ("PATH", "HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "TMPDIR", "LLVM_PROFILE_FILE", "SystemRoot", "THINKTHEN_SWIFT_AUDIT_LIBRARY") if key in os.environ}
 if sys.argv[1] == '--readme-only':
     subprocess.run([sys.argv[2]], env=dict(env, THINKTHEN_BACKEND="stub"), check=True, capture_output=True, timeout=120)
     sys.exit(0)
@@ -28,6 +25,20 @@ with tempfile.TemporaryDirectory() as folder:
     for unloadable in (Path(folder) / "missing-engine", broken):
         subprocess.run([consumer, "load-failure", str(unloadable)], env=dict(env, THINKTHEN_LIBRARY=str(unloadable)), check=True, timeout=120)
 subprocess.run([sys.executable, str(root / "sdk/c/tests/toolbox.py"), consumer, str(root)], env=env, check=True)
+# Swift's own form refusals give the library's code and words for each shared site case.
+refusals = json.loads((root / "conformance/public-contract/layer-refusals.json").read_text())
+result = subprocess.run([consumer, "layer-sites", str(root / "conformance/public-contract/layer-refusals.json")],
+                        env=env, check=True, capture_output=True, text=True, timeout=60)
+lines = dict(line.split("\t", 1) for line in result.stdout.splitlines())
+for case in refusals["cases"]:
+    if "site" not in case:
+        continue
+    if lines[case["name"]].startswith("not applicable: "):
+        not_applicable += 1
+        print("swift layer refusal " + case["name"] + ": " + lines[case["name"]])
+        continue
+    assert lines[case["name"]] == case["code"] + "\t" + case["message"], (case["name"], lines[case["name"]])
+print("Installed Swift: form refusals give the library's code and words")
 network_env = dict(env, THINKTHEN_API_KEY="loopback-test-key", OPENAI_API_KEY="loopback-test-key")
 
 
@@ -168,46 +179,6 @@ for stage in ("headers", "body", "refusal-body"):
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=2)
-# Hold the backend reply until the caller's second input is suspended. This
-# forces output readiness to wake the driver independently of caller input.
-with fixture(str(manifest_path.parent / "decide-precision.json")) as (_, upstream):
-    input_entered = Event()
-
-    class GatedReply(BaseHTTPRequestHandler):
-        def do_POST(self):
-            body = self.rfile.read(int(self.headers["Content-Length"]))
-            assert input_entered.wait(120), "caller never requested its next input"
-            request = Request(upstream.split("/v1")[0] + self.path, data=body,
-                              headers={"Content-Type": "application/json"})
-            with urlopen(request, timeout=30) as response:
-                payload = response.read()
-            self.send_response(200)
-            self.send_header("Content-Length", str(len(payload)))
-            self.end_headers()
-            self.wfile.write(payload)
-
-        def log_message(self, *_):
-            pass
-
-    with HTTPServer(("127.0.0.1", 0), GatedReply) as gate:
-        serving = Thread(target=gate.serve_forever)
-        serving.start()
-        child = subprocess.Popen([consumer, "output-input", f"http://127.0.0.1:{gate.server_port}/v1"],
-                                 stdout=subprocess.PIPE, text=True, env=network_env)
-        try:
-            assert read_line(child.stdout) == "input\n"
-            input_entered.set()
-            assert child.wait(timeout=120) == 0
-        finally:
-            input_entered.set()
-            if child.poll() is None:
-                child.kill()
-                child.wait(timeout=2)
-            gate.shutdown()
-            serving.join(timeout=30)
-            assert not serving.is_alive()
-
-subprocess.run([sys.executable, str(root / "sdk/swift/tests/thread-start-audit.py"), consumer, "lifetime"], env=env, check=True, timeout=120)
 result = subprocess.run([consumer, "surface"], env=env, capture_output=True, text=True, timeout=120)
 assert result.returncode == 0, (result.stdout, result.stderr)
 assert result.stdout == "Swift public interface passed\n", result.stdout

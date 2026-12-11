@@ -5,9 +5,12 @@
 )]
 use serde_json::{Value, json};
 use std::{collections::BTreeSet, path::Path};
-use thinkthen::{BackendName, OffsetUnit, Request, Settings};
+use thinkthen::{BackendName, OffsetUnit, Request, Retry, Settings};
 fn build(request: Value) -> Result<serde_json::Map<String, Value>, Box<dyn std::error::Error>> {
-    let settings = Settings::default().with_backend(BackendName::Stub);
+    // Consumers read the client's retry policy, so the fixture states it.
+    let settings = Settings::default()
+        .with_backend(BackendName::Stub)
+        .retry(Retry::default());
     let mut result = serde_json::Map::from_iter([
         ("client".into(), serde_json::to_value(&settings)?),
         ("request".into(), request.clone()),

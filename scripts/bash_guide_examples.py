@@ -3,9 +3,10 @@ import csv
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 
-from guide_examples import IDEAL, blocks, check, scenario
+from guide_examples import IDEAL, ROOT, blocks, check, scenario
 
 FAILURE = 'failed: backend.status: the backend answered status 503: {"error":"unavailable"}'
 
@@ -30,7 +31,7 @@ def prepare(examples, folder, env, command, audit=False):
         writer.writeheader()
         writer.writerows(records)
     if audit:
-        prefix = examples[28][1].split('\nthinkthen audit', 1)[0]
+        prefix = examples[28][1].split('\nthinkthen review export', 1)[0]
         check('bash/setup/saved-answers', execute(prefix, folder, env))
         rows = [json.loads(line) for line in (folder / 'outcomes.jsonl').read_text().splitlines()]
         source = rows[0]['source']
@@ -46,6 +47,55 @@ def prepare(examples, folder, env, command, audit=False):
             (folder / (name + '.jsonl')).write_text((folder / 'outcomes.jsonl').read_text())
             (folder / (name + '-run.json')).write_text(json.dumps(manifest))
     return messages
+
+
+def prepare_fits(index, examples, source, folder, env, messages):
+    """Supply what the saved-answer and fitting examples read; return the source to run."""
+    if index == 28:
+        # The reader fills the review sheet between the commands: here every answer is yes.
+        first, source = source.split('# Fill the reviewed_answer column, then save the sheet.\n')
+        check('bash/setup/review-export', execute(first, folder, env))
+        with (folder / 'review.csv').open(newline='') as file:
+            reader = csv.DictReader(file)
+            fields, rows = reader.fieldnames, [dict(row, reviewed_answer='true') for row in reader]
+        with (folder / 'review.csv').open('w', newline='') as file:
+            writer = csv.DictWriter(file, fieldnames=fields)
+            writer.writeheader()
+            writer.writerows(rows)
+    if index == 29:
+        (folder / 'answers.jsonl').write_text(''.join(json.dumps(dict(id='a' + str(i), answer=True)) + '\n' for i in (1, 2, 3)))
+    if 30 <= index <= 34:
+        # The guide names this fixture; its saved answers come from one model.
+        for path in (ROOT / 'site/examples/audit-fitting').glob('*.json*'):
+            shutil.copy2(path, folder / path.name)
+        if index in (33, 34):
+            check('bash/setup/side-rule', execute(examples[32][1], folder, env))
+        if index == 34:
+            shutil.copy2(folder / 'messages.jsonl', folder / 'new-messages.jsonl')
+            env['THINKTHEN_MODEL'] = json.loads((folder / 'form-run.json').read_text())['model']
+    if index in (36, 38):
+        # Each run may freeze its held-out part once, so it keeps its own state folder.
+        env['XDG_STATE_HOME'] = str(folder / 'state')
+        experiment = json.loads(examples[index - 1][1])
+        (folder / ('refund.json' if index == 36 else 'orders.json')).write_text(examples[index - 1][1])
+        count = 50 if index == 36 else 40
+        records = [dict(id=i, text=messages[i % 3]) for i in range(1, count + 1)]
+        (folder / experiment['records']).write_text(''.join(json.dumps(row) + '\n' for row in records))
+        (folder / 'answers.jsonl').write_text(''.join(json.dumps(dict(id=i, answer=i % 2 == 0)) + '\n' for i in range(1, count + 1)))
+        question = experiment['route']['question'] if index == 38 else experiment['questions'][experiment['main']]
+        check('bash/setup/labels', execute('thinkthen review labels answers.jsonl --output labels.jsonl --question '
+                                           + "'" + json.dumps(question) + "'", folder, env))
+    if index == 38:
+        (folder / 'new-orders.jsonl').write_text((folder / 'orders.jsonl').read_text())
+        path = folder / 'config/thinkthen/config.json'
+        config = json.loads(path.read_text())
+        config['backends'] = {name: dict(format='systemone', address=env['THINKTHEN_BASE_URL'], model=name + '-1',
+                                         key_variable='THINKTHEN_API_KEY', price_per_call=price)
+                              for name, price in (('cheap', 0.01), ('strong', 0.1))}
+        path.write_text(json.dumps(config))
+        # The guide names the frozen rule by its placeholder; the shell finds the one file.
+        source = source.replace('rule-KEY.json', 'rule-*.json')
+    return source
 
 
 def expected(index, name, messages):
@@ -133,9 +183,10 @@ def validate(index, name, result, folder, messages):
         report = json.loads(result.stdout)
         assert report['counts']['correct'] == 3 and report['counts']['missing_results'] == 0, report
         assert len(report['bins']) == 10, report
-    if index in (29, 30):
+    validate_fits(index, result, folder)
+    if index in (39, 40):
         lines = result.stdout.splitlines()
-        assert len(lines) == (2 if index == 29 else 1), result
+        assert len(lines) == (2 if index == 39 else 1), result
         for line in lines:
             report = json.loads(line)
             assert report['counts']['changed_answer'] == 0, report
@@ -146,13 +197,44 @@ def validate(index, name, result, folder, messages):
         assert 'thinkthen:' in result.stderr and 'backend.' in result.stderr, result
     elif index in (22, 23) and name == 'unsure':
         assert result.stderr == 'thinkthen: 3 rows not sure, 0 rows failed\n', result.stderr
-    elif index != 27:
+    elif index in (27, 36, 38):
+        assert all(json.loads(line)['usage']['attempts'] >= 1 for line in result.stderr.splitlines()), result.stderr
+    else:
         assert not result.stderr, result.stderr
+
+
+def validate_fits(index, result, folder):
+    """Check what the guide says each saved-answer and fitting example gives back."""
+    if index == 29:
+        labels = [json.loads(line) for line in (folder / 'labels.jsonl').read_text().splitlines()]
+        assert [label['gold'] for label in labels] == [True] * 3, labels
+    if index == 30:
+        report = json.loads(result.stdout)
+        assert report['fitted_threshold'] == 0.75 and report['held_out_cases'] == 16, report
+        assert report['current']['accuracy'] == 0.5 and report['fitted']['accuracy'] == 1.0, report
+    if index == 31:
+        assert json.loads(result.stdout)['recommended_wording'] == 1, result.stdout
+    if index == 32:
+        assert json.loads(result.stdout)['recommendation'] == 'drop_side_questions', result.stdout
+        assert (folder / 'fitted.json').is_file()
+    if index == 33:
+        assert len((folder / 'predictions.jsonl').read_text().splitlines()) == 32
+    if index == 34:
+        rows = [json.loads(line) for line in result.stdout.splitlines()]
+        assert [row['status'] for row in rows] == ['answered'] * 3, rows
+        assert len({row['source']['question_identity'] for row in rows}) == 1, rows
+    if index == 36:
+        reports = [json.loads(line) for line in result.stdout.splitlines()]
+        assert [report['stage'] for report in reports] == ['run', 'freeze'], reports
+        assert (folder / reports[1]['rule_file']).is_file(), reports[1]
+    if index == 38:
+        routed = [json.loads(line) for line in (folder / 'routed.jsonl').read_text().splitlines()]
+        assert len(routed) == 40 and {row['route'] for row in routed} <= {'cheap', 'strong'}, routed
 
 
 def run_bash_ideal(command, negative=None):
     authored = blocks(IDEAL / 'bash.md')
-    assert len(authored) == 30, 'inventory changed; account for new source fences'
+    assert len(authored) == 40, 'inventory changed; account for new source fences'
     # Preserve stable scenario addresses after moving the illustrative output
     # out of the public guide. Every remaining public fence still runs below.
     examples = {index + (index >= 9): example for index, example in enumerate(authored)}
@@ -160,7 +242,7 @@ def run_bash_ideal(command, negative=None):
     failures = []
     for index, (language, source, line) in examples.items():
         if language != 'bash':
-            assert index in (18, 24), (index, language)
+            assert index in (18, 24, 35, 37), (index, language)
             continue
         names = ['yes', 'no', 'unsure', 'failed'] if index in (0, 1, 2, 3, 6, 7, 8, 15, 22, 23) else ['yes', 'failed'] if index in (4, 5, 10, 11, 12, 14, 25) else ['yes']
         if index in (0, 1):
@@ -179,7 +261,9 @@ def run_bash_ideal(command, negative=None):
             label = f'bash/ideal/{line}/{name}'
             try:
                 with scenario(name if name not in scripted else 'yes', case=scripted.get(name)) as (folder, env):
-                    messages = prepare(examples, folder, env, command, audit=index >= 28)
+                    messages = prepare(examples, folder, env, command, audit=index in (39, 40))
+                    if 28 <= index <= 38:
+                        source = prepare_fits(index, examples, source, folder, env, messages)
                     result = execute(source, folder, env)
                     output, code = expected(index, name, messages)
                     control = negative if index == 0 and name == 'yes' else None

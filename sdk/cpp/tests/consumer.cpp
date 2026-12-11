@@ -84,13 +84,13 @@ int main(int argc, char** argv) {
         for (const auto& invalid : std::vector<json>{std::numeric_limits<double>::quiet_NaN(), std::string(1, static_cast<char>(0xff)),
                 json::binary({1, 2}), json::parse("invalid", nullptr, false),
                 json{{"body", json::binary({3})}}, json{{"body", json::parse("invalid", nullptr, false)}}}) {
-            auto rows = conversion_owner.decide_each(tt::decide{"Ready?"}, std::vector<tt::owned_record>{tt::json_record(invalid)});
+            auto rows = conversion_owner.decide_each(tt::decide{"Ready?"}, std::vector<tt::record>{tt::json_record(invalid)});
             auto failed = rows.next();
             assert(failed && failed->status() == tt::status::failed && failed->error()->code() == tt::errc::record_invalid);
             assert(!rows.next());
         }
         tt::settings s; s.backend = tt::backend::stub;
-        auto missing_rows = tt::client{s}.decide_each(tt::decide{"Ready?"},std::vector<tt::owned_record>{tt::missing_record{}});
+        auto missing_rows = tt::client{s}.decide_each(tt::decide{"Ready?"},std::vector<tt::record>{tt::missing_record{}});
         auto row = std::move(*missing_rows.next());
         assert(row.error() && row.error()->code() == tt::errc::record_missing);
         return 0;
@@ -111,7 +111,7 @@ int main(int argc, char** argv) {
         } else entries["case"] = {{"question", serialized}};
         (void)tt::toolbox::from_json(json{{"entries", entries}}.dump());
         auto q = question(request.at("question"));
-        std::vector<tt::owned_record> records;
+        std::vector<tt::record> records;
         for (const auto& r : request.value("records", json::array())) {
             if (r.is_null()) records.push_back(tt::missing_record{});
             else if (r.is_string()) records.push_back(tt::owned_text{r.get<std::string>()});

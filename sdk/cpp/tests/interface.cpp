@@ -64,7 +64,7 @@ int main() {
     std::size_t kept = 0;
     try {
         for (const auto& record : client.filter_each(tt::filter{"Ready?"}.threshold(0.01),
-             std::vector<tt::owned_record>{tt::missing_record{}, tt::owned_text{"evidence"}, tt::missing_record{}})) {
+             std::vector<tt::record>{tt::missing_record{}, tt::owned_text{"evidence"}, tt::missing_record{}})) {
             assert(std::get<tt::owned_text>(record).value == "evidence"); ++kept;
         }
         assert(false);

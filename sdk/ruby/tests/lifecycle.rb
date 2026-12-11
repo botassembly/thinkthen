@@ -2,23 +2,6 @@
 
 # Feature: abandoned Ruby streams release native calls before their client closes.
 def ruby_abandoned_streams
-  native = ThinkThen.send(:native)
-  live = {}
-  originals = %i[thinkthen_call_open_json thinkthen_call_open_records_json thinkthen_call_free].to_h do |name|
-    [name, native.method(name)]
-  end
-  originals.each do |name, original|
-    native.singleton_class.remove_method(name)
-    native.define_singleton_method(name) do |*args|
-      result = original.call(*args)
-      if name == :thinkthen_call_free
-        live.delete(args.first.address)
-      elsif result == 0
-        live[args[-2].read_pointer.address] = true
-      end
-      result
-    end
-  end
   ThinkThen::Client.open(backend: :stub) do |client|
     before = Thread.list
     token = ThinkThen::Cancel.new
@@ -26,12 +9,13 @@ def ruby_abandoned_streams
       stream = client.decide_each("Ready?", %w[first second], cancel: token)
       stream.next if index.even?
     end
-    10.times do
+    # The library ends a freed call's work on its own thread, so wait for the count to reach zero.
+    deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+    until client.usage.active_calls.zero? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
       GC.start
-      Thread.pass
-      break if live.empty?
+      sleep(0.05)
     end
-    equal(0, live.length, "GC frees all native calls while the client stays open")
+    equal(0, client.usage.active_calls, "GC frees all native calls while the client stays open")
     (Thread.list - before).each(&:join)
     active = client.decide_each("Ready?", ["record"], cancel: token)
     GC.start
@@ -41,11 +25,6 @@ def ruby_abandoned_streams
     assert(token.cancelled?, "retained token remains usable after stream collection")
     assert(!client.closed?, "GC does not close the caller's client")
     assert(client.decide("Ready?", "record").answered?, "client remains usable after stream collection")
-  end
-ensure
-  originals&.each do |name, original|
-    native.singleton_class.remove_method(name)
-    native.define_singleton_method(name, original)
   end
 end
 
@@ -95,69 +74,25 @@ def ruby_close_during_input
   end
 end
 
-# Feature: a killed reader helper answers its driver with an error, never a hang or a short stream.
-def ruby_killed_helper
-  reader = ThinkThen.const_get(:NativeReader)
-  original = reader.method(:worker)
-  ThinkThen::Client.open(backend: :stub) do |client|
-    before = Thread.list
-    stream = client.decide_each("Ready?", %w[first second])
-    stream.next
-    (Thread.list - before).each { |helper| helper.kill.join }
-    raises(ThreadError) { stream.next }
-
-    held, gate, queues = Queue.new, Queue.new, []
-    reader.singleton_class.remove_method(:worker)
-    reader.define_singleton_method(:worker) do |requests, reference|
-      first = true
-      requests.define_singleton_method(:pop) do |*arguments|
-        if first
-          first = false
-          held << true
-          gate.pop
-        end
-        super(*arguments)
-      end
-      queues << requests
-      original.call(requests, reference)
-    end
-    before = Thread.list
-    stream = client.decide_each("Ready?", ["record"])
-    driver = Thread.new { raises(ThreadError) { stream.next } }
-    held.pop
-    Thread.pass until queues.first.size == 1
-    (Thread.list - before - [driver]).each(&:kill)
-    assert(driver.join(10), "a queued read outlives its killed helper")
-    driver.value
-  end
-ensure
-  if reader && original
-    reader.singleton_class.remove_method(:worker)
-    reader.define_singleton_method(:worker, original)
-  end
-end
-
-# Feature: each Ruby call opens one native call and never opens a temporary client.
+# Feature: questions and toolboxes need no backend, so they open no client and a broken
+# configuration file, which every client reads, cannot stop them.
 def ruby_single_admission
-  native = ThinkThen.send(:native)
-  names = %i[thinkthen_client_open thinkthen_client_open_json thinkthen_call_open_json thinkthen_call_open_records_json]
-  ThinkThen::Client.open(backend: :stub) do |client|
-    originals = names.to_h { |name| [name, native.method(name)] }
-    counts = Hash.new(0)
-    originals.each do |name, original|
-      native.singleton_class.remove_method(name)
-      native.define_singleton_method(name) { |*args| counts[name] += 1; original.call(*args) }
-    end
-    assert(client.decide("Ready?", "record").answered?, "single call returns its row")
-    equal(2, client.decide_each("Ready?", %w[first second].each).to_a.length, "lazy input returns each row")
-    equal(0, counts[:thinkthen_client_open] + counts[:thinkthen_client_open_json], "calls reuse the admitted client")
-    equal(1, counts[:thinkthen_call_open_records_json], "finite input is admitted once")
-    equal(1, counts[:thinkthen_call_open_json], "lazy input is admitted once")
-  ensure
-    originals.each do |name, original|
-      native.singleton_class.remove_method(name)
-      native.define_singleton_method(name, original)
-    end
+  Dir.mktmpdir("thinkthen-broken-config-") do |home|
+    Dir.mkdir(File.join(home, "thinkthen"))
+    File.write(File.join(home, "thinkthen", "config.json"), "{")
+    environment = {"XDG_CONFIG_HOME" => home}
+    client = 'require "thinkthen"; begin; ThinkThen::Client.open(backend: :stub) {}; rescue ThinkThen::UsageError => e; print e.code; end'
+    output, status = Open3.capture2e(environment, RbConfig.ruby, "-w", "-e", client)
+    assert(status.success?, output)
+    equal("usage.settings", output, "a client reads the broken configuration file")
+    questions = <<~'RUBY'
+      require "thinkthen"
+      box = ThinkThen::Toolbox.new(questions: {ready: ThinkThen::DecideQuestion.new("Ready?")})
+      print ThinkThen::Toolbox.from_json(box.to_json).decide(:ready).value.fetch("question")
+    RUBY
+    output, status = Open3.capture2e(environment, RbConfig.ruby, "-w", "-e", questions)
+    assert(status.success?, output)
+    equal("Ready?", output, "questions and toolboxes open no client")
   end
 end
 

@@ -38,6 +38,12 @@ int main(int argc,char** argv) {
         assert(!urgency.unsure());
         bool threw=false;try{(void)form.throw_if_failed();}catch(const tt::failed&){threw=true;}assert(threw==failed);
         refuses(tt::errc::usage_function,[&]{(void)tt::get<tt::choose<Topic>>(entries,"refund");});
+        // An answer word outside the enum is refused in the library's words (layer-refusals.json).
+        try {(void)tt::detail::member<Topic>("nowhere");assert(false);}
+        catch(const tt::usage_error& error) {
+            assert(error.code()==tt::make_error_code(tt::errc::usage_question));
+            assert(std::string_view(error.what()).ends_with(": the answer label is not a member of the enum's declared domain"));
+        }
         std::cout<<scenario<<": aggregate failure "<<std::boolalpha<<threw<<'\n';return 0;
     }
     if(scenario=="failed") {
@@ -148,8 +154,7 @@ int main(int argc,char** argv) {
     for(const auto& input: {json{{"id","quoted\"id"},{"text","alpha"}},json{{"id",UINT64_MAX},{"text","alpha"}}}) {
         auto identified=client.annotate(tt::annotate{{"refund",decide.field("/text")}},input,"retained-name");
         const auto& entry=tt::get<tt::decide>(identified.answer(),"refund");
-        assert(entry.id()==identified.id());assert(entry.id_json()==identified.id_json());
-        assert(entry.id_json()==input["id"].dump());assert(entry.position()==identified.position());
+        assert(entry.id()==identified.id());assert(entry.position()==identified.position());
         assert(entry.source().question_identity==identified.source().question_identity);
         assert(entry.source().backend==identified.source().backend);
         assert(entry.source().model==identified.source().model);assert(entry.source().name==identified.source().name);
@@ -159,14 +164,16 @@ int main(int argc,char** argv) {
     }
     std::vector<std::string> borrowed{"Please refund my order."};
     for(auto& value:client.decide_each(decide,borrowed))assert(&value.item()==&borrowed[0]);
+    // A toolbox saves the question as the library holds it; an annotate's entries come from the same constructors.
     const auto saved_question=[](const auto& question) {
-        thinkthen_buffer bytes{};tt::detail::invoke(thinkthen_question_to_json,question.native_handle(),&bytes);
-        const auto value=json::parse(bytes.data,bytes.data+bytes.len);thinkthen_buffer_free(&bytes);return value;
+        tt::detail::owner<thinkthen_toolbox,thinkthen_toolbox_free> box(tt::detail::get<thinkthen_toolbox*>(thinkthen_toolbox_new),thinkthen_toolbox_free);
+        tt::detail::invoke(thinkthen_toolbox_insert,box.get(),"q",std::size_t{1},question.native_handle());
+        thinkthen_buffer bytes{};tt::detail::invoke(thinkthen_toolbox_to_json,static_cast<const thinkthen_toolbox*>(box.get()),&bytes);
+        const auto value=json::parse(bytes.data,bytes.data+bytes.len);thinkthen_buffer_free(&bytes);return value["entries"]["q"]["question"];
     };
     const json levels={"routine","urgent"};
     assert(saved_question(tt::score<Level>{"Q"})["levels"]==levels);
     assert(saved_question(tt::rank<Level>{"Q"})["levels"]==levels);
-    assert(saved_question(tt::annotate{{"urgency",tt::score<Level>{"Q"}}})["questions"]["urgency"]["levels"]==levels);
     auto score=client.score(tt::score<Level>{"How urgent is the request?"},"Please refund my order.");
     assert(score.answer()==1.0); // Pair order, not enum numeric order.
     const std::string text="😀 Before.\nPlease refund my order.";

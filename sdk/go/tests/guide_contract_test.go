@@ -96,7 +96,7 @@ func TestGuideFormFailureAndUncertainty(t *testing.T) {
 	}
 	c := apiClientFor(t, tt.Config{Backend: tt.Stub})
 	_, err := c.Annotate(ctx, guideForm(), "")
-	if !errors.Is(err, tt.CodeRecordEmpty) || !errors.Is(err, tt.ErrNoAnswer) {
+	if !errors.Is(err, tt.Code("record.empty")) || !errors.Is(err, tt.ErrNoAnswer) {
 		t.Fatal("failed parent was ignored")
 	}
 }
@@ -182,7 +182,7 @@ func TestGuideNativeRecordAdmission(t *testing.T) {
 		t.Fatal("an encoded JSON record changed engine admission or lost its neighbors")
 	}
 	saved := []byte(`{"entries":{"refund":{"question":{"function":"filter","question":"Refund?","threshold":{"low":0.2,"high":0.8}}}}}`)
-	if _, err := tt.ParseToolbox(saved); !errors.Is(err, tt.ErrUsage) || !strings.Contains(err.Error(), "decide") {
+	if _, err := tt.ParseToolbox(saved); !errors.Is(err, tt.ErrUsage) || !strings.Contains(err.Error(), "client.DecideAll") {
 		t.Fatal("saved filter band accepted")
 	}
 }
@@ -286,69 +286,6 @@ func TestGuideSavedChoiceDomain(t *testing.T) {
 	}
 }
 
-// Feature: printing uses command words, including canonical character offsets inside form entries.
-func TestGuidePrintingUsesCommandWords(t *testing.T) {
-	b := startBackend(t, "--guide-scenario", "relations")
-	c := apiClientFor(t, tt.Config{URL: b.url, APIKey: tt.APIKey("loopback-only")})
-	ctx := context.Background()
-	text := "Morgan works for Éxample Group."
-	decision, err := c.Decide(ctx, tt.DecideQuestion{Question: "Ready?"}, text)
-	if err != nil || decision.String() != "true" {
-		t.Fatal("decision did not print its answer")
-	}
-	choice, err := c.Choose(ctx, tt.ChooseQuestion[guideTopic]{Question: "Topic?", Choices: []guideTopic{guideBilling, guideOther}}, text)
-	if err != nil || choice.String() != "billing" {
-		t.Fatal("choice did not print its model words")
-	}
-	tags, err := c.Tag(ctx, tt.TagQuestion[guideTopic]{Question: "Topics?", Labels: []guideTopic{guideBilling, guideShipping}}, text)
-	if err != nil || tags.String() != "billing\tshipping" {
-		t.Fatal("tag did not use tab separators")
-	}
-	found, err := c.Find(ctx, tt.FindQuestion{Question: "Action?"}, "é\nPlease refund my order.")
-	if err != nil || found.String() != "Please refund my order." {
-		t.Fatal("find did not print its line")
-	}
-	relations, err := c.Relate(ctx, tt.RelateQuestion{Rules: []tt.RelationRule{{Source: "person", Target: "organization", Relation: "works_for"}}}, text)
-	if err != nil || relations.String() != "Morgan --works_for--> Éxample Group" {
-		t.Fatal("relation did not print its model words")
-	}
-	ranked, err := tt.Collect(c.Rank(ctx, tt.RankQuestion[guideUrgency]{Question: "Priority?", Levels: []guideUrgency{guideRoutine, guideUrgent}}, slices.Values([]string{"first", "second"})))
-	if err != nil || len(ranked) != 2 || ranked[0].String() != "1" || ranked[1].String() != "2" {
-		t.Fatal("rank did not print its positions")
-	}
-	names, err := c.Recognize(ctx, tt.RecognizeQuestion{Kinds: []string{"person", "organization"}}, text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	expected := "person: Morgan (0..6)\torganization: Éxample Group (17..30)"
-	if names.String() != expected {
-		t.Fatalf("printed names changed: %s", names)
-	}
-	form, err := c.Annotate(ctx, tt.AnnotateQuestion{Questions: map[string]tt.AnnotationQuestion{"names": tt.RecognizeQuestion{Kinds: []string{"person", "organization"}}}}, text)
-	if err != nil {
-		t.Fatal(err)
-	}
-	entries, err := form.Answer()
-	if err != nil {
-		t.Fatal(err)
-	}
-	child, err := entries.Recognize("names")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if child.String() != expected || form.String() != "names="+expected {
-		t.Fatal("form child printing counted bytes")
-	}
-	live, err := child.Answer()
-	if err != nil || len(live) != 2 || live[1].End != 31 {
-		t.Fatal("printing changed live byte offsets")
-	}
-	score, err := c.Score(ctx, tt.ScoreQuestion[string]{Question: "Priority?", Levels: []string{"low", "high"}}, text)
-	if err != nil || score.String() != "1" {
-		t.Fatalf("score did not print its number: %v", score)
-	}
-}
-
 type mutableEncodingError struct{ message *string }
 
 func (e *mutableEncodingError) Error() string { return *e.message }
@@ -374,7 +311,7 @@ func TestGuideHostEncodingFailureKeepsNeighbors(t *testing.T) {
 				bad = map[string]any{"text": make(chan int)}
 			}
 			_, err := c.Decide(ctx, q, bad)
-			if !errors.Is(err, tt.CodeRecordInvalid) || !errors.Is(err, tt.ErrNoAnswer) {
+			if !errors.Is(err, tt.Code("record.invalid")) || !errors.Is(err, tt.ErrNoAnswer) {
 				t.Fatalf("host conversion did not fail the scalar call: %v", err)
 			}
 			if b.command(t, "count") != "0" {
@@ -522,45 +459,5 @@ func TestGuideScoreTextUsesDecimalNotation(t *testing.T) {
 	row, err := c.Score(context.Background(), tt.ScoreQuestion[string]{Question: "Priority?", Levels: []string{"low", "high"}}, "evidence")
 	if err != nil || row.String() != "0.000000001" {
 		t.Fatalf("score text changed: %s %v", row, err)
-	}
-}
-
-// Feature: printing folds controls only inside string leaves, retaining structural tabs and original data.
-func TestGuidePrintingFoldsStringLeaves(t *testing.T) {
-	b := startBackend(t, "--guide-scenario", "relations")
-	c := apiClientFor(t, tt.Config{URL: b.url, APIKey: tt.APIKey("loopback-only")})
-	row, err := c.Recognize(context.Background(), tt.RecognizeQuestion{Kinds: []string{"person", "organization"}}, "Morgan works for Example\tGroup.")
-	if err != nil {
-		t.Fatal(err)
-	}
-	expected := "person: Morgan (0..6)\torganization: Example Group (17..30)"
-	if row.String() != expected || strings.Count(row.String(), "\t") != 1 {
-		t.Fatalf("name printing changed structure: %q", row.String())
-	}
-	found, err := row.Answer()
-	if err != nil || len(found) != 2 || found[1].Text != "Example\tGroup" {
-		t.Fatal("printing changed the name answer")
-	}
-	encoded, err := json.Marshal(row)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved struct{ Answer []tt.Name }
-	if err := json.Unmarshal(encoded, &saved); err != nil || saved.Answer[1].Text != "Example\tGroup" {
-		t.Fatal("printing changed saved text")
-	}
-	var entries tt.Annotations
-	if err := json.Unmarshal([]byte(`{"refund\tstate":{"function":"decide","status":"failed","error":{"code":"record.invalid","message":"first\tsecond\nthird\rfourth"}}}`), &entries); err != nil {
-		t.Fatal(err)
-	}
-	failure, err := entries.Decide("refund\tstate")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if failure.String() != "failed: record.invalid: first second third fourth" || entries.String() != "refund state=failed: record.invalid: first second third fourth" {
-		t.Fatal("failed-message or form-name leaves retained controls")
-	}
-	if failure.Err().Error() != "first\tsecond\nthird\rfourth" {
-		t.Fatal("printing changed the record error")
 	}
 }

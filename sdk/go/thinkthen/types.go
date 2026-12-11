@@ -4,16 +4,30 @@
 package thinkthen
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"iter"
 	"time"
 )
 
+// Backend names a backend: a built-in one or one named in the configuration file.
+type Backend string
+
+const (
+	// SystemOne selects the System One backend.
+	SystemOne Backend = "systemone"
+	// OpenAI selects the OpenAI backend.
+	OpenAI Backend = "openai"
+	// Stub selects deterministic offline test answers.
+	Stub Backend = "stub"
+)
+
+// String returns the backend's name.
+func (b Backend) String() string { return string(b) }
+
 // Config selects a backend and the engine settings; its zero value uses engine defaults.
 type Config struct {
-	// Backend selects the engine backend; zero reads THINKTHEN_BACKEND, then defaults to SystemOne.
+	// Backend selects the engine backend; empty lets the library choose it.
 	Backend Backend
 	// Model overrides the selected backend's model.
 	Model string
@@ -39,6 +53,37 @@ type Retry struct {
 	AttemptTimeout time.Duration
 }
 
+// settings writes the configuration as the library reads it; the library checks every value.
+func (cfg Config) settings() map[string]any {
+	milliseconds := func(d time.Duration) float64 { return float64(d) / float64(time.Millisecond) }
+	settings := map[string]any{}
+	for name, value := range map[string]string{"backend": string(cfg.Backend), "model": cfg.Model, "url": cfg.URL} {
+		if value != "" {
+			settings[name] = value
+		}
+	}
+	if cfg.APIKey.present {
+		settings["api_key"] = cfg.APIKey.secret
+	}
+	if cfg.Batch != 0 {
+		settings["batch"] = cfg.Batch
+	}
+	if cfg.MaxRequests != nil {
+		settings["max_requests"] = *cfg.MaxRequests
+	}
+	if r := cfg.Retry; r != nil {
+		retry := map[string]any{"max_retries": r.MaxRetries}
+		if r.InitialBackoff != 0 {
+			retry["initial_backoff_ms"] = milliseconds(r.InitialBackoff)
+		}
+		if r.AttemptTimeout != 0 {
+			retry["attempt_timeout_ms"] = milliseconds(r.AttemptTimeout)
+		}
+		settings["retry"] = retry
+	}
+	return settings
+}
+
 // Key holds a credential that remains redacted when formatted or encoded.
 type Key struct {
 	secret  string
@@ -62,52 +107,6 @@ func (Key) MarshalJSON() ([]byte, error) { return []byte(`"[redacted]"`), nil }
 
 // MarshalText encodes the redacted key.
 func (Key) MarshalText() ([]byte, error) { return []byte("[redacted]"), nil }
-
-// recordValue is one text, JSON, or missing input record.
-type recordValue struct {
-	kind uint8
-	data string
-}
-
-// Text creates a text record.
-func textRecord(value string) recordValue { return recordValue{1, value} }
-
-// rawJSONRecord copies encoded JSON for admission by the engine.
-func rawJSONRecord(value []byte) recordValue { return recordValue{2, string(value)} }
-
-// JSON encodes a Go value as a record without rounding integer identifiers.
-func jsonRecord(value any) (recordValue, error) {
-	data, err := json.Marshal(value)
-	if err != nil {
-		return recordValue{}, err
-	}
-	return rawJSONRecord(data), nil
-}
-
-// missingRecord creates a missing record.
-func missingRecord() recordValue { return recordValue{} }
-
-// inputValue is the private fallible encoding stream sent to the engine.
-type inputValue struct{ sequence iter.Seq[recordValue] }
-
-func fromSeqInput(sequence iter.Seq[recordValue]) inputValue {
-	return inputValue{sequence: sequence}
-}
-
-type wireRecord struct {
-	missing, text, invalid bool
-	data                   []byte
-}
-
-func serialize(record recordValue) wireRecord {
-	if record.kind == 3 {
-		return wireRecord{invalid: true}
-	}
-	if record.kind == 0 {
-		return wireRecord{missing: true}
-	}
-	return wireRecord{text: record.kind == 1, data: []byte(record.data)}
-}
 
 // Collect consumes a sequence until its first error, retaining preceding rows.
 func Collect[R any](sequence iter.Seq2[R, error]) ([]R, error) {

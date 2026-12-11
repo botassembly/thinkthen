@@ -14,16 +14,9 @@ parser.add_argument('--host-only',action='store_true')
 parser.add_argument('--consumers',action='store_true',help='Run the focused Java consumer cases')
 args=parser.parse_args()
 run_java(args.classpath,host_only=args.host_only)
-# Existing JVM consumers also prove backend environment precedence in fresh VMs.
 if args.classes:
     java=str(Path(os.environ['JAVA_HOME']) / 'bin/java')
     classpath=os.path.abspath(args.classes)+os.pathsep+args.classpath
-    for mode,backend in [('default','stub'),('explicit','invalid'),('invalid','invalid')]:
-        with scenario('yes') as (folder,env):
-            env['THINKTHEN_BACKEND']=backend
-            result=subprocess.run([java,'-Duser.home='+str(folder / 'home'),'--enable-native-access=ALL-UNNAMED','-cp',classpath,'JavaEnvironmentCases',mode],cwd=folder,env=env,capture_output=True,text=True,timeout=60)
-            check('java/environment/'+mode,result,output='')
-
     if args.consumers:
         # Run affected public consumers from the same installed JAR, with the same
         # isolated scenario/home preparation as the literal examples.

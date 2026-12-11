@@ -113,7 +113,7 @@ with tempfile.TemporaryDirectory(prefix="windows recorder O'Brien-") as temporar
     site = checkout / 'site'
     for name in ('scripts/run-examples.mjs', 'scripts/windows-example.mjs', 'scripts/windows-example.py',
                  'scripts/capture-backend.mjs', 'src/lib/binary.mjs', 'src/lib/json-values.mjs',
-                 'src/lib/examples.mjs', 'src/lib/prepared-examples.mjs', 'src/lib/xlsx.mjs'):
+                 'src/lib/examples.mjs', 'src/lib/prepared-examples.mjs', 'src/lib/site.mjs', 'src/lib/xlsx.mjs'):
         target = site / name
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(repository / 'site' / name, target)
@@ -122,9 +122,10 @@ with tempfile.TemporaryDirectory(prefix="windows recorder O'Brien-") as temporar
         shutil.copyfile(repository / 'scripts' / name, checkout / 'scripts' / name)
     (site / 'product.config.mjs').write_text('export default {binary:"thinkthen",binDir:"../bin",versionArgs:["--version"],exampleEnv:{THINKTHEN_BACKEND:"stub"}};')
     (site / 'src/data').mkdir()
-    (site / 'src/data/site.json').write_text('{"version":"0.2.0"}')
+    (site / 'src/data/site.json').write_text('{}')
+    (checkout / 'Cargo.toml').write_text('[workspace.package]\nversion = "9.8.7"\n')
     (checkout / 'bin').mkdir()
-    (checkout / 'bin/thinkthen').write_text('#!/bin/sh\nprintf "thinkthen 0.2.0\\n"\n')
+    (checkout / 'bin/thinkthen').write_text('#!/bin/sh\nprintf "thinkthen 9.8.7\\n"\n')
     (checkout / 'bin/thinkthen').chmod(0o700)
     binary = checkout / 'bin/thinkthen.exe'
     binary.write_bytes(b'simulated native executable')

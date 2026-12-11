@@ -13,7 +13,7 @@ test = false
 doctest = false
 
 [dependencies]
-thinkthen = { workspace = true, features = ["native"] }
+thinkthen = { workspace = true, features = ["layer"] }
 serde_json.workspace = true
 pyo3 = { version = "=0.29.3", features = ["extension-module", "abi3-py310"] }
 

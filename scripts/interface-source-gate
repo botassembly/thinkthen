@@ -1,20 +1,57 @@
 #!/bin/sh
-# The one gate: every landing runs it, and with --shared-abi it is also the
-# release's source gate on Linux (pm job) and macOS (hosted qualification).
+# The one gate: every landing runs it, and with --release it is also the
+# release's source gate on macOS (Relay's release gate and hosted qualification).
 # It builds the engine from this checkout; it neither imports nor registers
-# release native assets.
+# release native assets. A landing runs the cheap checks plus the checks
+# scripts/gate-paths.json names for the paths the change touched; --release
+# runs every check, and only a release runs it.
 set -eu
 cd "$(dirname "$0")/.."
-case "$*" in
-    '') shared_abi=0 ;;
-    --shared-abi) shared_abi=1 ;;
-    *) echo 'usage: scripts/interface-source-gate [--shared-abi]' >&2; exit 2 ;;
+# --only CHECK... runs the cheap checks and the named checks.
+# --linux-release JOB runs one job of the Linux build machine's release check, as
+# scripts/gate-paths.json linuxRelease places the checks. A release check, either
+# kind, deletes a build folder inside this checkout when it ends.
+only=
+linux_job=
+release=0
+case "$#:${1:-}" in
+    0:) every_check=0 ;;
+    1:--release) every_check=1; release=1 ;;
+    2:--linux-release) every_check=0; release=1; linux_job=$2 ;;
+    [2-9]:--only|[1-9][0-9]:--only) every_check=0; shift; only=$* ;;
+    *) echo 'usage: scripts/interface-source-gate [--release | --linux-release JOB | --only CHECK...]' >&2; exit 2 ;;
 esac
 case "$(uname -s)" in
     Linux|Darwin) ;;
     *) echo 'source gate requires Linux or macOS' >&2; exit 2 ;;
 esac
 . scripts/native-tools-env
+# Which checks this change needs; an unclaimed path or an unknown change fails here.
+if [ "$every_check" = 1 ]; then
+    checks=$(python3 scripts/gate-paths --all)
+elif [ -n "$linux_job" ]; then
+    checks=$(python3 scripts/gate-paths --linux-release "$linux_job")
+elif [ -n "$only" ]; then
+    for check in $only; do
+        if ! python3 scripts/gate-paths --all | grep -qx -- "$check"; then
+            echo "unknown check: $check; scripts/gate-paths --all lists them" >&2
+            exit 2
+        fi
+    done
+    checks=$only
+else
+    checks=$(python3 scripts/gate-paths)
+fi
+printf 'Source gate checks: cheap %s\n' "$(printf '%s ' $checks)"
+wants() {
+    case " $(printf '%s ' $checks)" in *" $1 "*) return 0 ;; esac
+    return 1
+}
+# Every language but Python loads the shared library and its native fixtures.
+native=0
+for language in go jvm csharp ruby swift r typescript c-sdk cpp-sdk zig sqlite postgres duckdb; do
+    if wants "$language"; then native=1; fi
+done
 scripts/words
 scripts/secrets
 # Child checks may run outside this checkout; retain its pinned toolchain.
@@ -26,79 +63,67 @@ TOOLCHAIN
 )
 export RUSTUP_TOOLCHAIN
 unset CARGO_NET_OFFLINE UV_OFFLINE npm_config_offline
-# Preparation fetches dependencies, never native release products.
-cargo fetch --locked
-# Keep source checker upgrades separate from tools used by release jobs.
-for checker in cargo-deny cargo-machete; do
-    checker_version=$(python3 - "$checker" <<'PIN'
-from pathlib import Path
-import sys
-import tomllib
-print(tomllib.loads(Path('Cargo.toml').read_text())['workspace']['metadata']['supply-chain'][sys.argv[1]])
-PIN
-    )
-    checker_root="$HOME/.local/share/thinkthen-build-tools/source-checkers/$checker/$checker_version"
-    if [ ! -x "$checker_root/bin/$checker" ]; then
-        cargo install --locked --version "$checker_version" --root "$checker_root" "$checker"
-    fi
-    PATH="$checker_root/bin:$PATH"
-    export PATH
-done
-scripts/rust-dependencies --prepare
-scripts/rust-advisories --prepare
+# A gate builds each crate once, so incremental data only takes disk: 11 GiB of a 41 GiB
+# build folder on the Linux build machine (ticket 0928).
+export CARGO_INCREMENTAL=0
 rustup component add rustfmt clippy
-python3 - <<'PY'
-import sys
-sys.path.insert(0, 'scripts')
-from release_host_tools import python_source_tools
-python_source_tools()
-PY
-if [ "$shared_abi" = 1 ]; then
-    # The Go slice verifies the declared source-checker identity offline below.
-    python3 - <<'GO_TOOLS'
-import sys
-sys.path.insert(0, 'scripts')
-from release_go import prepare
-from release_host_tools import source_tools
-prepare()
-source_tools()
-GO_TOOLS
-    if [ "$(uname -s)" = Linux ]; then
-        scripts/source-linux-tools
-        PATH="$PWD/target/source-tools/bin:$PATH"
-        export PATH
-    fi
-    scripts/jvm-prepare
-    # A new nuget.org advisory must not stop every lane on code nobody changed.
-    scripts/csharp-prepare --advisories-warn
-    scripts/ruby-dev-prepare
-    npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund
-fi
-case "$(uname -s)" in
-    Linux) python3 scripts/installer-test --prepare-fish ;;
-esac
-export CARGO_NET_OFFLINE=true UV_OFFLINE=1 npm_config_offline=true
-# Every selected slice runs even if another fails. Exit 77 is also a failure.
+# Every stage in a group runs even if another fails. Exit 77 is also a failure.
 failed=
 report_scope=source
 report_label="source gate stage"
 report_summary="Failed source gate stages:"
 report_filter='source-*'
 . scripts/gate-report
-trap 'exit_status=$?; trap - EXIT; report_finish; if [ -n "${source_scratch:-}" ]; then rm -rf "$source_scratch" || :; fi; exit "$exit_status"' EXIT
+build_target=${CARGO_TARGET_DIR:-$PWD/target}
+case "$build_target" in /*) ;; *) build_target="$PWD/$build_target" ;; esac
+# A release check leaves no build folder inside this checkout behind;
+# scripts/build-folder-remove removes only an ignored folder inside it, and keeps the
+# slot folder Relay's job runner gives the job, so a release job there builds warm.
+remove_build() {
+    if [ "$release" = 1 ]; then scripts/build-folder-remove "$build_target"; fi
+}
+trap 'exit_status=$?; trap - EXIT; report_finish; if [ -n "${source_scratch:-}" ]; then rm -rf "$source_scratch" || :; fi; remove_build || :; exit "$exit_status"' EXIT
 trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
+# Each stage's limit in seconds: about three times its passing time on the Mac
+# build machine, at least two minutes. Times are from job j55079 (rust-tests
+# 176 s, python-gate 130 s, every other stage under 35 s) and, for the SDK stages
+# that gate does not run, from j54913. scripts/gate-stage multiplies every limit
+# by four over the cargo jobs the job's cores allow, or by THINKTHEN_GATE_LIMIT_SCALE
+# on a slower machine.
+stage_limit() {
+    case "$1" in
+        rust-tests) echo 540 ;;
+        rust-long-tests) echo 300 ;;
+        # Compiles the shared library when the Rust set did not run; not yet measured.
+        native-build|fixture-engine) echo 600 ;;
+        # The first compiles of an empty build folder: on the Mac under Relay's runner the
+        # schema check passed its 120 seconds and clippy took 114 (m5:19, ticket 0953).
+        contract-schema-check|rust-clippy) echo 360 ;;
+        python-gate) echo 400 ;;
+        go-gate|csharp-gate|typescript-gate|c-sdk-gate|zig-gate) echo 600 ;;
+        jvm-gate) echo 1200 ;;
+        # Not yet measured passing on a prepared machine; tighten after the first one.
+        swift-gate|r-gate|cpp-sdk-gate|abi-minor-bindings) echo 900 ;;
+        # j58029 on the Mac: sqlite 24 s, duckdb 77 s. PostgreSQL runs only on Linux:
+        # 235 s in j57921 at four times. The Linux databases job's longest hang,
+        # scaled four times, stays inside its 60-minute job (ticket 0892).
+        sqlite-gate) echo 120 ;;
+        postgres-gate) echo 240 ;;
+        duckdb-gate) echo 300 ;;
+        # j58188 on the Mac: 42 s.
+        site-check) echo 120 ;;
+        *) echo 120 ;;
+    esac
+}
 stage() {
     name=$1
     shift
     started=$(date +%s)
     printf 'Source gate stage: %s\n' "$name"
     # gate-stage fails a stage that runs past its limit with exit 124 and names it.
-    if [ "$stage_timeout" -ne 0 ]; then
-        set -- python3 scripts/gate-stage "$stage_timeout" "$name" "$@"
-    fi
-    report_run "$report_scratch/running.log" "$@"
+    report_run "$report_scratch/running.log" python3 scripts/gate-stage "$(stage_limit "$name")" "$name" "$@"
     elapsed=$(( $(date +%s) - started ))
     if [ "$status" -eq 0 ]; then
         printf 'Passed source gate stage: %s (elapsed %s seconds)\n' "$name" "$elapsed"
@@ -108,45 +133,121 @@ stage() {
         failed="$failed $name"
     fi
 }
+# Cheap checks run first; a failure among them stops the gate before the long stages.
+stop_if_failed() {
+    if [ -n "$failed" ]; then
+        exit 1
+    fi
+}
 stage rust-format cargo fmt --all --check
+stop_if_failed
+# Preparation fetches dependencies, never native release products.
+cargo fetch --locked
+# Each checker installs its pinned copy in ThinkThen's tools folder, never a shared one.
+scripts/rust-dependencies --prepare
+scripts/rust-advisories --prepare
+python3 - <<'PY'
+import sys
+sys.path.insert(0, 'scripts')
+from release_host_tools import python_source_tools
+python_source_tools()
+PY
+if wants go; then
+    # The Go slice verifies the declared source-checker identity offline below.
+    python3 - <<'GO_TOOLS'
+import sys
+sys.path.insert(0, 'scripts')
+from release_go import prepare
+from release_host_tools import source_tools
+prepare()
+source_tools()
+GO_TOOLS
+fi
+if [ "$native" = 1 ] && [ "$(uname -s)" = Linux ]; then
+    scripts/source-linux-tools
+    PATH="$PWD/target/source-tools/bin:$PATH"
+    export PATH
+fi
+if wants jvm; then scripts/jvm-prepare; fi
+# A new nuget.org advisory must not stop every lane on code nobody changed.
+if wants csharp; then scripts/csharp-prepare --advisories-warn; fi
+if wants ruby; then scripts/ruby-dev-prepare; fi
+if wants typescript; then npm --prefix sdk/typescript ci --ignore-scripts --no-audit --no-fund; fi
+# The installer image is a release input; the every-ticket gate never builds it.
+if [ "$release" = 1 ] && wants rust && [ "$(uname -s)" = Linux ]; then python3 scripts/installer-test --prepare-fish; fi
+export CARGO_NET_OFFLINE=true UV_OFFLINE=1 npm_config_offline=true
+if [ "$release" = 1 ]; then
+    # A missing tool fails here, by name, before the long stages start.
+    stage build-machine scripts/build-machine check
+    stop_if_failed
+fi
 stage release-metadata python3 scripts/release_metadata.py
 stage release-workflow-check ruby scripts/release-workflow-check
 stage notices scripts/notices --check
+stage gate-paths python3 scripts/gate-paths --claimed
+stage tracked-build-folders python3 scripts/tracked-build-folders
+# Each converted layer stays thin: its native names, error codes and settings (scripts/thin-layers).
+stage thin-layers python3 scripts/thin-layer-check
+stage guide-registration scripts/guide-examples --inventory --require-all
+# Seconds, and it reads the schemas and cases every layer shares, so every run makes it.
+stage bindings-schema scripts/bindings-schema
 stage rust-dependencies scripts/rust-dependencies
 stage rust-advisories scripts/rust-advisories
-stage core-check scripts/core-check
-stage bindings-schema scripts/bindings-schema
-stage contract-schema-check scripts/contract-schema-check
-stage rust-clippy cargo clippy --workspace --all-targets --features thinkthen/stream --locked --keep-going -- -D warnings
-# c-gate builds the current tree's library and external consumers. Workspace
-# integration tests execute those consumers and cover the shared SQL engine.
-stage header-contract-test python3 scripts/header-contract-test
-stage c-gate scripts/c-gate
-stage rust-tests cargo test --workspace --features thinkthen/stream --locked --no-fail-fast
-stage loopback cargo build -p loopback --bin loopback --locked
-build_target=${CARGO_TARGET_DIR:-$PWD/target}
-case "$build_target" in /*) ;; *) build_target="$PWD/$build_target" ;; esac
-# Workspace CLI integration tests build the current command used by the guide.
-stage bash-guide scripts/bash-guide
-stage c-ideal-guide scripts/c-guide-examples
-stage rust-ideal-guide scripts/rust-guide-examples
-stage service-ideal-guide scripts/service-guide-examples
-stage guide-registration scripts/guide-examples --inventory --require-all
+# Seconds, and it reads every language's test harnesses, so every run makes it.
+stage test-home-test python3 scripts/test-home-test
+if wants gate-rule; then stage gate-paths-test python3 scripts/gate-paths-test; fi
+if wants source-checkers; then stage source-checkers-test python3 scripts/source-checkers-test; fi
+stop_if_failed
+if wants rust; then
+    stage core-check scripts/core-check
+    stage contract-schema-check scripts/contract-schema-check
+fi
+if wants rust || wants rust-lint; then
+    stage rust-clippy cargo clippy --workspace --all-targets --features thinkthen/stream --locked --keep-going -- -D warnings
+fi
+stop_if_failed
 case "$(uname -s)" in
     Linux) THINKTHEN_NATIVE_LIBRARY="$build_target/debug/libthinkthen_ffi.so" ;;
     Darwin) THINKTHEN_NATIVE_LIBRARY="$build_target/debug/libthinkthen_ffi.dylib" ;;
 esac
 THINKTHEN_LOOPBACK="$build_target/debug/loopback"
 export THINKTHEN_NATIVE_LIBRARY THINKTHEN_LOOPBACK
-stage sql-bridge-gate scripts/sql-bridge-gate
-# Builds a development wheel from this checkout, installs it alone offline in a
-# fresh environment, then runs Python conformance, typing, lint and pytest.
-stage python-gate scripts/python-gate
-stage python-offline sdk/python/check-offline
-if [ "$shared_abi" = 1 ]; then
+if wants rust; then
+    # c-gate builds the current tree's library and external consumers. Workspace
+    # integration tests execute those consumers and cover the shared SQL engine.
+    stage c-gate scripts/c-gate
+    stage rust-tests cargo test --workspace --features thinkthen/stream --locked --no-fail-fast
+    stage loopback cargo build -p loopback --bin loopback --locked
+    # Workspace CLI integration tests build the current command used by the guide.
+    stage bash-guide scripts/bash-guide
+    stage c-ideal-guide scripts/c-guide-examples
+    stage rust-ideal-guide scripts/rust-guide-examples
+    stage service-ideal-guide scripts/service-guide-examples
+    stage sql-bridge-gate scripts/sql-bridge-gate
+fi
+if wants python; then
+    # Builds a development wheel from this checkout, installs it alone offline in a
+    # fresh environment, then runs Python conformance, typing, lint and pytest.
+    stage python-gate scripts/python-gate
+    stage python-offline sdk/python/check-offline
+fi
+if [ "$release" = 1 ] && wants rust; then
     stage fixture-routing-check scripts/fixture-routing-check
+    # Tests that wait on real timers, kept out of the every-ticket gate.
+    stage rust-long-tests cargo test -p thinkthen --features thinkthen/stream --locked --test retry_cap -- --ignored
     stage crate-package-test scripts/crate-package-test
+fi
+# Tests of the release scripts, which build no engine; only a full release check runs them.
+# Each took 1 to 11 s on the Mac (j58195-j58200, j58293).
+if [ "$every_check" = 1 ]; then
+    stage release-platform-test python3 scripts/release-platform-test
+    stage long-path-scratch-test python3 scripts/long-path-scratch-test
+    stage release-download-cache-test python3 scripts/release-download-cache-test
+fi
+if [ "$native" = 1 ]; then
     source_scratch=$(mktemp -d)
+    # The shared library and loopback every language loads; built already when the Rust set ran.
+    stage native-build cargo build --offline --locked -p thinkthen-ffi -p loopback --lib --bin loopback
     # Ordinary consumers keep the feature-free library. SQL loopback fixtures
     # compile separately so their test interface never enters ordinary assets.
     fixture_target="$build_target/source-fixtures"
@@ -168,10 +269,10 @@ if [ "$shared_abi" = 1 ]; then
     # Explicit reviewed binding list; no release pair or receipt lookup.
     unset THINKTHEN_JVM_NATIVE_ASSETS THINKTHEN_CSHARP_NATIVE_ASSETS THINKTHEN_SWIFT_PACKAGE
     unset THINKTHEN_ZIG_DEBUG_CHECKPOINT THINKTHEN_ZIG_DEBUG_NATIVE
-    stage go-gate env THINKTHEN_GO_ENGINE="$THINKTHEN_NATIVE_LIBRARY" scripts/go-gate
-    stage jvm-gate scripts/jvm-gate
-    stage csharp-gate scripts/csharp-gate --source
-    stage ruby-gate env THINKTHEN_RUBY_SOURCE_NATIVE=1 scripts/ruby-gate
+    if wants go; then stage go-gate env THINKTHEN_GO_ENGINE="$THINKTHEN_NATIVE_LIBRARY" scripts/go-gate; fi
+    if wants jvm; then stage jvm-gate scripts/jvm-gate; fi
+    if wants csharp; then stage csharp-gate scripts/csharp-gate --source; fi
+    if wants ruby; then stage ruby-gate env THINKTHEN_RUBY_SOURCE_NATIVE=1 scripts/ruby-gate; fi
     host_rid=$(python3 scripts/native_platform.py rid)
     mkdir -p "$source_scratch/assets/$host_rid"
     cp "$THINKTHEN_NATIVE_LIBRARY" "$source_scratch/assets/$host_rid/"
@@ -180,26 +281,34 @@ if [ "$shared_abi" = 1 ]; then
     if [ "$(uname -s)" = Linux ]; then
         swift_runner="scripts/linux-binding-gate --abi-binding swift --scratch $source_scratch --"
     fi
-    stage swift-gate $swift_runner \
-        env THINKTHEN_SWIFT_NATIVE_ASSETS="$source_scratch/assets" THINKTHEN_LOOPBACK="$THINKTHEN_LOOPBACK" \
-        THINKTHEN_NATIVE_FIXTURES="$THINKTHEN_NATIVE_FIXTURES" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" scripts/swift-gate
-    stage r-gate scripts/runtime-floor-build scripts/r-gate --source
-    stage typescript-gate scripts/typescript-gate
-    stage c-sdk-gate env THINKTHEN_C_SOURCE_NATIVE=1 scripts/c-sdk-gate
-    stage cpp-sdk-gate env THINKTHEN_C_SOURCE_NATIVE=1 scripts/cpp-sdk-gate
-    stage zig-gate env THINKTHEN_ZIG_NATIVE_FILE="$THINKTHEN_NATIVE_LIBRARY" scripts/zig-sdk-gate
-    # Linux runs Swift and Ruby ABI consumers with their prepared Linux tools.
+    if wants swift; then
+        stage swift-gate $swift_runner \
+            env THINKTHEN_SWIFT_NATIVE_ASSETS="$source_scratch/assets" THINKTHEN_LOOPBACK="$THINKTHEN_LOOPBACK" \
+            THINKTHEN_NATIVE_FIXTURES="$THINKTHEN_NATIVE_FIXTURES" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" scripts/swift-gate
+    fi
+    if wants r; then stage r-gate scripts/runtime-floor-build scripts/r-gate --source; fi
+    if wants typescript; then stage typescript-gate scripts/typescript-gate; fi
+    if wants c-sdk; then stage c-sdk-gate env THINKTHEN_C_SOURCE_NATIVE=1 scripts/c-sdk-gate; fi
+    if wants cpp-sdk; then stage cpp-sdk-gate env THINKTHEN_C_SOURCE_NATIVE=1 scripts/cpp-sdk-gate; fi
+    if wants zig; then stage zig-gate env THINKTHEN_ZIG_NATIVE_FILE="$THINKTHEN_NATIVE_LIBRARY" scripts/zig-sdk-gate; fi
+    # Linux runs Swift ABI consumers with their prepared Linux tools.
     abi_runner=
     if [ "$(uname -s)" = Linux ]; then abi_runner=scripts/linux-binding-gate; fi
-    stage abi-minor-bindings env THINKTHEN_SDK_GATE_RUNNER="$abi_runner" \
-        scripts/abi-minor-check --native "$THINKTHEN_NATIVE_LIBRARY" --bindings-only
+    if [ "$every_check" = 1 ]; then
+        stage abi-minor-bindings env THINKTHEN_SDK_GATE_RUNNER="$abi_runner" \
+            scripts/abi-minor-check --native "$THINKTHEN_NATIVE_LIBRARY" --bindings-only
+    fi
     THINKTHEN_LOOPBACK="$fixture_target/debug/loopback"
     export THINKTHEN_LOOPBACK
-    stage sqlite-gate scripts/sqlite-gate
+    if wants sqlite; then stage sqlite-gate scripts/sqlite-gate; fi
     # The PostgreSQL package targets Linux only.
-    if [ "$(uname -s)" = Linux ]; then stage postgres-gate scripts/postgres-gate; fi
-    stage duckdb-gate scripts/duckdb-gate
+    if wants postgres && [ "$(uname -s)" = Linux ]; then stage postgres-gate scripts/postgres-gate; fi
+    if wants duckdb; then stage duckdb-gate scripts/duckdb-gate; fi
 fi
+# The site builds without the program on a ticket, so a site change compiles no Rust.
+# A release builds it with the program and checks its layout as release commands of
+# their own (AGENTS.md); the hosted qualification has no Node for it.
+if wants site && [ "$release" = 0 ]; then stage site-check scripts/site-check; fi
 if [ -n "$failed" ]; then
     exit 1
 fi

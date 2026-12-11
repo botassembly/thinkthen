@@ -10,9 +10,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include "thinkthen_sql.h"
-#include "utils/hsearch.h"
 #include "utils/jsonb.h"
-typedef struct TtId { uint64 position; thinkthen_text value; } TtId;
 
 typedef struct TtOwner {
     thinkthen_sql_call *call;
@@ -20,17 +18,16 @@ typedef struct TtOwner {
     thinkthen_function function;
     int record_column;
     int id_column;
-    uint64 input_position;
-    MemoryContext id_context;
-    HTAB *ids;
     thinkthen_client *temporary_client;
     thinkthen_row row;
-    thinkthen_buffer projection;
+    thinkthen_buffer result;
     thinkthen_error error;
     Portal source;
     bool spi_connected;
-    bool admitting;
     bool raise_if_failed;
+    /* jsonb_populate_record over the result row, which types its nested columns. */
+    FmgrInfo populate;
+    Datum empty_row;
     MemoryContextCallback cleanup;
 } TtOwner;
 
@@ -48,17 +45,15 @@ void tt_restore_signals(const sigset_t *saved);
 void tt_release(void *context);
 void tt_check(TtOwner *owner, int result);
 int tt_sqlstate(int code);
-void tt_raise(int code, const char *message, const char *extra_hint);
+void tt_raise(int code, const char *message);
 thinkthen_client *tt_client(TtOwner *owner);
 char *tt_utf8(const char *source, size_t length, size_t *converted_length);
 text *tt_server_text(const char *source, size_t length);
 ParamListInfo tt_parameters(Jsonb *parameters);
-void tt_question(TtOwner *owner, FunctionCallInfo fcinfo, const char *function);
-Datum tt_json_value(JsonbValue *value, Oid type, bool *is_null);
-JsonbValue *tt_field(Jsonb *object, const char *name);
-Jsonb *tt_json(const thinkthen_buffer *buffer);
+void tt_question(TtOwner *owner, FunctionCallInfo fcinfo);
 Portal tt_source(TtOwner *owner, text *sql, Jsonb *parameters, const char *record_column, const char *id_column, uint32 *kind);
 void tt_fetch(TtOwner *owner, uint32 kind, MemoryContext fetch_context);
+void tt_rows(TtOwner *owner, TupleDesc description);
 void tt_emit(TtOwner *owner, ReturnSetInfo *result);
 
 #endif

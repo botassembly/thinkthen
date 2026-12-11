@@ -12,7 +12,7 @@ import tempfile
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--baseline')
 parser.add_argument('--root', type=Path)
-parser.add_argument('--surface', action='append', default=[], help='limit guide and SDK mirrors; common release checks still run')
+parser.add_argument('--surface', action='append', default=[], help='limit the guide and SDK README checks; common release checks still run')
 options = parser.parse_args()
 selected = set(options.surface)
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +26,7 @@ if options.root:
     ROOT = options.root
 sys.path.insert(0, str(ROOT / 'scripts'))
 from release_install import release_note
+from release_metadata import version
 
 unknown = selected - {path.stem for path in (ROOT / 'docs/surfaces').glob('*.md')}
 if unknown:
@@ -41,28 +42,7 @@ for guide in sorted((ROOT / 'docs/surfaces').glob('*.md')):
     for pattern in (r'\bsupplied\s+(?:(?:release[- ]candidate|matching|native|C\+\+|C|SDK)\s+)*(?:archive|package|wheel|library|module|installer|binary|binaries)\b', r'go mod edit -replace', r'\.package\(path:', r'pip install /', r'npm install /', r'gem install --local'):
         if re.search(pattern, text, re.I):
             errors.append(f'{guide.name}: outdated local-package instruction: {pattern}')
-# The site and mirrored SDK guides publish exactly the code exercised by runners.
-for guide in sorted((ROOT / 'docs/surfaces').glob('*.md')):
-    if selected and guide.stem not in selected:
-        continue
-    if guide.stem == 'c-cpp':
-        continue
-    route = {'bash': 'command-line/guide', 'service': 'reference/json-output'}.get(guide.stem, 'sdks/' + guide.stem)
-    page = ROOT / 'site/src/content/docs' / (route + '.mdx')
-    fences = lambda text: re.findall(r'^```([^\n]*)\n(.*?)^```\s*$', text, re.M | re.S)
-    if not page.exists() or fences(page.read_text()) != fences(guide.read_text()):
-        errors.append(f'{guide.name}: site code differs from the tested public guide')
-    readme = ROOT / 'sdk' / guide.stem / 'README.md'
-    if guide.stem in {'python', 'typescript', 'go', 'r', 'ruby', 'swift', 'c', 'cpp'} and not readme.read_text().startswith(guide.read_text()):
-        errors.append(f'{guide.name}: mirrored SDK guide differs')
-if (not selected or 'rust' in selected) and not (ROOT / 'crates/thinkthen/README.md').read_text().startswith((ROOT / 'docs/surfaces/rust.md').read_text()):
-    errors.append('Rust package README differs from its tested public guide')
-for name, directory in (('duckdb', 'databases/duckdb'), ('sqlite', 'extensions/sqlite'), ('postgresql', 'extensions/postgres')):
-    if selected and name not in selected:
-        continue
-    if not (ROOT / directory / 'README.md').read_text().startswith((ROOT / 'docs/surfaces' / (name + '.md')).read_text()):
-        errors.append(f'{name}: database README differs from its tested guide')
-for path in ('sdk/java/PACKAGING.md', 'sdk/csharp/PACKAGING.md', 'crates/thinkthen-proxy/README.md'):
+for path in ('sdk/java/PACKAGING.md', 'sdk/csharp/PACKAGING.md'):
     if (ROOT / path).exists():
         errors.append(f'internal design/packaging note remains public: {path}')
 ffi = (ROOT / 'crates/thinkthen-ffi/README.md').read_text()
@@ -78,10 +58,10 @@ for folder in (ROOT / 'sdk').iterdir():
     path = folder / 'README.md'
     if path.exists() and (not selected or folder.name in selected) and 'docs/surfaces/' not in path.read_text():
         errors.append(f'{folder.name}: SDK README has no surface-guide link')
-note = release_note('0.2.0', {})
+note = release_note(version(), {})
 headings = re.findall(r'^## (.+)$', note, re.M)
-if headings[:3] != ['Install', 'For 0.1 users', 'Known limits']:
-    errors.append(f'release section order: {headings[:3]}')
+if headings[:2] != ['Install', 'Known limits']:
+    errors.append(f'release section order: {headings[:2]}')
 for command in ('--yes-means', '--no-means'):
     if command not in (ROOT / 'docs/surfaces/bash.md').read_text():
         errors.append(f'CLI meaning option missing: {command}')

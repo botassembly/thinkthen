@@ -1,0 +1,30 @@
+{
+  "about": "What R's layer may name, for scripts/thin-layer-check. Sources are the package's R code and its one C file; its tests are outside the rules.",
+  "sources": ["sdk/r/R/*.R", "sdk/r/src/*.c"],
+  "native": {
+    "thinkthen_general_client_open": "general",
+    "thinkthen_client_free": "general",
+    "thinkthen_general_open": "general",
+    "thinkthen_general_send": "general",
+    "thinkthen_general_end_input": "general",
+    "thinkthen_general_next_within": "general: reads wait in short slices so R can take an interrupt",
+    "thinkthen_general_cancel": "general: an interrupt between timed reads",
+    "thinkthen_general_free": "general",
+    "thinkthen_general_error": "general",
+    "thinkthen_general_row_string": "general: a row's text, for a failed record's line",
+    "thinkthen_buffer_free": "general"
+  },
+  "layer_error_codes": {
+    "usage.argument": "asked of thinkthen_general_error for an R-only argument, such as details, errors, a bind prefix or unnamed dots",
+    "usage.question": "asked of thinkthen_general_error for a question R cannot write as JSON or a typed question given options",
+    "usage.settings": "asked of thinkthen_general_error for settings R cannot write as JSON",
+    "usage.closed": "asked of thinkthen_general_error for a closed client",
+    "record.invalid": "asked of thinkthen_general_error for an atomic vector R cannot write as JSON",
+    "usage.threshold": {
+      "reason": "asked of thinkthen_general_error with the site for an infinite or NaN bar, which JSON cannot carry to the library",
+      "sites": [
+        "nonfinite_threshold"
+      ]
+    }
+  }
+}

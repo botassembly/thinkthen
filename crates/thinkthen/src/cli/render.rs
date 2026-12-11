@@ -258,7 +258,7 @@ fn text(value: &serde_json::Value) -> String {
 }
 
 pub(super) fn keeps(row: &AnyRow) -> bool {
-    matches!(row, AnyRow::Filter(row) if matches!(row.outcome(), Outcome::Answered { answer: true, .. }))
+    crate::contract_driver::keeps(row)
         || matches!(row, AnyRow::Rank(row) if matches!(row.outcome(), Outcome::Answered { .. }))
 }
 

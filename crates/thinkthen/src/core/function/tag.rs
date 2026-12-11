@@ -53,13 +53,12 @@ impl Function for Tag {
         record: &crate::core::AdmittedRecord,
         _limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
-        let field = record.field();
         Ok(self
             .labels
             .iter()
             .map(|label| Ask::YesNo {
-                instructions: super::quoted(
-                    field,
+                instructions: super::evidence(
+                    record,
                     &format!(
                         "{} Does the label {} apply?",
                         self.text,

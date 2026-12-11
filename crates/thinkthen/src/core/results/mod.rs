@@ -6,6 +6,7 @@
 mod answer;
 mod entry;
 pub use entry::Entry;
+pub(crate) use entry::{entry_function, missing_entry};
 mod domains;
 mod functions;
 pub(crate) mod offsets;
@@ -364,6 +365,10 @@ impl<F: Function> Row<F> {
             original: None,
             outcome,
         }
+    }
+    pub(crate) fn at_position(mut self, position: NonZeroU64) -> Self {
+        self.position = position;
+        self
     }
     pub(crate) fn with_original(mut self, original: Option<super::records::Record>) -> Self {
         self.original = original.map(Box::new);

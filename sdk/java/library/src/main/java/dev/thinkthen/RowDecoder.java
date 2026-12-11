@@ -40,18 +40,15 @@ final class RowDecoder<A,D extends Detail> {
         }
         return result;
     }
-    <T> Row<A,T> row(dev.thinkthen.internal.DriverCall.DriverRow packet,T item) {
-        try { return decode(packet,item); }
-        catch (RuntimeException cause) { throw Values.error(dev.thinkthen.internal.DriverClient.invalidRow(cause)); }
-    }
-    private <T> Row<A,T> decode(dev.thinkthen.internal.DriverCall.DriverRow packet,T item) {
-        var fields = orderedFields(Values.parse(new String(packet.fields(),java.nio.charset.StandardCharsets.UTF_8)),question);
+    /** Turn one row, as the library wrote it, into Java's row type. Spans in saved, when present, count characters. */
+    <T> Row<A,T> row(JsonNode row,T item) {
+        var fields = orderedFields(row,question);
         var source = fields.path("source");
-        var info = new RowInfo(FunctionName.valueOf(fields.get("function").asText().toUpperCase(java.util.Locale.ROOT)),packet.position(),
+        var info = new RowInfo(FunctionName.valueOf(fields.get("function").asText().toUpperCase(java.util.Locale.ROOT)),fields.get("position").longValue(),
             fields.has("id") ? Optional.of(Values.json(fields.get("id"))) : Optional.empty(),
             source.isMissingNode() ? Optional.empty() : Optional.of(new Source(source.get("question_identity").asText(),Backend.valueOf(source.get("backend").asText().toUpperCase(java.util.Locale.ROOT)),source.get("model").asText(),source.hasNonNull("name") ? Optional.of(source.get("name").asText()) : Optional.empty())));
-        var canonical = orderedFields(Values.parse(new String(packet.canonical(),java.nio.charset.StandardCharsets.UTF_8)),question);
-        return outcome(fields,packet.detail().length == 0 ? null : orderedDetail(Values.parse(new String(packet.detail(),java.nio.charset.StandardCharsets.UTF_8)),question),canonical,info,item);
+        var canonical = row.has("saved") ? orderedFields(row.get("saved"),question) : fields;
+        return outcome(fields,fields.hasNonNull("detail") ? fields.get("detail") : null,canonical,info,item);
     }
     <T> Row<A,T> outcome(JsonNode fields,JsonNode canonical,RowInfo info,T item) { return outcome(fields,fields.get("detail"),canonical,info,item); }
     private <T> Row<A,T> outcome(JsonNode fields, @org.jspecify.annotations.Nullable JsonNode rawDetail,JsonNode canonical,RowInfo info,T item) {

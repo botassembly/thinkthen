@@ -1,10 +1,14 @@
 //! Bounded cumulative accounting for one explicit client and its clones.
-use crate::{Code, Error};
+use crate::retry::CancelWake;
+use crate::{Cancel, Code, Error};
 use serde::{Deserialize, Serialize};
-use std::sync::{Arc, Condvar, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 /// Provider-reported tokens, with unavailable finished attempts kept explicit.
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct TokenUsage {
     /// Sum of known token counts; absent after arithmetic overflow.
     pub reported: Option<u64>,
@@ -31,7 +35,7 @@ impl TokenUsage {
     }
 }
 /// An independent copy of cumulative client accounting, never a complete invoice.
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, schemars::JsonSchema)]
 pub struct Usage {
     /// Actual transport send attempts, including retries.
     pub attempts: u64,
@@ -58,19 +62,93 @@ pub(crate) struct Account {
     usage: Arc<Mutex<Usage>>,
     lifecycle: Arc<Lifecycle>,
     limit: Option<u64>,
+    price: Arc<Mutex<Pricing>>,
+    transport_diagnostic: Option<fn(u64, Duration, &Error)>,
+}
+/// The prices of the backends that share an account.
+#[derive(Debug, Default)]
+enum Pricing {
+    /// No engine has named its backend's price yet.
+    #[default]
+    Unset,
+    /// Every engine so far sends to backends with this price, or none.
+    One(Option<crate::BackendPrice>),
+    /// Engines send to backends with different prices, so one price cannot
+    /// cover the shared usage.
+    Mixed,
 }
 #[derive(Debug, Default)]
 struct Lifecycle {
     calls: Mutex<u64>,
     settled: Condvar,
+    /// The threads of calls dropped while they still ran.
+    dropped: Mutex<Dropped>,
 }
+#[derive(Debug, Default)]
+struct Dropped {
+    /// Each thread, and the flag of the active call it holds, if it counts in `calls`.
+    workers: Vec<(JoinHandle<()>, Option<Arc<AtomicBool>>)>,
+    /// The process the threads run in, once one is kept.
+    process: Option<u32>,
+}
+impl Lifecycle {
+    /// The dropped calls' threads in this process. A forked child inherits the list but
+    /// none of the threads, so it forgets them and stops counting them: waiting for them,
+    /// or joining them, would never end.
+    fn dropped(&self) -> MutexGuard<'_, Dropped> {
+        let mut dropped = self.dropped.lock().unwrap_or_else(PoisonError::into_inner);
+        let process = std::process::id();
+        if dropped.process.is_some_and(|parent| parent != process) {
+            let workers = std::mem::take(&mut dropped.workers);
+            let mut calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+            // A flag is cleared under this lock as its count is released, so each one
+            // still set is a count no thread here will ever release.
+            let counted = workers
+                .iter()
+                .filter_map(|(_, active)| active.as_ref())
+                .filter(|active| active.swap(false, Ordering::Relaxed))
+                .count();
+            // Joining or detaching a thread the child does not have is undefined.
+            std::mem::forget(workers);
+            *calls = calls.saturating_sub(u64::try_from(counted).unwrap_or(u64::MAX));
+            self.settled.notify_all();
+        }
+        dropped.process = Some(process);
+        dropped
+    }
+}
+/// A cancelled wait for the calls to end wakes up and looks again.
+impl CancelWake for Lifecycle {
+    fn wake_cancel(&self) {
+        let _calls = self.calls.lock().unwrap_or_else(PoisonError::into_inner);
+        self.settled.notify_all();
+    }
+}
+/// One call's place in the count. Its flag is set while the place is held, and is cleared
+/// under the count's lock as the place is released.
 #[derive(Debug)]
-pub(crate) struct ActiveCall(Arc<Lifecycle>);
+pub(crate) struct ActiveCall {
+    lifecycle: Arc<Lifecycle>,
+    held: Arc<AtomicBool>,
+}
+impl ActiveCall {
+    /// The flag a forked child reads, under the count's lock, to know whether this place
+    /// is still held.
+    pub(crate) fn held(&self) -> Arc<AtomicBool> {
+        self.held.clone()
+    }
+}
 impl Drop for ActiveCall {
     fn drop(&mut self) {
-        let mut calls = self.0.calls.lock().unwrap_or_else(PoisonError::into_inner);
-        *calls -= 1;
-        self.0.settled.notify_all();
+        let mut calls = self
+            .lifecycle
+            .calls
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        if self.held.swap(false, Ordering::Relaxed) {
+            *calls -= 1;
+        }
+        self.lifecycle.settled.notify_all();
     }
 }
 #[derive(Debug, Clone, Copy)]
@@ -90,6 +168,39 @@ impl Account {
         self.limit
     }
 
+    /// Note the price of a backend an engine on this account sends to.
+    pub(crate) fn set_price(&self, price: Option<crate::BackendPrice>) {
+        let mut pricing = self.price.lock().unwrap_or_else(PoisonError::into_inner);
+        *pricing = match &*pricing {
+            Pricing::Unset => Pricing::One(price),
+            Pricing::One(known) if *known == price => Pricing::One(price),
+            _ => Pricing::Mixed,
+        };
+    }
+    /// Dollars so far when a price is set: absent with no price, and unknown
+    /// when backends with different prices share the usage or the price cannot
+    /// be applied to it, as [`crate::BackendPrice::cost`] says.
+    #[cfg(feature = "command")]
+    pub(crate) fn cost(&self) -> Option<Option<f64>> {
+        self.cost_of(&self.snapshot())
+    }
+    /// Dollars for `usage`, a snapshot of this account, at the prices the
+    /// engines sharing it recorded, as [`Account::cost`] says.
+    pub(crate) fn cost_of(&self, usage: &Usage) -> Option<Option<f64>> {
+        match &*self.price.lock().unwrap_or_else(PoisonError::into_inner) {
+            Pricing::Unset | Pricing::One(None) => None,
+            Pricing::One(Some(price)) => Some(price.cost(usage)),
+            Pricing::Mixed => Some(None),
+        }
+    }
+
+    #[cfg(feature = "command")]
+    pub(crate) fn with_transport_diagnostic(&self, report: fn(u64, Duration, &Error)) -> Self {
+        let mut account = self.clone();
+        account.transport_diagnostic = Some(report);
+        account
+    }
+
     pub(crate) fn open_call(&self) -> Result<ActiveCall, Error> {
         let mut calls = self
             .lifecycle
@@ -102,9 +213,16 @@ impl Account {
                 "client active-call accounting exceeded its supported range",
             )
         })?;
-        Ok(ActiveCall(self.lifecycle.clone()))
+        Ok(ActiveCall {
+            lifecycle: self.lifecycle.clone(),
+            held: Arc::new(AtomicBool::new(true)),
+        })
     }
-    pub(crate) fn settle(&self) {
+    /// Wait until every call opened on this account has ended, or until
+    /// `cancel` stops the wait.
+    pub(crate) fn settle(&self, cancel: &Cancel) {
+        drop(self.lifecycle.dropped());
+        cancel.listen(self.lifecycle.clone());
         let calls = self
             .lifecycle
             .calls
@@ -113,12 +231,29 @@ impl Account {
         drop(
             self.lifecycle
                 .settled
-                .wait_while(calls, |calls| *calls != 0)
+                .wait_while(calls, |calls| *calls != 0 && !cancel.is_cancelled())
                 .unwrap_or_else(PoisonError::into_inner),
         );
     }
 
+    /// Keep the thread of a call dropped while it still runs, so
+    /// [`Account::join_dropped`] can wait for it; `held` is the flag of the active call
+    /// the thread holds, when it counts as one.
+    pub(crate) fn keep_dropped(&self, worker: JoinHandle<()>, held: Option<Arc<AtomicBool>>) {
+        let mut dropped = self.lifecycle.dropped();
+        dropped.workers.retain(|(worker, _)| !worker.is_finished());
+        dropped.workers.push((worker, held));
+    }
+    /// Wait for the threads of every call dropped so far while it still ran.
+    pub(crate) fn join_dropped(&self) {
+        let workers = std::mem::take(&mut self.lifecycle.dropped().workers);
+        for (worker, _) in workers {
+            let _ = worker.join();
+        }
+    }
+
     pub(crate) fn snapshot(&self) -> Usage {
+        drop(self.lifecycle.dropped());
         let calls = self
             .lifecycle
             .calls
@@ -166,6 +301,9 @@ impl Account {
             account: self.clone(),
             tokens: (None, None),
             response: false,
+            started: self
+                .transport_diagnostic
+                .map(|_| (next.attempts, Instant::now())),
         })
     }
 }
@@ -174,8 +312,17 @@ pub(crate) struct Attempt {
     account: Account,
     tokens: (Option<u64>, Option<u64>),
     response: bool,
+    started: Option<(u64, Instant)>,
 }
 impl Attempt {
+    pub(crate) fn transport_failure(&self, error: &Error) {
+        if let Some(report) = self.account.transport_diagnostic
+            && let Some((number, start)) = self.started
+        {
+            report(number, start.elapsed(), error);
+        }
+    }
+
     pub(crate) fn response(&mut self, body: &[u8], complete: bool) {
         self.response = complete;
         // Both supported decisions protocols report these fields. Parse optional
@@ -212,5 +359,30 @@ impl Drop for Attempt {
         usage.responses += u64::from(self.response);
         usage.input_tokens.add(self.tokens.0);
         usage.output_tokens.add(self.tokens.1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A count at the top of its range refuses to grow, with
+    /// `local.accounting`, before another request is sent or call opened. No
+    /// caller can make that many, so only a count set here reaches it.
+    #[test]
+    fn a_full_count_refuses_another_request_and_another_call() {
+        let account = Account::default();
+        account.usage.lock().unwrap().request_body_bytes = u64::MAX;
+        let refused = account.begin(1, Reason::Initial).err();
+        assert_eq!(
+            refused.map(|error| error.code()),
+            Some(Code::LocalAccounting)
+        );
+        *account.lifecycle.calls.lock().unwrap() = u64::MAX;
+        let refused = account.open_call().err();
+        assert_eq!(
+            refused.map(|error| error.code()),
+            Some(Code::LocalAccounting)
+        );
     }
 }

@@ -53,6 +53,37 @@ fn normalize(value: &mut Value, registry: &Value, backend: &Value, model: &Value
         }
     }
 }
+/// typed-projections.c's arguments for a case: settings, the question saved in a toolbox (an
+/// annotate's entries one by one, with F for its field and E for each entry), C to cancel, R
+/// for the run's name, and each record as T or J and its hex bytes, or N when missing.
+fn arguments(client: &Value, case: &Value) -> Vec<String> {
+    let (request, question) = (&case["request"], &case["request"]["question"]);
+    let hex = |text: &str| -> String { text.bytes().map(|byte| format!("{byte:02x}")).collect() };
+    let mut options = Vec::new();
+    let mut saved = json!({"q": {"question": question}});
+    if question["function"] == "annotate" {
+        saved = json!({});
+        for (name, entry) in question["questions"].as_object().unwrap() {
+            saved[name] = json!({"question": entry});
+            options.push(format!("E{name}"));
+        }
+        options.extend(question["field"].as_str().map(|field| format!("F{field}")));
+    }
+    if case["cancelled"] == true {
+        options.push("C".to_owned());
+    }
+    options.extend(request["name"].as_str().map(|name| format!("R{name}")));
+    for record in request["records"].as_array().unwrap() {
+        options.push(match record {
+            Value::Null => "N".to_owned(),
+            Value::String(text) => format!("T{}", hex(text)),
+            other => format!("J{}", hex(&other.to_string())),
+        });
+    }
+    let mut arguments = vec![client.to_string(), json!({"entries": saved}).to_string()];
+    arguments.extend(options);
+    arguments
+}
 #[test]
 fn typed_c_projections_preserve_every_answer_detail_error_and_id_through_both_wires() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -62,6 +93,11 @@ fn typed_c_projections_preserve_every_answer_detail_error_and_id_through_both_wi
     let mut failures = Vec::new();
     for entry in manifest["cases"].as_array().unwrap() {
         let case = read(&directory.join(entry.as_str().unwrap()));
+        // A refusal at open has no row to read; the C general call's shared-case test pins it.
+        let refusal = case["expected"]["error"].as_str();
+        if refusal.is_some_and(|code| code.starts_with("usage.")) {
+            continue;
+        }
         for backend in manifest["backends"].as_array().unwrap() {
             let checked = std::panic::catch_unwind(|| {
                 let server = Loopback::case(&case).unwrap();
@@ -78,12 +114,11 @@ fn typed_c_projections_preserve_every_answer_detail_error_and_id_through_both_wi
                 } else {
                     "OPENAI_API_KEY"
                 };
-                let mut command = support::command("thinkthen-typed-projections");
-                command.args([client.to_string(), case["request"].to_string()]);
-                if case["cancelled"] == true {
-                    command.arg("cancelled");
-                }
-                let output = command.env(key, KEY).output().unwrap();
+                let output = support::command("thinkthen-typed-projections")
+                    .args(arguments(&client, &case))
+                    .env(key, KEY)
+                    .output()
+                    .unwrap();
                 assert!(
                     output.status.success(),
                     "{} / {}: {}",
@@ -135,30 +170,13 @@ fn typed_c_builders_and_sized_outputs_keep_their_ownership_contract() {
 }
 
 #[test]
-fn database_caller_retains_null_invalid_and_terminal_error_protocol() {
+fn database_caller_gets_missing_bad_and_invalid_records_as_failed_rows() {
     let result = support::command("thinkthen-typed-sql").output().unwrap();
     assert!(
         result.status.success(),
         "{}",
         String::from_utf8_lossy(&result.stderr)
     );
-    let saved = String::from_utf8(result.stdout).unwrap();
-    let rows: Vec<thinkthen::results::AnyRow> = saved
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("C canonical SQL row must reload"))
-        .collect();
-    assert_eq!(rows.len(), 5);
-    for (index, row) in rows.iter().enumerate() {
-        let fields = serde_json::to_value(row).unwrap();
-        match index {
-            0 => assert_eq!(fields["id"], json!(7)),
-            1 => assert_eq!(fields["id"], json!("selected")),
-            _ => assert!(
-                fields.get("id").is_none(),
-                "SQL-only raw ID entered saved row"
-            ),
-        }
-    }
 }
 
 #[test]

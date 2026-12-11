@@ -39,6 +39,14 @@
     },
     "license": "MIT OR Apache-2.0"
   },
+  "base64-0.22.1": {
+    "checksum": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
+    "files": {
+      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
+      "LICENSE-MIT": "0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7"
+    },
+    "license": "MIT OR Apache-2.0"
+  },
   "base64-0.23.1": {
     "checksum": "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5",
     "files": {
@@ -233,22 +241,6 @@
     },
     "license": "MIT OR Apache-2.0"
   },
-  "extendr-api-0.8.2": {
-    "checksum": "e002a15028421248374d3beb66d1802ce70d738b666a043a1f4dfffad14bc595",
-    "files": {
-      "LICENSE": "fb9c2cccbdcb61ea51e0d553a6474297031544104985279c5c32d25c5c99977e"
-    },
-    "license": "MIT",
-    "patch_sha256": "8412252c1353d123748b5f665f93d0f179878d1608012e0c296f1523700b91e9"
-  },
-  "extendr-ffi-0.8.2": {
-    "checksum": "acf3ace33b895bdfc13d02fd7486b26dc71078c256f3399f6272f8bd70fc3a1e",
-    "files": {
-      "LICENSE": "fb9c2cccbdcb61ea51e0d553a6474297031544104985279c5c32d25c5c99977e"
-    },
-    "license": "MIT",
-    "patch_sha256": "e80d2fdae4030acf9ac557c7312b70341d149018c2a79e95dc06e65a40b32c03"
-  },
   "fastrand-2.5.0": {
     "checksum": "da7c62ceae207dd37ea5b845da6a0696c799f85e97da1ab5b7910be3c1c80223",
     "files": {
@@ -264,13 +256,6 @@
       "LICENSE-MIT": "025436edff4cfcdde17a5811fdea78892d8482efd1abdec5a17872d07a4f2112"
     },
     "license": "MIT OR Apache-2.0"
-  },
-  "foldhash-0.2.0": {
-    "checksum": "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb",
-    "files": {
-      "LICENSE": "b1181a40b2a7b25cf66fd01481713bc1005df082c53ef73e851e55071b102744"
-    },
-    "license": "Zlib"
   },
   "generic-array-0.14.7": {
     "checksum": "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a",
@@ -604,24 +589,24 @@
     },
     "license": "MIT OR Apache-2.0"
   },
-  "serde-1.0.229": {
-    "checksum": "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba",
+  "serde-1.0.230": {
+    "checksum": "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9",
     "files": {
       "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
       "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
     },
     "license": "MIT OR Apache-2.0"
   },
-  "serde_core-1.0.229": {
-    "checksum": "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48",
+  "serde_core-1.0.230": {
+    "checksum": "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28",
     "files": {
       "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
       "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"
     },
     "license": "MIT OR Apache-2.0"
   },
-  "serde_json-1.0.151": {
-    "checksum": "c841b55ecdae098c80dcae9cf767f6f8a0c2cdb3416bbef72181df4d0fe73f14",
+  "serde_json-1.0.157": {
+    "checksum": "debc07d7854b58dfc9e9b75c1ed833dbc8fa7e5a1458fc0c7e33d217567eb9cc",
     "files": {
       "LICENSE-APACHE": "62c7a1e35f56406896d7aa7ca52d0cc0d272ac022b5d2796e7d6905db8a3636a",
       "LICENSE-MIT": "23f18e03dc49df91622fe2a76176497404e46ced8a715d9d2b67a7446571cca3"

@@ -12,7 +12,7 @@ module ThinkThen
         client.close
       end
     end
-    # Open the native engine with optional backend settings and a RetryPolicy policy.
+    # Open a client with optional backend settings and a RetryPolicy. Settings left out come from the environment.
     def initialize(backend: nil, model: nil, url: nil, api_key: nil, batch: nil, max_requests: nil, retry: nil)
       @mutex, @streams = Mutex.new, []
       @pid = Process.pid
@@ -20,22 +20,11 @@ module ThinkThen
       key = api_key.nil? || api_key.is_a?(RedactedKey) ? api_key : RedactedKey.new(api_key)
       @api_key = key
       policy = binding.local_variable_get(:retry)
-      raise UsageError.new("retry must be a RetryPolicy", code: :"usage.settings") unless policy.nil? || policy.is_a?(RetryPolicy)
-      raise UsageError.new("backend must be a Symbol", code: :"usage.backend") unless backend.nil? || backend.is_a?(Symbol)
-      raw_settings = {backend: backend, model: model, url: url, batch: batch, max_requests: max_requests, retry: policy&.to_h}.reject { |_, value| value.nil? }
-      output = FFI::MemoryPointer.new(:pointer)
-      Native.bytes(Native.context_dump(raw_settings, :settings)) do |bytes, length|
-        Native.checked { |error| Native.thinkthen_settings_from_json(bytes, length, output, error) }
-      end
-      settings = Native::SettingsPointer.new(output.read_pointer)
-      key&.send(:copy_to, settings)
-      Thread.handle_interrupt(Object => :never) do
-        output = FFI::MemoryPointer.new(:pointer)
-        Native.checked { |error| Native.thinkthen_client_open(settings, output, error) }
-        @pointer = Native::ClientPointer.new(output.read_pointer)
-      end
-    ensure
-      settings&.free
+      raise Native.layer_error("usage.argument") unless policy.nil? || policy.is_a?(RetryPolicy)
+      settings = {"backend" => backend, "model" => model, "url" => url, "api_key" => key&.send(:secret), "batch" => batch,
+                  "max_requests" => max_requests, "retry" => policy&.send(:seconds)}.compact
+      options = Native.dump({"language" => "ruby", "offsets" => "code_points", "settings" => settings}, "usage.settings")
+      Thread.handle_interrupt(Object => :never) { @pointer = Native.open_client(options) }
     end
     # The redacted key wrapper; its display never reveals the key.
     attr_reader :api_key
@@ -52,7 +41,7 @@ module ThinkThen
       Thread.handle_interrupt(Object => :never) do
         @mutex.synchronize do
           if @pointer
-            @usage = Native.usage(@pointer, settled: true)
+            @usage = usage_of({"operation" => "usage", "settled" => true})
             @pointer.free
             @pointer = nil
           end
@@ -63,10 +52,21 @@ module ThinkThen
     # Cumulative usage; after close returns the copied settled snapshot.
     def usage
       check_process
-      @mutex.synchronize { @pointer ? Native.usage(@pointer) : @usage }
+      @mutex.synchronize { @pointer ? usage_of({"operation" => "usage"}) : @usage }
     end
     # Whether this client has released its native engine.
     def closed? = @mutex.synchronize { @closed || !@pointer }
+    # Run any operation the library offers, from a request such as {operation: "describe"}.
+    # Yields each result as plain JSON values; records stream after any the request holds.
+    def call(request, records = nil, cancel: nil, &block)
+      check_process
+      raise Native.layer_error("usage.argument") unless cancel.nil? || cancel.is_a?(Cancel)
+      held = !(request.is_a?(Hash) && (request.key?("records") || request.key?(:records)))
+      stream = open_stream(Native.dump(request, "usage.argument"), records, cancel, ->(value, _item, _json) { Values.freeze_copy(value) }, hold: held)
+      return stream unless block
+      stream.each(&block)
+      nil
+    end
     # Return a boolean answer row with its probability. A collection belongs in decide_each.
     def decide(question, record, threshold: UNSET, field: UNSET, name: nil, cancel: nil, yes_means: UNSET, no_means: UNSET)
       question = build_question(:decide, question, {yes_means: yes_means, no_means: no_means, threshold: threshold, field: field})
@@ -126,24 +126,10 @@ module ThinkThen
     # Yield only the original kept records, then raise once with failed results.
     def filter(question, records, threshold: UNSET, field: UNSET, name: nil, cancel: nil, yes_means: UNSET, no_means: UNSET, &block)
       question = build_question(:filter, question, {yes_means: yes_means, no_means: no_means, threshold: threshold, field: field})
-      stream = open_rows(question, records, name, cancel)
+      stream = open_rows(question, records, name, cancel, filter: true)
       delivered = Enumerator.new do |output|
-        # @type var failed: Array[Result]
-        failed = []
         begin
-          stream.each do |row|
-            if row.failed?
-              failed << row
-            elsif row.answer
-              output << row.item
-            end
-          end
-          unless failed.empty?
-            # Collected native failed outcomes always carry their error.
-            # @type var error: untyped
-            error = failed.first.error
-            raise FailedError.new(error.message, code: error.code, http_status: error.http_status, rows: failed)
-          end
+          stream.each { |row| output << row.item }
         ensure
           stream.close
         end
@@ -226,12 +212,21 @@ module ThinkThen
     end
     def single_record(record, function)
       if record.is_a?(Array) || record.respond_to?(:each) && !record.is_a?(Hash) && !record.is_a?(String) && !record.respond_to?(:to_h)
-        raise UsageError.new("a single call does not accept a collection; use #{function}_each", code: :"usage.argument")
+        raise Native.layer_error("usage.record-kind", function)
       end
       [record]
     end
     def check_process
       raise IOError, "client belongs to another process; create a client after fork" unless @pid == Process.pid
+    end
+    def usage_of(request)
+      fields = Native.report(request, @pointer)
+      tokens = ->(value) { TokenUsage.new(reported: value["reported"], unknown_attempts: value.fetch("unknown_attempts")) }
+      Usage.new(attempts: fields.fetch("attempts"), responses: fields.fetch("responses"),
+                status_retries: fields.fetch("status_retries"), connection_retries: fields.fetch("connection_retries"),
+                request_body_bytes: fields.fetch("request_body_bytes"), active_attempts: fields.fetch("active_attempts"),
+                active_calls: fields.fetch("active_calls"), input_tokens: tokens.call(fields.fetch("input_tokens")),
+                output_tokens: tokens.call(fields.fetch("output_tokens")))
     end
     def build_question(function, question, options)
       check_process
@@ -240,25 +235,29 @@ module ThinkThen
       # @type var options: Hash[Symbol, untyped]
       options = options.reject { |_, value| value.equal?(UNSET) }
       if question.is_a?(Question)
-        raise UsageError.new("question does not match function", code: :"usage.argument") unless question.is_a?(klass)
-        raise UsageError.new("saved question owns its options", code: :"usage.argument") unless options.empty?
+        raise Native.layer_error("usage.argument") unless question.is_a?(klass) && options.empty?
         question
-      elsif function == :annotate
-        klass.new(question, **options)
       elsif [:recognize, :relate].include?(function)
         klass.new(**options)
       else
         klass.new(question, **options)
       end
     end
-    def open_rows(question, records, name, cancel)
-      raise UsageError.new("records must be an Enumerable; use the single-record method for text", code: :"usage.argument") unless records.respond_to?(:each) && !records.is_a?(Hash)
-      raise UsageError.new("name must be a String", code: :"usage.name") unless name.nil? || name.is_a?(String)
-      raise UsageError.new("cancel must be a Cancel", code: :"usage.argument") unless cancel.nil? || cancel.is_a?(Cancel)
-      request = Native.context_dump({question: question.value, **(name.nil? ? {} : {name: name})}, :question)
-      stream = Rows.new(self, request, records, cancel, question)
+    def open_rows(question, records, name, cancel, filter: false)
+      raise Native.layer_error("usage.argument") unless records.respond_to?(:each) && !records.is_a?(Hash) && !records.is_a?(String)
+      raise Native.layer_error("usage.argument") unless cancel.nil? || cancel.is_a?(Cancel)
+      # @type var request: Hash[String, untyped]
+      request = {"operation" => "ask", "question" => question.value}
+      request["name"] = name unless name.nil?
+      # A filter gives its failed rows in place, so each record it settles can be dropped.
+      request["kept_and_failed"] = true if filter
+      decode = ->(value, item, json) { Row.variant(value, question: question, item: item, json: json) }
+      open_stream(Native.dump(request, "usage.question"), records, cancel, decode, filter: filter)
+    end
+    def open_stream(request, records, cancel, decode, hold: true, filter: false)
+      stream = Rows.new(self, request, records, cancel, decode, hold: hold, filter: filter)
       @mutex.synchronize do
-        raise UsageError.new("client is closed", code: :"usage.closed") if @closed || !@pointer
+        raise Native.layer_error("usage.closed") if @closed || !@pointer
         @streams.reject! { |reference| !reference.weakref_alive? }
         @streams << WeakRef.new(stream)
       end
@@ -267,25 +266,10 @@ module ThinkThen
       stream&.close
       raise
     end
-    def admit(request, records = nil)
+    def admit(request)
       @mutex.synchronize do
-        raise UsageError.new("client is closed", code: :"usage.closed") if @closed || !@pointer
-        Native.bytes(request) do |bytes, length|
-          output = FFI::MemoryPointer.new(:pointer)
-          if records
-            Native.records(records) do |input, count|
-              Native.checked do |error|
-                Native.thinkthen_call_open_records_json(@pointer, bytes, length, input, count, Native::RecordInput.size,
-                                                        NativeContract::OFFSET_NAMES.key("code_points"), output, error)
-              end
-            end
-          else
-            Native.checked do |error|
-              Native.thinkthen_call_open_json(@pointer, bytes, length, NativeContract::OFFSET_NAMES.key("code_points"), output, error)
-            end
-          end
-          output.read_pointer
-        end
+        raise Native.layer_error("usage.closed") if @closed || !@pointer
+        Native.open_call(@pointer, request)
       end
     end
     def forget(stream) = @mutex.synchronize { @streams.reject! { |reference| !reference.weakref_alive? || reference.__getobj__.equal?(stream) } }

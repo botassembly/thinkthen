@@ -23,7 +23,7 @@ ASK = 'const asks_refund: tt.Decide = .{ .question = "Does the customer request 
 
 def sources():
     fences = {i: body for i, (lang, body, _) in enumerate(blocks(IDEAL / 'zig.md')) if lang == 'zig'}
-    if set(fences) != set(range(28)):
+    if set(fences) != set(range(29)):
         raise AssertionError('Zig guide fences changed: classify every new or changed example')
     result = {}
     for i, body in fences.items():
@@ -68,11 +68,9 @@ def compile_examples(stage, package=None):
     sdk = Path(package).resolve() if package else root / 'sdk/zig'
     header = sdk / 'include/thinkthen.h' if package else root / 'crates/thinkthen-ffi/include/thinkthen.h'
     subprocess.run(['zig', 'translate-c', '-lc', str(header)], check=True, stdout=(stage / 'c.zig').open('w'))
-    from zig_codes import generate
-    generate(root, stage / 'codes.zig')
     errors = {}
     def compile(path, output, *, tests=False):
-        command = ['zig', 'test' if tests else 'build-exe', *(['--test-no-exec'] if tests else []), '-lc', '-fllvm', *(['-flld'] if sys.platform != 'darwin' else []), '--cache-dir', str(stage / 'cache'), '--dep', 'thinkthen', '-Mroot=' + str(path), '--dep', 'c', '--dep', 'codes', '-Mthinkthen=' + str(sdk / 'src/thinkthen.zig'), '-Mc=' + str(stage / 'c.zig'), '-Mcodes=' + str(stage / 'codes.zig'), '-femit-bin=' + str(output)]
+        command = ['zig', 'test' if tests else 'build-exe', *(['--test-no-exec'] if tests else []), '-lc', '-fllvm', *(['-flld'] if sys.platform != 'darwin' else []), '--cache-dir', str(stage / 'cache'), '--dep', 'thinkthen', '-Mroot=' + str(path), '--dep', 'c', '-Mthinkthen=' + str(sdk / 'src/thinkthen.zig'), '-Mc=' + str(stage / 'c.zig'), '-femit-bin=' + str(output)]
         return subprocess.run(command, text=True, capture_output=True)
     for i, source in sources().items():
         path = stage / f'example-{i}.zig'
@@ -82,7 +80,7 @@ def compile_examples(stage, package=None):
             errors.setdefault(ran.stdout + ran.stderr, []).append(str(i))
         else:
             print(f'Zig literal {i} compiles', flush=True)
-    for file, tests in [('consumer', False), ('public_api', True), ('minor_error', False), ('host_contract', False)]:
+    for file, tests in [('consumer', False), ('public_api', True), ('host_contract', False)]:
         ran = compile(root / 'sdk/zig/tests' / (file + '.zig'), stage / file, tests=tests)
         if ran.returncode:
             errors.setdefault(ran.stdout + ran.stderr, []).append(file)
@@ -142,7 +140,7 @@ def compile_refusals(stage, package=None, negative=None):
         if negative == 'refusal' and name == 'result-in-if':
             body = decide + 'if (try row.answer(&diag)) {}'
         path.write_text(intro + body + '\n_ = &arena; _ = &stdout; _ = &client; _ = &diag; _ = &asks_refund;\n}\n')
-        command = ['zig', 'build-exe', '-lc', '-fllvm', *(['-flld'] if sys.platform != 'darwin' else []), '--cache-dir', str(stage / 'cache'), '--dep', 'thinkthen', '-Mroot=' + str(path), '--dep', 'c', '--dep', 'codes', '-Mthinkthen=' + str(sdk / 'src/thinkthen.zig'), '-Mc=' + str(stage / 'c.zig'), '-Mcodes=' + str(stage / 'codes.zig'), '-fno-emit-bin']
+        command = ['zig', 'build-exe', '-lc', '-fllvm', *(['-flld'] if sys.platform != 'darwin' else []), '--cache-dir', str(stage / 'cache'), '--dep', 'thinkthen', '-Mroot=' + str(path), '--dep', 'c', '-Mthinkthen=' + str(sdk / 'src/thinkthen.zig'), '-Mc=' + str(stage / 'c.zig'), '-fno-emit-bin']
         ran = subprocess.run(command, text=True, capture_output=True)
         try:
             check('zig/refusal/' + name, ran, exit_code=1, refusal=diagnostic)
@@ -185,6 +183,7 @@ def run_examples(stage, negative=None):
         25: {'yes': 'true\n', 'failed': None},
         26: {'yes': 'true\n1 0 0\n'},
         27: {'yes': 'true\n'},
+        28: {'yes': '0 attempts\n'},
     }
     errors = []
     special = {'other': {'replies': [{'distribution': {'billing': 0., 'shipping': 0., 'other': 1.}}]}}
@@ -205,19 +204,24 @@ def run_examples(stage, negative=None):
 def run_host_contract(stage):
     stage = Path(stage).resolve()
     cases = [('forms', name) for name in ('yes','low-score','no','unsure','failed','refund-failed','topic-failed','urgency-failed','refund-unsure','topic-unsure')]
-    cases.append(('bounded-filter','no'))
+    cases += [('declined-filter','no'),('kept-filter','keep')]
     cases += [(name,'yes') for name in ('outer-form','unicode','order','print','refusals','scalars')]
     cases += [('scalar-outcomes',name) for name in ('yes','no','unsure','failed')]
+    cases += [('slow-reader','yes'),('backend','rejected-key'),('setup','yes')]
+    special = {'rejected-key': {'replies': [{'status': 401, 'body': {'message': 'rejected key'}}]},
+        'keep': {'replies': [{'contains': 'keep', 'probability': 0.95}, {'probability': 0.05}]}}
     for mode, name in cases:
         observers = []
-        with scenario(name, observer=observers) as (folder, env):
+        with scenario('yes' if name in special else name, case=special.get(name), observer=observers) as (folder, env):
             ran = subprocess.run([str(stage / 'host_contract'),mode,name], cwd=folder,env=env,capture_output=True,text=True)
-            expected = ('forms okay ' + name) if mode == 'forms' else {'outer-form':'outer failure okay','unicode':'unicode ownership okay','order':'UTF-8 form order okay','print':'printed leaves okay','refusals':'runtime refusals okay','bounded-filter':'bounded declined source okay','scalars':'scalar boundaries okay','scalar-outcomes':'scalar outcomes okay'}[mode]
+            expected = ('forms okay ' + name) if mode == 'forms' else {'outer-form':'outer failure okay','unicode':'unicode ownership okay','order':'UTF-8 form order okay','print':'printed leaves okay','refusals':'runtime refusals okay','declined-filter':'declined source freed okay','kept-filter':'kept source freed okay','scalars':'scalar boundaries okay','scalar-outcomes':'scalar outcomes okay','slow-reader':'slow reader okay','backend':'backend refusal okay','setup':'missing key okay'}[mode]
             check('zig/host/' + mode + '/' + name,ran,output=expected+'\n',branch=expected)
-            if mode in ('refusals','outer-form','order','scalars'):
+            if mode == 'kept-filter': print(ran.stderr.strip(),flush=True)
+            expected_requests = {'refusals': 0, 'outer-form': 0, 'order': 0, 'scalars': 0, 'slow-reader': 10}.get(mode)
+            if expected_requests is not None:
                 observers[0].stdin.write('count\n'); observers[0].stdin.flush()
                 requests = int(observers[0].stdout.readline())
-                if requests != 0: raise AssertionError(f'zig/host/{mode}: expected zero backend requests, got {requests}')
+                if requests != expected_requests: raise AssertionError(f'zig/host/{mode}: expected {expected_requests} backend requests, got {requests}')
 
 
 def dispatch(stage):
@@ -266,7 +270,7 @@ if __name__ == '__main__':
                 errors.append(str(error))
         public = subprocess.run([str(Path(sys.argv[1]) / 'public_api')], text=True, capture_output=True)
         if public.returncode:
-            errors.append('existing Zig public consumers:\n' + public.stdout + public.stderr)
+            errors.append('Zig tests public_api:\n' + public.stdout + public.stderr)
         else:
             print(public.stdout + public.stderr, flush=True)
         if errors:

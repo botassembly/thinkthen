@@ -11,7 +11,7 @@ import tempfile
 from native_platform import current
 from build_targets import floor_target
 
-PACKAGES = ('thinkthen', 'thinkthen-ffi', 'thinkthen-python', 'thinkthen-node', 'thinkthen-r')
+PACKAGES = ('thinkthen', 'thinkthen-ffi', 'thinkthen-python', 'thinkthen-node')
 
 
 def source_inputs(root, run):
@@ -82,7 +82,7 @@ def prepare(root, run, native_run):
     output.mkdir(parents=True, exist_ok=True)
     payload = output / 'artifacts'
     artifacts = ('thinkthen', 'libthinkthen_ffi.' + host['suffix'], 'libthinkthen_ffi.a',
-                 'lib_native.' + host['suffix'], 'libthinkthen_node.' + host['suffix'], 'libthinkthen_r.a')
+                 'lib_native.' + host['suffix'], 'libthinkthen_node.' + host['suffix'])
     with (output / 'build.lock').open('w') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         if not complete(payload, inputs, artifacts):
@@ -91,8 +91,8 @@ def prepare(root, run, native_run):
                          '--message-format=json-render-diagnostics']
             for package in PACKAGES:
                 arguments += ['-p', package]
-            workers = str(max(1, int(float(os.environ.get('PM_JOB_CORES', '2')))))
-            env = dict(os.environ, CARGO_TARGET_DIR=str(target), PYO3_NO_PYTHON='1',
+            workers = str(max(1, int(float(os.environ.get('RELAY_JOB_CORES', '2')))))
+            env = dict(os.environ, CARGO_TARGET_DIR=str(target), PYO3_NO_PYTHON='1', THINKTHEN_RELEASE='1',
                        CARGO_BUILD_JOBS=os.environ.get('CARGO_BUILD_JOBS', workers))
             result = native_run(*arguments, env=env)
             messages = output / 'artifacts.json'

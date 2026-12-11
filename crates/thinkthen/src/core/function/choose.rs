@@ -62,9 +62,8 @@ impl super::Function for Choose {
         record: &crate::core::AdmittedRecord,
         _limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
-        let field = record.field();
         Ok(vec![Ask::Choice {
-            instructions: super::quoted(field, &self.text),
+            instructions: super::evidence(record, &self.text),
             options: self.options.clone(),
         }])
     }

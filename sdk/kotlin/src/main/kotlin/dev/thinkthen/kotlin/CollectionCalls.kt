@@ -43,13 +43,6 @@ public inline fun <reified T, E : Enum<E>> ThinkThen.rank(question: String, reco
 public inline fun <reified T> ThinkThen.rank(question: RankQuestion, records: Flow<T>): Flow<Row<Long, T>> =
     rankFlow(question, records, { recordSerializer<T>() })
 
+/** A kept-only filter's rows are its kept records; the library ends it with one error naming any failed records. */
 @PublishedApi
-internal fun <T> keptOnly(rows: Flow<Row<Boolean, T>>): Flow<T> = flow {
-    val failures = mutableListOf<Row.Failed<*>>()
-    rows.collect { row -> when (row) {
-        is Row.Answered -> if (row.answer()) emit(row.item)
-        is Row.Unsure -> error("A filter cannot return not sure")
-        is Row.Failed -> failures += row
-    } }
-    failures.firstOrNull()?.let { throw FailedException(it.error, failures) }
-}
+internal fun <T> keptOnly(rows: Flow<Row<Boolean, T>>): Flow<T> = rows.map { row -> row.item }

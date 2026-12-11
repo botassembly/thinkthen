@@ -1,0 +1,502 @@
+//! Saved answers, reused question by question for as long as a question's
+//! wording, backend and model stay the same.
+//!
+//! The current step's answers are `STEM.jsonl` with their run in the run file.
+//! When the question changes, the earlier pair moves to `rounds/` and is kept.
+use super::spec::{Records, read};
+use super::{in_file, invalid, spent};
+use crate::analysis::{Manifest, decode_row, id_key};
+use crate::files::new_output::{NewOutput, file_error, replace};
+use crate::questions::Annotate;
+use crate::results::{AnnotationEntry, Annotations, Outcome, Row, Source};
+use crate::{AnyRow, BackendName, Cancel, Engine, Error, OffsetUnit, Question, Request, Status};
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+const ROUNDS: &str = "rounds";
+
+/// Answers kept from earlier steps for the same backend and model.
+#[derive(Debug)]
+pub(super) struct Saved {
+    pub(super) backend: BackendName,
+    pub(super) model: String,
+    known: Known,
+    work: PathBuf,
+    stem: String,
+    /// The current run file, moved to `rounds/` before another run replaces it.
+    current: Option<Manifest>,
+}
+
+/// Reusable answers by record key.
+#[derive(Debug)]
+enum Known {
+    /// Whole answers to the same question.
+    Rows(BTreeMap<String, AnyRow>),
+    /// The form, and its entries by record key and question name, each from
+    /// a question worded the same way, possibly in an earlier form.
+    Entries(
+        Annotate,
+        BTreeMap<String, BTreeMap<String, AnnotationEntry>>,
+    ),
+}
+
+/// Answers for one step, with how many records were asked now and reused.
+#[derive(Debug)]
+pub(crate) struct Answers {
+    pub(super) rows: Vec<AnyRow>,
+    pub(super) asked: usize,
+    pub(super) reused: usize,
+    pub(super) failed: usize,
+    /// The form questions asked in this step.
+    pub(super) questions: BTreeSet<String>,
+}
+
+impl Saved {
+    /// Read the answers saved as `STEM.jsonl` and in earlier rounds.
+    pub(super) fn read(
+        work: &Path,
+        stem: &str,
+        question: &Question,
+        engine: Option<&Engine>,
+    ) -> Result<Self, Error> {
+        let current = manifest(&work.join(run_name(stem)))?;
+        let engine_route = engine
+            .map(|engine| crate::contract_driver::source(engine, question, None))
+            .transpose()?
+            .map(|source| (source.backend(), source.model().to_owned()));
+        let mut sources = Vec::new();
+        if let Some(manifest) = &current {
+            sources.push((manifest.clone(), work.join(format!("{stem}.jsonl"))));
+        }
+        for (rows, run) in rounds(work, stem).into_iter().rev() {
+            if let Some(manifest) = manifest(&run)? {
+                sources.push((manifest, rows));
+            }
+        }
+        let (backend, model) = engine_route
+            .or_else(|| {
+                sources
+                    .first()
+                    .map(|(manifest, _)| (manifest.backend, manifest.model.clone()))
+            })
+            .ok_or_else(|| {
+                super::online("an offline experiment needs saved answers to the same questions")
+            })?;
+        let sources = sources
+            .into_iter()
+            .filter(|(manifest, _)| manifest.backend == backend && manifest.model == model);
+        let known = match question {
+            Question::Annotate(form) => {
+                let wanted = wordings(form)?;
+                let mut entries = BTreeMap::<String, BTreeMap<String, AnnotationEntry>>::new();
+                for (manifest, path) in sources {
+                    let Question::Annotate(saved) = &manifest.question else {
+                        continue;
+                    };
+                    let names = wordings(saved)?
+                        .into_iter()
+                        .flat_map(|(name, key)| {
+                            wanted
+                                .iter()
+                                .filter(move |(_, wanted)| **wanted == key)
+                                .map(move |(target, _)| (name.clone(), target.clone()))
+                        })
+                        .collect::<Vec<_>>();
+                    if names.is_empty() {
+                        continue;
+                    }
+                    for row in saved_rows(&path)? {
+                        let (Some(key), AnyRow::Annotate(row)) = (row.id().map(id_key), &row)
+                        else {
+                            continue;
+                        };
+                        let Outcome::Answered { answer: form, .. } = row.outcome() else {
+                            continue;
+                        };
+                        let record = entries.entry(key?).or_default();
+                        for (name, target) in &names {
+                            if let Some(entry) = form.get(name).filter(|entry| usable(entry)) {
+                                record
+                                    .entry(target.clone())
+                                    .or_insert_with(|| entry.clone());
+                            }
+                        }
+                    }
+                }
+                Known::Entries(form.clone(), entries)
+            }
+            _ => {
+                let identity = crate::contract_driver::identity(question, None)?;
+                let mut rows = BTreeMap::new();
+                for (manifest, path) in sources {
+                    if manifest.question_identity != identity {
+                        continue;
+                    }
+                    for row in saved_rows(&path)? {
+                        if let (Some(key), false) = (row.id().map(id_key), incomplete(&row)) {
+                            rows.entry(key?).or_insert(row);
+                        }
+                    }
+                }
+                Known::Rows(rows)
+            }
+        };
+        Ok(Self {
+            backend,
+            model,
+            known,
+            work: work.to_owned(),
+            stem: stem.to_owned(),
+            current,
+        })
+    }
+
+    /// Ask the needed records for the answers they lack, then save every answer.
+    pub(super) fn complete(
+        self,
+        records: &Records,
+        manifest: &Manifest,
+        needed: &BTreeSet<String>,
+        engine: Option<&Engine>,
+        cancel: &Cancel,
+    ) -> Result<Answers, Error> {
+        let source = Source {
+            name: None,
+            question_identity: manifest.question_identity.clone(),
+            backend: self.backend,
+            model: self.model.clone(),
+        };
+        let mut rows = Vec::new();
+        // Records to ask, grouped by the form questions each lacks.
+        let mut asks = BTreeMap::<BTreeSet<String>, Vec<serde_json::Value>>::new();
+        let mut reused = 0;
+        for (index, (key, id, record)) in records.iter().enumerate() {
+            let lacking = match &self.known {
+                Known::Rows(known) => match known.get(key) {
+                    Some(row) => {
+                        rows.push(row.clone());
+                        BTreeSet::new()
+                    }
+                    None => BTreeSet::from([String::new()]),
+                },
+                Known::Entries(form, known) => {
+                    let entries = known.get(key);
+                    let lacking = form
+                        .questions()
+                        .keys()
+                        .filter(|name| entries.is_none_or(|entries| !entries.contains_key(*name)))
+                        .cloned()
+                        .collect::<BTreeSet<_>>();
+                    if let (Some(entries), true) = (entries, lacking.is_empty()) {
+                        rows.push(form_row(&source, index, id, entries.clone())?);
+                    }
+                    lacking
+                }
+            };
+            if !needed.contains(key) {
+                continue;
+            }
+            if lacking.is_empty() {
+                reused += 1;
+            } else {
+                asks.entry(lacking).or_default().push(record.clone());
+            }
+        }
+        let asked = asks.values().map(Vec::len).sum();
+        let questions = asks
+            .keys()
+            .flatten()
+            .filter(|name| !name.is_empty())
+            .cloned()
+            .collect();
+        if asked == 0 {
+            return Ok(Answers {
+                rows,
+                asked,
+                reused,
+                failed: 0,
+                questions,
+            });
+        }
+        let Some(engine) = engine else {
+            return Err(super::online(&format!(
+                "an offline experiment lacks saved answers for {asked} records"
+            )));
+        };
+        let mut failed = 0;
+        let mut stopped = None;
+        for (lacking, missing) in asks {
+            let question = match &self.known {
+                Known::Entries(form, _) => Question::from(subset(form, &lacking)?),
+                Known::Rows(_) => manifest.question.clone(),
+            };
+            let request = Request::new(question).with_records(missing);
+            let call = engine
+                .clone()
+                .cancel(cancel.clone())
+                .open_request(&request, OffsetUnit::CodePoints)?;
+            for row in call.rows() {
+                match row.and_then(|row| self.merge(row, &source)) {
+                    Ok(row) => {
+                        failed += usize::from(incomplete(&row));
+                        rows.push(row);
+                    }
+                    Err(error) => {
+                        stopped = Some(error);
+                        break;
+                    }
+                }
+            }
+            if stopped.is_some() {
+                break;
+            }
+        }
+        // Answers received before a request limit or an interruption are kept,
+        // so the next step asks only the rest.
+        self.save(&rows, manifest)?;
+        if let Some(error) = stopped {
+            return Err(error);
+        }
+        Ok(Answers {
+            rows,
+            asked,
+            reused,
+            failed,
+            questions,
+        })
+    }
+
+    /// Complete a row asked with part of the form from the saved answers.
+    fn merge(&self, row: AnyRow, source: &Source) -> Result<AnyRow, Error> {
+        let (Known::Entries(_, known), AnyRow::Annotate(asked)) = (&self.known, &row) else {
+            return Ok(row);
+        };
+        let position =
+            std::num::NonZeroU64::new(asked.position()).ok_or_else(crate::results::mismatch)?;
+        let id = asked.id().cloned();
+        let outcome = match asked.outcome() {
+            Outcome::Answered { answer, .. } => {
+                let mut entries = id
+                    .as_ref()
+                    .map(id_key)
+                    .transpose()?
+                    .and_then(|key| known.get(&key).cloned())
+                    .unwrap_or_default();
+                entries.extend(
+                    answer
+                        .iter()
+                        .map(|(name, entry)| (name.clone(), entry.clone())),
+                );
+                answered(entries)
+            }
+            outcome => outcome.clone(),
+        };
+        Ok(AnyRow::Annotate(Row::new(
+            position,
+            id,
+            source.clone(),
+            outcome,
+        )))
+    }
+
+    /// Replace the current answers, first keeping a run for other questions,
+    /// another backend or another model in `rounds/`.
+    fn save(&self, rows: &[AnyRow], manifest: &Manifest) -> Result<(), Error> {
+        let rows_file = self.work.join(format!("{}.jsonl", self.stem));
+        let run_file = self.work.join(run_name(&self.stem));
+        if self.current.as_ref().is_some_and(|current| {
+            (&current.question_identity, current.backend, &current.model)
+                != (
+                    &manifest.question_identity,
+                    manifest.backend,
+                    &manifest.model,
+                )
+        }) {
+            let number = rounds(&self.work, &self.stem).len() + 1;
+            let directory = self.work.join(ROUNDS);
+            std::fs::create_dir_all(&directory).map_err(|error| file_error(&directory, &error))?;
+            let (rows_round, run_round) = round(&self.work, &self.stem, number);
+            if rows_file.exists() {
+                std::fs::rename(&rows_file, rows_round)
+                    .map_err(|error| file_error(&rows_file, &error))?;
+            }
+            std::fs::rename(&run_file, run_round).map_err(|error| file_error(&run_file, &error))?;
+        }
+        let mut text = Vec::new();
+        for row in rows {
+            serde_json::to_writer(&mut text, row).map_err(|_| unencoded())?;
+            text.push(b'\n');
+        }
+        replace(&rows_file, &text)?;
+        let manifest = serde_json::to_vec(manifest).map_err(|_| unencoded())?;
+        replace(&run_file, &manifest)
+    }
+}
+
+fn run_name(stem: &str) -> String {
+    if stem == "rows" {
+        "run.json".to_owned()
+    } else {
+        format!("{stem}-run.json")
+    }
+}
+
+/// The answer and run files of earlier round `number` of `stem`.
+fn round(work: &Path, stem: &str, number: usize) -> (PathBuf, PathBuf) {
+    let directory = work.join(ROUNDS);
+    (
+        directory.join(format!("{stem}-{number}.jsonl")),
+        directory.join(format!("{stem}-{number}-run.json")),
+    )
+}
+
+/// Earlier rounds of `stem`, oldest first.
+fn rounds(work: &Path, stem: &str) -> Vec<(PathBuf, PathBuf)> {
+    (1..)
+        .map(|number| round(work, stem, number))
+        .take_while(|(_, run)| run.exists())
+        .collect()
+}
+
+fn manifest(path: &Path) -> Result<Option<Manifest>, Error> {
+    match read(path) {
+        Ok(text) => serde_json::from_str::<Manifest>(&text)
+            .map(Some)
+            .map_err(|_| in_file(path, &invalid("the saved experiment run is not valid"))),
+        Err(_) if !path.exists() => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn saved_rows(path: &Path) -> Result<Vec<AnyRow>, Error> {
+    if !path.exists() {
+        return Ok(Vec::new());
+    }
+    read(path)?
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .map(decode_row)
+        .collect::<Result<_, _>>()
+        .map_err(|error| in_file(path, &error))
+}
+
+/// Each form question's name and a key for its wording and the form's input.
+fn wordings(form: &Annotate) -> Result<BTreeMap<String, String>, Error> {
+    let mut shared = serde_json::to_value(form).map_err(|_| crate::results::mismatch())?;
+    if let Some(fields) = shared.as_object_mut() {
+        fields.remove("questions");
+    }
+    form.questions()
+        .iter()
+        .map(|(name, question)| {
+            let key = crate::contract_driver::hash_identity(&(&shared, question))?;
+            Ok((name.clone(), key))
+        })
+        .collect()
+}
+
+/// The form with only the named questions, reading the same input.
+fn subset(form: &Annotate, names: &BTreeSet<String>) -> Result<Annotate, Error> {
+    let questions = form
+        .questions()
+        .iter()
+        .filter(|(name, _)| names.contains(*name))
+        .map(|(name, question)| (name.clone(), question.clone()));
+    Ok(Annotate::new(questions)?.field(form.field_pointer().clone()))
+}
+
+fn answered(
+    entries: BTreeMap<String, AnnotationEntry>,
+) -> Outcome<Annotations, <Annotate as crate::results::Function>::Detail> {
+    Outcome::Answered {
+        answer: Annotations::from(entries),
+        probability: None,
+        detail: None,
+    }
+}
+
+fn form_row(
+    source: &Source,
+    index: usize,
+    id: &crate::RecordId,
+    entries: BTreeMap<String, AnnotationEntry>,
+) -> Result<AnyRow, Error> {
+    let position =
+        std::num::NonZeroU64::new(index as u64 + 1).ok_or_else(crate::results::mismatch)?;
+    Ok(AnyRow::Annotate(Row::new(
+        position,
+        Some(id.clone()),
+        source.clone(),
+        answered(entries),
+    )))
+}
+
+/// An entry that was answered, even if unsure, can be reused.
+fn usable(entry: &AnnotationEntry) -> bool {
+    entry.error().is_none()
+}
+
+/// A record with a failed question is asked again, never scored or reused.
+fn incomplete(row: &AnyRow) -> bool {
+    row.status() == Status::Failed
+        || match row {
+            AnyRow::Annotate(row) => row
+                .answer()
+                .ok()
+                .is_none_or(|form| form.values().any(|entry| entry.error().is_some())),
+            // A routing candidate's unsure answer is an answer that is wrong.
+            _ => false,
+        }
+}
+
+fn unencoded() -> Error {
+    crate::core::local("the experiment answers could not be encoded")
+}
+
+/// Replace a JSON file in one step.
+pub(super) fn replace_json(path: &Path, value: &impl serde::Serialize) -> Result<(), Error> {
+    let mut bytes = serde_json::to_vec(value).map_err(|_| unencoded())?;
+    bytes.push(b'\n');
+    replace(path, &bytes)
+}
+
+/// Write a new JSON file, refusing to replace one that exists.
+pub(super) fn create(path: &Path, value: &impl serde::Serialize) -> Result<(), Error> {
+    if path.exists() {
+        return Err(spent(path));
+    }
+    let mut bytes = serde_json::to_vec(value).map_err(|_| unencoded())?;
+    bytes.push(b'\n');
+    let mut output = claimed(path, NewOutput::open(path.to_owned()))?;
+    output
+        .file()
+        .write_all(&bytes)
+        .map_err(|error| file_error(path, &error))?;
+    claimed(path, output.publish(&Cancel::default()))
+}
+
+/// When another freeze made `path` between the check and the write, this one
+/// lost the claim, and the part is spent rather than a file error.
+fn claimed<T>(path: &Path, result: Result<T, Error>) -> Result<T, Error> {
+    result.map_err(|error| if path.exists() { spent(path) } else { error })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Code;
+
+    #[test]
+    fn a_freeze_that_loses_the_claim_finds_the_part_spent() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("held-out.json");
+        let mut output = NewOutput::open(path.clone()).unwrap();
+        output.file().write_all(b"{}\n").unwrap();
+        // Another freeze claims the part between the check and the write.
+        std::fs::write(&path, b"{\"scored\": true}\n").unwrap();
+        let error = claimed(&path, output.publish(&Cancel::default())).unwrap_err();
+        assert_eq!(error.code(), Code::UsageHeldOutSpent, "{error:?}");
+        assert!(error.message().contains("held-out.json"), "{error:?}");
+    }
+}

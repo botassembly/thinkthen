@@ -1,6 +1,6 @@
 {
   "name": "thinkthen",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Ten functions that judge records by meaning",
   "license": "MIT",
   "type": "module",
@@ -14,10 +14,7 @@
   "files": [
     "bridge.js",
     "stream.js",
-    "errors.js",
-    "errors.d.ts",
     "runtime.js",
-    "contract.js",
     "index.d.ts",
     "thinkthen.node",
     "README.md",

@@ -29,6 +29,10 @@ def prepare(target=None):
     if installed:
         try:
             if not missing_components(): return
+            # Other builds on a shared machine may be using this toolchain: add, never reinstall.
+            execute('rustup', 'component', 'add', '--toolchain', channel, *config['components'])
+            if target: execute('rustup', 'target', 'add', '--toolchain', channel, target)
+            if not missing_components(): return
         except subprocess.CalledProcessError:
             pass  # The failed query is logged; repair only this selected pin below.
     mirror = TOOLS / 'rust-dist'

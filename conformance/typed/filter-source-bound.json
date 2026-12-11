@@ -1,0 +1,48 @@
+{
+  "name": "filter-source-bound",
+  "request": {
+    "question": {
+      "function": "filter",
+      "question": "Should it stay?"
+    }
+  },
+  "client": {
+    "batch": 4
+  },
+  "source": {
+    "count": 1000,
+    "odd": "keep {n}",
+    "even": "drop {n}",
+    "empty_every": 100,
+    "empty_from": 50
+  },
+  "replies": [
+    {
+      "contains": "keep",
+      "probability": 0.95
+    },
+    {
+      "probability": 0.05
+    }
+  ],
+  "expected": {
+    "error": "record.empty",
+    "kept": 500,
+    "failed_item": "",
+    "failed": [
+      50,
+      150,
+      250,
+      350,
+      450,
+      550,
+      650,
+      750,
+      850,
+      950
+    ],
+    "max_held": 100,
+    "held_after": 0
+  },
+  "expected_class": "record"
+}

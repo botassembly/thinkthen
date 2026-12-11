@@ -24,6 +24,6 @@
   "windows": {
     "name": "Windows Server 2022 x64",
     "build": 20348,
-    "support": "tested on Windows Server 2022 x64; Windows 10 and 11 x64 are expected to work but are not tested in 0.2.0."
+    "support": "tested on Windows Server 2022 x64; Windows 10 and 11 x64 are expected to work but are not tested."
   }
 }

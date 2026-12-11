@@ -10,7 +10,6 @@ import kotlinx.serialization.json.*
 internal val contractJson = Json
 internal inline fun <reified T> contractValue(value: T): JsonElement =
     contractJson.parseToJsonElement(contractJson.encodeToString(value))
-internal fun codeName(code: ErrorCode): String = contractValue(code).jsonPrimitive.content
 internal fun JsonObject.required(name: String): JsonElement =
     getValue(name)
 internal fun JsonObject.strings(name: String): List<String> =
@@ -71,7 +70,7 @@ internal class Fixture private constructor(arguments: List<String>) : AutoClosea
 }
 
 internal fun assertError(actual: RowError, expected: JsonObject) {
-    check(codeName(actual.code) == expected.required("code").jsonPrimitive.content)
+    check(actual.code == expected.required("code").jsonPrimitive.content)
     expected["message"]?.let { check(actual.message == it.jsonPrimitive.content) }
     check(actual.httpStatus == expected["http_status"]?.jsonPrimitive?.int)
 }

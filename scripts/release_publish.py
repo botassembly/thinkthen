@@ -131,7 +131,13 @@ def main():
     parser.add_argument('--ian-approved', action='store_true', help='Confirm Ian authorized this publication')
     parser.add_argument('--repository', default=REPOSITORY, help='GitHub release repository')
     parser.add_argument('--remote', help='Git remote for the release repository')
+    parser.add_argument('--dry-run', action='store_true', help='Print the tags and draft, and push or publish nothing')
     args = parser.parse_args()
+    if args.dry_run:
+        print('would push tags ' + ' '.join(source_tags(args.tag)))
+        print(f'would publish draft review-{args.tag} as {args.tag} in {args.repository} '
+              f'if its SHA256SUMS has SHA-256 {args.checksum}')
+        return
     if not args.ian_approved:
         raise ValueError('Ian must authorize publication; invoke with --ian-approved only after his go')
     publish(args.tag, args.checksum, args.remote or f'https://github.com/{args.repository}.git', args.repository)

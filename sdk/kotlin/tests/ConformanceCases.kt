@@ -103,7 +103,7 @@ private suspend fun runSample(path: Path, sample: JsonObject, selected: Backend,
         } catch (error: CancellationException) {
             check(sample["cancelled"]?.jsonPrimitive?.boolean == true && outcome is JsonObject && outcome.required("error").jsonPrimitive.content == "local.cancelled") { "Unexpected cancellation: $path" }
         } catch (error: ThinkThenException) {
-            check(outcome is JsonObject && error.code.wireName == outcome.required("error").jsonPrimitive.content) { "Unexpected admission error: $error" }
+            check(outcome is JsonObject && error.code == outcome.required("error").jsonPrimitive.content) { "Unexpected admission error: $error" }
             check(error.httpStatus == outcome["http_status"]?.jsonPrimitive?.int) { "Call error HTTP status: $error" }
         }
     }
@@ -116,6 +116,58 @@ private suspend fun runSample(path: Path, sample: JsonObject, selected: Backend,
 suspend fun stubCases(path: Path) {
     val samples = Json.parseToJsonElement(Files.readString(path)).jsonArray
     samples.forEach { runSample(path,it.jsonObject,Backend.STUB,buildJsonObject {},true) }
+}
+/** Saved words in the other order from the shared toolbox's billing, shipping. */
+private enum class Reversed { shipping, billing }
+/** Words none of which the shared form's choices hold. */
+private enum class Unrelated { other }
+/** The saved entries form of named question definitions, as a saved toolbox holds them. */
+private fun savedEntries(definitions: JsonObject): String = buildJsonObject {
+    putJsonObject("entries") { definitions.forEach { (key, question) -> putJsonObject(key) { put("question", question) } } }
+}.toString()
+/** Each case the core and a layer both refuse gives the core's code and words. */
+private suspend fun layerRefusalCases(directory: Path) {
+    val fixture = Json.parseToJsonElement(Files.readString(directory.resolve("public-contract/layer-refusals.json"))).jsonObject
+    val toolbox = Toolbox.fromDefinitions(fixture.required("toolbox").toString())
+    // With two choices the best reaches a cut of one half, so the stub's answer is sure and its word is read.
+    val questions = AnnotationQuestions(mapOf("topic" to ChooseQuestion("Which topic?", listOf("billing", "shipping"), Threshold.cut(0.5))))
+    val answers = ThinkThen { backend = Backend.STUB }.use { client -> client.annotate(questions, "Bill me").answer() }
+    val cases = fixture.required("cases").jsonArray
+    for (element in cases) {
+        val sample = element.jsonObject
+        val name = sample.required("name").jsonPrimitive.content
+        val select = sample["select"]?.jsonObject
+        val selected = select?.required("name")?.jsonPrimitive?.content
+        val entry = sample["entry"]?.jsonPrimitive?.content
+        val refused: () -> Unit = when (sample.required("boundary").jsonPrimitive.content + ":" + (sample["site"]?.jsonPrimitive?.content ?: select?.required("function")?.jsonPrimitive?.content)) {
+            "toolbox:decide" -> { { toolbox.decide(selected!!) } }
+            "toolbox:choose" -> { { toolbox.choose(selected!!, Reversed::class) } }
+            "layer:form_name", "layer:form_function" -> { { answers.decide(entry!!) } }
+            "layer:saved_domain" -> { { answers.choose("topic", Reversed::class) } }
+            "layer:answer_label" -> {
+                // An enum whose words are not the saved ones is refused before any word is read.
+                check(runCatching { answers.choose("topic", Unrelated::class) }.exceptionOrNull().let { it is ThinkThenException && it.code == "usage.question" })
+                println("Kotlin layer refusal: $name: not applicable: a form read checks the saved words against the enum first, so no answer word outside it is read")
+                continue
+            }
+            "layer:nonfinite_threshold" -> {
+                println("Kotlin layer refusal: $name: not applicable: only Zig names this site, for a bar its JSON writer cannot carry")
+                continue
+            }
+            // Kotlin's own saved read and selection, which the library refuses in Kotlin's words.
+            "saved:filter" -> { { Toolbox.fromJson(savedEntries(sample.required("toolbox").jsonObject)).filter(selected!!) } }
+            else -> error("Unclassified layer refusal: $name")
+        }
+        try {
+            refused()
+            error("Accepted layer refusal case: $name")
+        } catch (error: ThinkThenException) {
+            check(error.code == sample.required("code").jsonPrimitive.content) { "Layer refusal code: $name: ${error.code}" }
+            val message = (sample["messages"]?.jsonObject?.required("kotlin") ?: sample.required("message")).jsonPrimitive.content
+            check(error.message == message) { "Layer refusal message: $name: ${error.message}" }
+        }
+        println("Kotlin layer refusal: $name")
+    }
 }
 private fun admissionCases(directory: Path) {
     val samples = Json.parseToJsonElement(Files.readString(directory.resolve("public-contract/usage-admission.json"))).jsonArray
@@ -152,7 +204,7 @@ private fun admissionCases(directory: Path) {
             Toolbox.fromJson(input.toString())
             error("Accepted admission case: $name")
         } catch (error: ThinkThenException) {
-            check(error.code.wireName == sample.required("code").jsonPrimitive.content) { "Admission code: $name" }
+            check(error.code == sample.required("code").jsonPrimitive.content) { "Admission code: $name" }
             check(error.message == expected) { "Admission message: $name: ${error.message} != $expected" }
             check(!error.message.orEmpty().contains("secret-placeholder")) { "Admission leaked a secret: $name" }
         }
@@ -176,7 +228,7 @@ private suspend fun optionCases(path: Path) {
                 else Toolbox.fromJson(saved.toString())
                 error("Accepted invalid shared option: $path")
             }
-            catch (error: ThinkThenException) { check(error.code.wireName == failure) { "Wrong option admission: $error expected $failure" } }
+            catch (error: ThinkThenException) { check(error.code == failure) { "Wrong option admission: $error expected $failure" } }
         } else {
             runSample(path,sample,Backend.STUB,sample.required("client").jsonObject,true)
             val equivalent = JsonObject(sample + ("request" to sample.required("equivalent_request")))
@@ -208,7 +260,7 @@ private suspend fun keptItemsCase(path: Path, selected: Backend, defaults: JsonO
                 check(failed.isEmpty()) { "filter hid a failed record" }
             } catch (failure: FailedException) {
                 check(failure.rows.map { it.position } == failed.map { it.jsonObject.required("position").jsonPrimitive.long }) { "filter failures changed" }
-                check(failure.code.wireName == failed.first().jsonObject.required("error").jsonObject.required("code").jsonPrimitive.content)
+                check(failure.code == failed.first().jsonObject.required("error").jsonObject.required("code").jsonPrimitive.content)
             }
             check(actual == wanted && actual.indices.all { actual[it] === wanted[it] }) { "filter changed shared filter inputs" }
         }
@@ -218,7 +270,10 @@ private suspend fun keptItemsCase(path: Path, selected: Backend, defaults: JsonO
 
 fun main(args: Array<String>) = runBlocking {
     val directory = Path.of(args[0])
-    if (args.getOrNull(1) != "--entry-forms") admissionCases(directory.parent)
+    if (args.getOrNull(1) != "--entry-forms") {
+        admissionCases(directory.parent)
+        layerRefusalCases(directory.parent)
+    }
     optionCases(directory.parent.parent.resolve("construction/options.json"))
     val manifest = Json.parseToJsonElement(Files.readString(directory.resolve("manifest.json"))).jsonObject
     val defaults = manifest.required("client").jsonObject
@@ -238,6 +293,71 @@ fun main(args: Array<String>) = runBlocking {
         val sample = Json.parseToJsonElement(Files.readString(path)).jsonObject
         for(selected in listOf(Backend.SYSTEMONE,Backend.OPENAI)) runSample(path,sample,selected,defaults,false)
     }
+    for(name in manifest.required("source_cases").jsonArray) {
+        val path = directory.resolve(name.jsonPrimitive.content)
+        for(selected in listOf(Backend.SYSTEMONE,Backend.OPENAI)) sourceCase(path,selected,defaults)
+    }
+}
+
+// Feature: a filter over records made one at a time frees each declined record once the call has
+// settled it, so it holds only the records in flight and the failed ones.
+private suspend fun sourceCase(path: Path, selected: Backend, defaults: JsonObject) {
+    val sample = Json.parseToJsonElement(Files.readString(path)).jsonObject
+    val source = sample.required("source").jsonObject
+    val expected = sample.required("expected").jsonObject
+    fun number(name: String) = source.required(name).jsonPrimitive.int
+    val made = mutableListOf<java.lang.ref.WeakReference<String>>()
+    fun alive(): Int { System.gc(); return made.count { it.get() != null } }
+    var given = 0
+    val records = flow {
+        for (n in 1..number("count")) {
+            given = maxOf(given, alive())
+            val text = if ("empty_every" in source && n % number("empty_every") == number("empty_from")) String(CharArray(0))
+                else source.required(if (n % 2 == 1) "odd" else "even").jsonPrimitive.content.replace("{n}", n.toString())
+            made += java.lang.ref.WeakReference(text)
+            emit(text)
+        }
+    }
+    // The failure that carries the failed records reaches this code down the coroutine library's own
+    // stack, whose frames above hold it until they return. The filter runs in its own function and the
+    // count waits for one yield, so that stack has unwound before the records are counted.
+    val (kept, keptPeak, failed) = runSource(path, selected, defaults, sample, records, ::alive)
+    val peak = maxOf(keptPeak, given)
+    kotlinx.coroutines.yield()
+    check(kept == expected.required("kept").jsonPrimitive.int) { "Source case kept $kept" }
+    check(failed == expected.required("failed").jsonArray.map { it.jsonPrimitive.long }) { "Source case failed $failed" }
+    check(peak <= expected.required("max_held").jsonPrimitive.int) { "Source case held $peak records at once" }
+    val after = alive()
+    check(after == expected.required("held_after").jsonPrimitive.int) { "Source case held $after records after the call" }
+    println("Kotlin source case ${path.fileName} on $selected: at most $peak held")
+}
+
+private suspend fun runSource(path: Path, selected: Backend, defaults: JsonObject, sample: JsonObject, records: Flow<String>, alive: () -> Int): Triple<Int, Int, List<Long>> {
+    val expected = sample.required("expected").jsonObject
+    var kept = 0
+    var peak = 0
+    var failed = emptyList<Long>()
+    Fixture.case(path).use { fixture ->
+        ThinkThen { backend = selected; url = fixture.url; apiKey = ApiKey("loopback-only")
+            model = defaults["model"]?.jsonPrimitive?.contentOrNull
+            batch = sample.required("client").jsonObject.required("batch").jsonPrimitive.int
+            retry = RetryPolicy(0,0.milliseconds,10000.milliseconds)
+        }.use { client ->
+            try {
+                client.filter(sample.required("request").jsonObject.required("question").jsonObject.required("question").jsonPrimitive.content, records).collect { item ->
+                    check(item.startsWith("keep")) { "Kept a declined record: $item" }
+                    kept++
+                    peak = maxOf(peak, alive())
+                }
+            } catch (failure: FailedException) {
+                check(failure.code == expected["error"]?.jsonPrimitive?.content) { "Source case error ${failure.code}" }
+                failed = failure.rows.map { it.position }
+                val record = expected.required("failed_item").jsonPrimitive.content
+                failure.rows.forEach { row -> check(row.item == record) { "Failed row ${row.position} carries ${row.item}" } }
+            }
+        }
+    }
+    return Triple(kept, peak, failed)
 }
 
 // The public filter exposes kept items and failed rows; answered-no rows have no public view.

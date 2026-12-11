@@ -8,6 +8,11 @@ internal static class CSharpIdealCases
     private enum Urgency { Routine=10, Urgent=0 }
     private enum Phrase { LateDelivery, Routine }
     private static void Check(bool condition,string reason) { if(!condition) throw new Exception(reason); }
+    // A freed call's last worker can finish a moment after the free returns; the settled usage
+    // read waits for it, then counts the calls still running.
+    private static bool Settled(ThinkThenClient client) =>
+        client.Call(new System.Text.Json.Nodes.JsonObject { ["operation"]="usage", ["settled"]=true })
+            .Single().GetProperty("active_calls").GetUInt64()==0;
     internal static async Task Run(string scenario)
     {
         if(scenario=="yes") await ScalarTiming();
@@ -196,7 +201,7 @@ internal static class CSharpIdealCases
             var row=error.Rows[0];
             Check(row.Function==Function.Decide&&row.IsFailed&&ReferenceEquals(row.Item,original)&&error.Message==row.Error.Message,"scalar service failure retains its original record and message");
             Check(pending.IsFaulted&&ReferenceEquals(pending.Exception!.InnerException,error),"await preserves the original service exception");
-            Check(client.Usage.ActiveCalls==0&&client.Usage.ActiveAttempts==0,"service failure settles its call and attempts before reaching the caller");
+            Check(Settled(client)&&client.Usage.ActiveAttempts==0,"service failure settles its call and attempts before reaching the caller");
         }
     }
     private static async Task ScalarTiming()
@@ -229,7 +234,7 @@ internal static class CSharpIdealCases
                     Check(error.Code==(record is null ? "record.missing" : "record.empty")&&error.Code==row.Error.Code&&error.HttpStatus==row.Error.HttpStatus&&error.Message==row.Error.Message,"scalar failure preserves code and payload");
                     Check(pending.IsFaulted&&ReferenceEquals(pending.Exception!.InnerException,error),"await preserves the original task exception");
                 }
-                Check(client.Usage.ActiveCalls==0,"scalar failure disposes its async enumerator");
+                Check(Settled(client),"scalar failure disposes its async enumerator");
             }
         }
         var metadata=ScalarJson.Default.String;
@@ -248,11 +253,11 @@ internal static class CSharpIdealCases
         {
             try { await call(); throw new Exception("explicit metadata scalar failure returned"); }
             catch(FailedException error) { Check(error.Code=="record.empty"&&error.Rows.Count==1,"explicit metadata keeps the same failure boundary"); }
-            Check(client.Usage.ActiveCalls==0,"metadata scalar failure disposes its call");
+            Check(Settled(client),"metadata scalar failure disposes its call");
         }
         Check(typeof(ThinkThenClient).Assembly.GetType("ThinkThen.RecordException") is null,"removed exception has no alias");
         Check(client.Usage.Attempts==attempts,"blank and missing scalar records make no transport request");
-        Check((await client.DecideAsync("Ready?","usable after failures")).IsAnswered&&client.Usage.ActiveCalls==0,"client remains usable without retained scalar calls");
+        Check((await client.DecideAsync("Ready?","usable after failures")).IsAnswered&&Settled(client),"client remains usable without retained scalar calls");
         var partial=new AnnotationQuestions
         {
             {"refund",DecideQuestion.Create("Refund?",new(){Field=Pointer.From("/absent")})},
@@ -263,25 +268,27 @@ internal static class CSharpIdealCases
         Check(form.IsAnswered&&form.Answer.Entries.Values.Count(row=>row.IsFailed)==2&&form.Answer.Score("urgency").IsAnswered,"an answered scalar form retains several failed children");
         try { form.ThrowIfFailed(); throw new Exception("partial form check ignored its failed children"); }
         catch(FailedException) { }
-        Check(client.Usage.ActiveCalls==0,"returned partial form closes its call");
+        Check(Settled(client),"returned partial form closes its call");
     }
+    // A row a test builds prints through the library too, so it must be a row the library accepts:
+    // choose and find carry a probability, and an error message is escaped as the core reads it.
     private static void ModelFormatting()
     {
         var source=new Source("fixture",Backend.Stub,"stub");
-        var choice=ThinkThenModelFactory.Answered<string,string>(Function.Choose,"a\r\nb\tc",source,item:"original");
+        var choice=ThinkThenModelFactory.Answered<string,string>(Function.Choose,"a\r\nb\tc",source,probability:.9,item:"original");
         Check(choice.ToString()=="a  b c"&&$"{choice}"=="a  b c"&&string.Format("{0}",choice)=="a  b c"&&"value="+choice=="value=a  b c","all result formatting folds only leaf controls");
         using(var saved=JsonDocument.Parse(JsonSerializer.Serialize(choice))) Check(saved.RootElement.GetProperty("answer").GetString()=="a\r\nb\tc","saving never folds bare answer text");
         var tags=ThinkThenModelFactory.Answered<ValueList<string>,string>(Function.Tag,["a\tb","c\nd"],source);
         Check(tags.ToString()=="a b\tc d","leaf folding preserves structural tag separators");
-        var found=ThinkThenModelFactory.Answered<TextSpan?,string>(Function.Find,new("a\r\nb\tc",0,6),source);
+        var found=ThinkThenModelFactory.Answered<TextSpan?,string>(Function.Find,new("a\r\nb\tc",0,6),source,probability:.9);
         Check(found.ToString()=="a  b c","find prints a safely folded leaf");
         var small=ThinkThenModelFactory.Answered<double,string>(Function.Score,.0000001,source);
         var smallest=ThinkThenModelFactory.Answered<double,string>(Function.Score,double.Epsilon,source);
         Check(small.ToString()=="0.0000001"&&smallest.ToString()=="0."+new string('0',323)+"5","score printing matches the command's plain decimal representation");
-        var phrase=ThinkThenModelFactory.Answered<Phrase,string>(Function.Choose,Phrase.LateDelivery,source);
+        var phrase=ThinkThenModelFactory.Answered<Phrase,string>(Function.Choose,Phrase.LateDelivery,source,probability:.9);
         Check(phrase.ToString()=="late delivery","enum naming follows the shared lowercase-word policy");
-        var failed=ThinkThenModelFactory.Failed<bool,string>(Function.Decide,new(ErrorCode.RecordMissing,"a\r\nb\tc"),source);
-        Check(failed.ToString()=="failed: record.missing: a  b c","failure messages fold leaf controls safely");
+        var failed=ThinkThenModelFactory.Failed<bool,string>(Function.Decide,new("record.missing","a\r\nb\tc"),source);
+        Check(failed.ToString()=="failed: record.missing: a\\r\\nb\\tc","the core escapes controls in a failure message, as it does for every error");
     }
     private sealed class PoisonRecord
     {
@@ -301,10 +308,22 @@ internal static class CSharpIdealCases
     private static async Task ReentrantConverterClose()
     {
         var converter=new ClosingConverter(); var json=new JsonSerializerOptions(); json.Converters.Add(converter);
-        await using var client=new ThinkThenClient(new(){Json=json}); converter.Client=client;
-        try { await client.DecideAsync("Ready?",new CloseRecord()); throw new Exception("reentrant close did not cancel the active call"); }
-        catch(OperationCanceledException) { }
+        await using(var client=new ThinkThenClient(new(){Json=json}))
+        {
+            // A record from a source is encoded while its call is open, so closing cancels the call.
+            converter.Client=client;
+            try { await foreach(var _ in client.DecideStreamAsync("Ready?",Arriving(new CloseRecord()))) {} throw new Exception("reentrant close did not cancel the active call"); }
+            catch(OperationCanceledException) { }
+        }
+        await using(var client=new ThinkThenClient(new(){Json=json}))
+        {
+            // A held record is encoded before its call opens, so closing leaves no call to open.
+            converter.Client=client;
+            try { await client.DecideAsync("Ready?",new CloseRecord()); throw new Exception("reentrant close opened a call on a closed client"); }
+            catch(UsageException error) when(error.Code=="usage.closed") { }
+        }
     }
+    private static async IAsyncEnumerable<T> Arriving<T>(T record) { await Task.Yield(); yield return record; }
 }
 
 [JsonSerializable(typeof(string))]

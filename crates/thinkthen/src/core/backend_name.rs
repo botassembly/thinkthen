@@ -15,10 +15,7 @@ macro_rules! backend_names {
         impl std::str::FromStr for BackendName {
             type Err = Error;
             fn from_str(value: &str) -> Result<Self, Error> {
-                match value { $($name => Ok(Self::$variant),)+ _ => {
-                    let advertised = Self::ALL.iter().copied().filter(|backend| backend.advertised()).map(Self::as_str).collect::<Vec<_>>();
-                    Err(Error::new(ErrorKind::Backend, crate::core::diagnostic::unknown_option_value("backend", value, &advertised)))
-                } }
+                match value { $($name => Ok(Self::$variant),)+ _ => Err(Self::unknown(value)) }
             }
         }
         impl BackendName {
@@ -26,6 +23,11 @@ macro_rules! backend_names {
             pub const ALL:&'static [Self]=&[$(Self::$variant,)+];
             /// Whether public guidance advertises this backend.
             pub(crate) const fn advertised(self) -> bool { !matches!(self, Self::Stub) }
+            pub(crate) fn unknown(value: &str) -> Error {
+                let advertised = Self::ALL.iter().copied().filter(|backend| backend.advertised()).map(Self::as_str).collect::<Vec<_>>();
+                Error::new(ErrorKind::Backend, crate::core::diagnostic::unknown_option_value("backend", value, &advertised))
+            }
+
             /// The explicit native discriminator.
             #[doc(hidden)]
             #[must_use]

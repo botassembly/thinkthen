@@ -1,6 +1,6 @@
 import {
   Client, UsageError, CancelledError, decide, choose, tag, score, find, rank, filter,
-  recognize, relate, type AnyRow, type ChooseRow, type DecideQuestion,
+  recognize, relate, call, describe, BackendError, type AnyRow, type ChooseRow, type DecideQuestion,
 } from "../index.js";
 
 const client = new Client({ backend: "stub" });
@@ -77,5 +77,10 @@ for await (const check of client.decideStream("Ready?", records)) {
   const sameShape: number = check.item.localOnly;
   void sameShape;
 }
+
+const results: unknown[] = await client.call({operation: "describe"}).toArray();
+const moduleResults: unknown[] = await call({operation: "usage"}).toArray();
+const description: unknown = describe();
+void [results, moduleResults, description, BackendError];
 
 await client.close();

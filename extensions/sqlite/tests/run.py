@@ -91,6 +91,13 @@ class Host:
                 assert result["code"] == ERROR, result
                 assert code in result["message"], result
 
+    def general(self, request):
+        return [json.loads(row[0]) for row in self.ok('SELECT result FROM thinkthen_call(?)', [json.dumps(request)])]
+
+    def general_failure(self, request, code):
+        result = self.sql('SELECT result FROM thinkthen_call(?)', [json.dumps(request)])
+        assert result['code'] == ERROR and result['message'].startswith(code + ':') and not result['rows'], result
+
     def call_failure(self, request, code):
         self.call(request, code)
 
@@ -163,7 +170,7 @@ class Host:
 
 
 sys.path.insert(0, str(ROOT / 'databases/duckdb/tests'))
-from migration_cases import command, fixture, run_cases, options_cases, SqlError, strict_equal
+from migration_cases import call_cases, command, fixture, run_cases, options_cases, SqlError, strict_equal
 from admission_cases import cases as admission_cases, diagnostic
 
 
@@ -175,6 +182,11 @@ if STREAMING_ONLY:
 
 with Host() as host:
     host.configure({'backend': 'stub'})
+    # Speed, for the record: one decide over 20,000 stub rows.
+    source = "WITH RECURSIVE r(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM r WHERE n<20000) SELECT 'x' AS record FROM r"
+    started = time.monotonic()
+    assert host.ok('SELECT count(*) FROM thinkthen_decide(?,?)', [source, 'Ready?']) == [[20000]]
+    print(f'SQLite decide over 20000 stub rows: {time.monotonic() - started:.2f} s', flush=True)
     source = "SELECT ?1 AS id,CASE WHEN ?2=42 AND ?3=1.5 AND ?4=1 AND ?5 IS NULL THEN ?6 END AS record"
     rows = host.ok('SELECT id,status FROM thinkthen_decide(?,?) WHERE params=?',
         [source, 'Ready?', json.dumps(['bound-id', 42, 1.5, True, None, 'evidence'])])
@@ -186,7 +198,7 @@ with Host() as host:
         assert result['message'].startswith('usage.argument: params '), (parameters, result)
     result = host.sql('SELECT * FROM thinkthen_rank(?,?) WHERE levels=? AND top=?',
         ["SELECT 'evidence' AS record", 'Order?', '["low","high"]', -1])
-    assert result['code'] == ERROR and 'usage.question' in result['message'] and not result['rows'], result
+    assert result['code'] == ERROR and result['message'] == 'usage.argument: top must be a count of at least 1' and not result['rows'], result
     # Feature: a relation rule names its relation with `relation`, as on every surface.
     relate = "SELECT * FROM thinkthen_relate('SELECT ''Ada works for Acme.'' AS record') WHERE rules = ?"
     assert len(host.ok(relate, ['[{"relation":"works_for","source":"person","target":"organization"}]'])) == 1
@@ -204,6 +216,7 @@ with Host() as host:
         diagnostic(case, code, message, expected)
 if ADMISSION_ONLY:
     sys.exit(0)
+call_cases(Host)
 streaming(Host, LOOPBACK)
 
 with Host() as host:
@@ -253,9 +266,10 @@ with Host() as host:
     for key,value in [('batch',1.5),('api_key','do-not-store'),('url','https://invalid.example'),('key_source','OTHER_KEY'),('mode','proxy'),('adapter','stub')]:
         assert host.sql('SELECT thinkthen_set(?,?)',[key,value])['code']==ERROR,(key,value)
     assert host.sql("SELECT thinkthen_configure('{}')")['code']==ERROR
-    for argument,value in [('format','json\0text'),('record_column','record\0other'),('id_column','id\0other')]:
-        result=host.sql('SELECT * FROM thinkthen_decide(?,?) WHERE '+argument+' = ?',
-            ["SELECT 7 AS id, '{}' AS record",'Ready?',value])
+    # The zero byte is built in SQL: SQLite 3.41's JSON functions, which the test host reads its commands with, end text there.
+    for argument,value in [('format',"'json'||char(0)||'text'"),('record_column',"'record'||char(0)||'other'"),('id_column',"'id'||char(0)||'other'")]:
+        result=host.sql('SELECT * FROM thinkthen_decide(?,?) WHERE '+argument+' = '+value,
+            ["SELECT 7 AS id, '{}' AS record",'Ready?'])
         assert result['code'] not in (ROW,DONE),(argument,result)
     host.ok('CREATE TABLE docs(n INTEGER PRIMARY KEY,id,record TEXT)')
     host.ok("INSERT INTO docs VALUES(1,19,'alpha'),(2,x'00ff',NULL),(3,'last','beta')")
@@ -281,7 +295,8 @@ with Host() as host:
     unnamed=host.ok("SELECT source FROM thinkthen_decide('SELECT ''x'' AS record','Ready?')")[0][0]
     named=host.ok("SELECT source FROM thinkthen_decide('SELECT ''x'' AS record','Ready?') WHERE name='audit'")[0][0]
     assert unnamed!=named and json.loads(named)['name']=='audit',(unnamed,named)
-    assert 'name' not in json.loads(unnamed),unnamed
+    # The library writes every field of a source; an unnamed call's name is null.
+    assert json.loads(unnamed)['name'] is None,unnamed
     for source in ["SELECT json_object('body','alpha') AS record", "SELECT json('{\"body\":\"alpha\"}') AS record", "SELECT '{\"body\":\"alpha\"}' AS record"]:
         rows=host.ok('SELECT answer,probability FROM thinkthen_decide(?,?) WHERE field=?',[source,'Ready?','/body'])
         assert rows==host.ok('SELECT answer,probability FROM thinkthen_decide(?,?) WHERE field=?',
@@ -334,7 +349,8 @@ with Host() as host:
     rows = host.ok("SELECT json_object('names', answer) FROM thinkthen_recognize(?) WHERE kinds = ?",
         ["SELECT 'Ada' AS record", '["person"]'])
     names = json.loads(rows[0][0], object_pairs_hook=lambda pairs: pairs)[0][1]
-    assert [[key for key, _ in name] for name in names] == [['kind', 'text', 'start_offset', 'end_offset', 'probability']], rows
+    # The host writes each name's keys in sorted order.
+    assert [[key for key, _ in name] for name in names] == [['end_offset', 'kind', 'probability', 'start_offset', 'text']], rows
 
     # Feature: filter returns kept rows, then raises once for failed records.
     with fixture(LOOPBACK, ROOT / 'conformance/typed/filter-rows.json') as (server, url), Host(url) as filtered_host:
@@ -367,12 +383,14 @@ with Host() as host:
         ['["billing","shipping"]', '{"billing":"Invoices and refunds."}'])
     assert plain != described, (plain, described)
 
-    # Feature: the extension's own argument errors name the argument with a shared code.
+    # Feature: argument errors name the argument with a shared code; the host words those of the question.
     for sql, parameters, message in [
         ("SELECT * FROM thinkthen_decide('SELECT ''x'' AS record','Ready?') WHERE threshold = '0.7'", [],
-         'usage.argument: threshold must be a number, not text'),
+         'usage.argument: threshold must be a number'),
+        ("SELECT * FROM thinkthen_rank('SELECT ''x'' AS record','Order?') WHERE levels = '[\"low\",\"high\"]' AND top = 1.5", [],
+         'usage.argument: top must be an integer'),
         ("SELECT * FROM thinkthen_decide('SELECT ''x'' AS record')", [],
-         'usage.argument: question is required for thinkthen_decide'),
+         'usage.question: '),
         ("SELECT * FROM thinkthen_decide('SELECT ''x'' AS body','Ready?')", [],
          'usage.argument: source_sql has no column named record; name one with record_column'),
         ("SELECT * FROM thinkthen_choose('SELECT ''x'' AS record','Team?') WHERE choices = 'a,b'", [],
@@ -386,7 +404,9 @@ with Host() as host:
          'usage.argument: source_sql must be read-only'),
     ]:
         result = host.sql(sql, parameters)
-        assert result['code'] == ERROR and result['message'].startswith(message) and not result['rows'], (sql, result)
+        exact = message.endswith(('number', 'integer'))
+        assert result['code'] == ERROR and not result['rows'], (sql, result)
+        assert result['message'] == message if exact else result['message'].startswith(message), (sql, result)
 print('SQLite shared shape, typed ids, JSON columns, kept-only filter and argument errors pass')
 
 options_cases(Host)

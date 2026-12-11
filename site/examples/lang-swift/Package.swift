@@ -5,7 +5,7 @@ let package = Package(
   name: "Example",
   platforms: [.macOS("15.0")],
   dependencies: [
-    .package(url: "https://github.com/botassembly/thinkthen", exact: "0.2.0"),
+    .package(url: "https://github.com/botassembly/thinkthen", exact: "0.3.0"),
   ],
   targets: [
     .executableTarget(

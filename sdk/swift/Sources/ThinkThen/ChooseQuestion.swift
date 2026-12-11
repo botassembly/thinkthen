@@ -38,7 +38,9 @@ public struct ChooseQuestion<ChoiceValue: Sendable>: SavedQuestion, FunctionShap
     {
       return value
     }
-    throw InternalError(code: .internalBug, message: "Answer is outside the enum's choices")
+    // The library checked the saved words against the enum, so this is the library's own
+    // refusal of a word outside it.
+    throw layerError("usage.question", site: "answer_label")
   }
   public static func decodeAnswer(_ data: Data, using decoder: JSONDecoder) throws -> Answer {
     return try convert(decoder.decode(String.self, from: data))

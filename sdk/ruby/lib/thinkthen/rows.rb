@@ -1,20 +1,25 @@
 # frozen_string_literal: true
 
 module ThinkThen
-  # A single-pass Enumerable of native outcomes. Close it when external iteration stops early.
+  # A single-pass Enumerable of a call's results. Close it when external iteration stops early.
+  # Each read waits on the caller's thread; the layer starts no thread of its own, except to
+  # free a call closed in a fiber with a scheduler (see CallOwner#close).
   class Rows < Enumerator
-
-    def initialize(client, request, records, cancel, question)
-      @client, @question, @items, @position = client, question, {}, 0
+    # Records the caller already holds go in the request, so the library batches them
+    # as a whole; records that arrive over time are sent one at a time as it asks.
+    # A filter's failed rows are held for its one error instead of being yielded.
+    def initialize(client, request, records, cancel, decode, hold: true, filter: false)
+      @client, @decode, @items, @failed, @position, @settled, @filter = client, decode, {}, {}, 0, 0, filter
       initial = records.is_a?(Array) ? Array.new(records) : nil
       @initial = initial
-      @owner = CallOwner.new(client.send(:admit, request, initial))
+      held = hold && initial ? Native.with_records(request, initial) : nil
+      @position = initial.size if held && initial
+      @owner = CallOwner.new(client.send(:admit, held || request))
       @cancel = cancel
       @cancel&.attach(@owner)
       # @type var input: untyped
-      input = initial ? [] : records
-      @records = input.to_enum(:each)
-      @reader = nil
+      input = (initial || records.nil?) ? nil : records
+      @records = input&.to_enum(:each)
       @driver = Mutex.new
       @traversal = Mutex.new
       @traversing = false
@@ -95,13 +100,9 @@ module ThinkThen
         Thread.handle_interrupt(Object => :never) do
           begin
             drive
-          rescue Interrupt => interruption
+          rescue Interrupt
             @owner.cancel
-            begin
-              Native.checked { |error| Native.thinkthen_cancelled_error(error) }
-            rescue CancelledError => error
-              raise error, cause: interruption
-            end
+            raise Native.layer_error("local.cancelled")
           end
         end
       ensure
@@ -114,10 +115,9 @@ module ThinkThen
     def release
       return unless @driver&.try_lock
       begin
-        @reader&.close
-        @reader = nil
         @initial = nil
         @items.clear
+        @failed.clear
         @records = nil
       ensure
         @driver.unlock
@@ -126,74 +126,68 @@ module ThinkThen
 
     def drive
       while true
-        native = Native::Row.new
-        begin
-          status = blocking_next(native)
-          if status == 0
-            position = native[:position]
-            item = @initial ? @initial[position - 1] : @items.delete(position)
-            return Row.decode(native, question: @question, item: item)
+        (kind, value, json), settled = @owner.use do |pointer|
+          # An interrupt reaches Ruby between the library's short waits.
+          step = Thread.handle_interrupt(Object => :immediate) { Native.step(pointer) }
+          [step, Native.thinkthen_general_settled(pointer)]
+        end
+        # The row takes its own record first, since the settled count already includes it.
+        record = kind == :result ? item(value["position"]) : nil
+        settle(settled)
+        case kind
+        when :result
+          if @filter && value["status"] == "failed"
+            @failed[value["position"]] = record
+            next
           end
-          raise StopIteration if status == 1
-        ensure
-          Native.thinkthen_row_free(native)
+          return @decode.call(value, record, json)
+        when :end then raise StopIteration
+        when :failure
+          # @type var rows: Array[untyped]
+          rows = Array(value["failed"])
+          failed = rows.map { |row| @decode.call(row, @failed.delete(row["position"]), nil) }
+          raise Native.exception(value, failed)
         end
         supply_input
       end
     end
 
-    # Ruby can interrupt a thread wait; FFI cannot interrupt a foreign call.
-    # Cancel before joining, then release row memory after the foreign call ends.
-    def blocking_next(native)
-      @reader ||= NativeReader.new(@owner)
-      read = @reader.start(native)
-      finished = false
-      begin
-        status = Thread.handle_interrupt(Object => :immediate) { read.value }
-        finished = true
-        status
-      ensure
-        begin
-          # Thread#kill runs ensure blocks but no rescue, so cancel here.
-          @owner.cancel unless finished
-        ensure
-          # Keep the row pinned until the native operation has stopped.
-          read.value rescue nil
-        end
-      end
+    # The library needs no record at or below the settled count again, so drop each one held.
+    def settle(settled)
+      ((@settled + 1)..settled).each { |at| @items.delete(at) }
+      @settled = settled if settled > @settled
     end
 
+    def item(position)
+      return nil unless position.is_a?(Integer)
+      @initial ? @initial[position - 1] : @items.delete(position)
+    end
+
+    # A row that finishes while this waits for the caller's next record arrives with that record.
     def supply_input
-      record = begin
-        # Caller input may block in Ruby; native storage stays protected outside it.
-        Thread.handle_interrupt(Object => :immediate) { @records.next }
-      rescue StopIteration
-        @owner.use { |pointer| Native.thinkthen_call_end_input(pointer) }
-        return
+      initial = @initial
+      if initial
+        return end_input if @position >= initial.size
+        record = initial.fetch(@position)
+      else
+        records = @records
+        return end_input unless records
+        begin
+          # Caller input may block in Ruby; native storage stays protected outside it.
+          record = Thread.handle_interrupt(Object => :immediate) { records.next }
+        rescue StopIteration
+          return end_input
+        end
       end
       @position += 1
-      @items[@position] = record
-      kind, value = Native.record_value(record)
-      if value.nil?
-        @owner.use do |pointer|
-          Native.checked do |error|
-            kind == "missing" ? Native.thinkthen_call_send_missing(pointer, error) : Native.thinkthen_call_send_invalid(pointer, error)
-          end
-        end
-        return
-      end
-      text = kind == "text"
-      Native.bytes(value) do |bytes, length|
-        @owner.use do |pointer|
-          Native.checked do |error|
-            if text
-              Native.thinkthen_call_send_text(pointer, bytes, length, error)
-            else
-              Native.thinkthen_call_send_json(pointer, bytes, length, error)
-            end
-          end
-        end
-      end
+      @items[@position] = record unless initial
+      json = Native.record(record) || Native::NOT_JSON
+      @owner.use { |pointer| Native.send_record(pointer, json) }
+    end
+
+    def end_input
+      @owner.use { |pointer| Native.thinkthen_general_end_input(pointer) }
+      nil
     end
   end
 end

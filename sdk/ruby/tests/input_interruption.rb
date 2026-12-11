@@ -42,22 +42,18 @@ if $PROGRAM_NAME == __FILE__
         main.raise(RuntimeError, "caller interruption") if action == "raise"
         $stdin.read
       end
-      freed = false
-      trace = TracePoint.new(:return) do |event|
-        freed = true if event.method_id == :release && event.defined_class.to_s == "#<Class:ThinkThen::Native::CallPointer>"
-      end
       begin
-        error = trace.enable do
-          raises(action == "interrupt" ? ThinkThen::CancelledError : action == "timeout" ? Timeout::Error : RuntimeError) do
-            stream.to_a
-          end
+        error = raises(action == "interrupt" ? ThinkThen::CancelledError : action == "timeout" ? Timeout::Error : RuntimeError) do
+          stream.to_a
         end
         assert(error.cause.is_a?(Interrupt), "Ctrl-C keeps its cause") if action == "interrupt"
         equal("caller interruption", error.message, "Thread#raise keeps its error") if action == "raise"
-        assert(stream.closed? && freed, "input interruption frees the native call")
+        # The library ends a freed call on its own thread, so wait for the client's count.
+        deadline = Process.clock_gettime(Process::CLOCK_MONOTONIC) + 30
+        sleep(0.05) until client.usage.active_calls.zero? || Process.clock_gettime(Process::CLOCK_MONOTONIC) > deadline
+        assert(stream.closed? && client.usage.active_calls.zero?, "input interruption frees the native call")
         puts "closed and freed"
       ensure
-        trace.disable
         controller.kill.join
         stream.close
       end

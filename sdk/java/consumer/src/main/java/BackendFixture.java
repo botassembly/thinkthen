@@ -14,6 +14,7 @@ public final class BackendFixture implements AutoCloseable {
         var args = new java.util.ArrayList<String>();
         args.add(System.getenv("THINKTHEN_LOOPBACK"));
         if (mode.equals("unavailable")) args.add("--unavailable");
+        else if (mode.startsWith("guide:")) { args.add("--guide-scenario"); args.add(mode.substring("guide:".length())); }
         else if (java.util.List.of("headers", "body", "refusal-body").contains(mode)) { args.add("--held"); args.add(mode); }
         else args.add(mode);
         process = new ProcessBuilder(args).redirectError(ProcessBuilder.Redirect.INHERIT).start();

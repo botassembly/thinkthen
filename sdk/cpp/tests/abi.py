@@ -10,6 +10,7 @@ import tempfile
 
 prefix, fixture_manifest = map(Path, sys.argv[1:])
 manifest = json.loads(fixture_manifest.read_text())
+bound = set(json.loads((Path(__file__).resolve().parents[3] / "scripts/thin-layers/cpp.json").read_text())["native"])
 with tempfile.TemporaryDirectory() as directory:
     root = Path(directory)
     installed = root / "installed"
@@ -38,6 +39,9 @@ target_link_libraries(unknown_code_consumer PRIVATE ThinkThen::CppNlohmann)
                     str(engines[0]), "--attempted", str(engines[0]) if platform.system() == "Darwin" else engines[0].name,
                     "--", str(build / "consumer"), "client"], check=True)
     for case in manifest["cases"]:
+        if case.get("missing") and case["missing"] not in bound:
+            print(f'installed C++ ABI: {case["name"]} skipped; the headers do not call {case["missing"]}')
+            continue
         with tempfile.TemporaryDirectory(dir=engines[0].parent) as staging:
             replacement = Path(staging) / engines[0].name
             shutil.copy2(case["library"], replacement)

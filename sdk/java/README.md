@@ -23,4 +23,4 @@ public class Example {
 
 A scalar judgement failure throws `FailedException` at the call. A successfully returned scalar result is answered or unsure; its `answer()` can throw `UnsureException`. Bulk results and form entries retain their failed states, and their reads can also throw `FailedException`; catch `NoAnswerException` for either missing-answer state. State checks, detail, printing and storing a result are safe. A result keeps the original record as `item()`, excluding it from equality and hashing.
 
-The [Java guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/java.md) covers every function and the [API reference](https://github.com/botassembly/thinkthen/blob/v0.2.0/sdk/java/API.md) describes settings and ownership.
+The [Java guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/java.md) covers every function and the [API reference](https://github.com/botassembly/thinkthen/blob/main/sdk/java/API.md) describes settings and ownership.

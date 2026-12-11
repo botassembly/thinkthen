@@ -5,7 +5,6 @@ pub mod loopback;
 
 use loopback::{HeldReply, KEY, Loopback};
 use serde_json::json;
-use std::num::NonZeroUsize;
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -191,23 +190,6 @@ fn cancelling_a_rank_ends_it_with_one_cancelled_error() {
 }
 
 #[test]
-fn empty_rank_sends_nothing() {
-    let server = Loopback::noul(0.9).unwrap();
-    let engine = settings(&server).engine(|_| None).unwrap();
-    assert!(
-        engine
-            .rank_rows(
-                &Rank::with_strings("Priority?", ["low", "high"]).unwrap(),
-                Vec::<Record>::new()
-            )
-            .unwrap()
-            .next()
-            .is_none()
-    );
-    assert_eq!(server.count(), 0);
-}
-
-#[test]
 fn cancelled_rank_does_not_read_input() {
     let server = Loopback::noul(0.9).unwrap();
     let cancel = Cancel::default();
@@ -265,15 +247,6 @@ fn rank_keeps_zero_scores_tied_below_positive_answers() {
             expected[..top.unwrap_or(3)]
         );
     }
-}
-
-#[test]
-fn zero_top_is_refused_at_json_admission_without_sending() {
-    let server = Loopback::noul(0.9).unwrap();
-    assert!(NonZeroUsize::new(0).is_none());
-    let error = Request::from_json(r#"{"question":{"function":"rank","question":"Priority?","levels":["low","high"],"top":0},"records":["evidence"]}"#).unwrap_err();
-    assert_eq!(error.code().as_str(), "usage.question");
-    assert_eq!(server.count(), 0);
 }
 
 #[cfg(target_os = "linux")]

@@ -2,7 +2,7 @@
 # Prepare compatible public R and C dependencies without changing installed tools.
 set -eu
 cd "$(dirname "$0")/../.."
-: "${PM_JOB:?Run preparation through pm job}"
+: "${RELAY_JOB_ID:?Run preparation through relay-job}"
 . scripts/native-build-env
 tools="$HOME/.local/share/thinkthen-build-tools"
 floor=$THINKTHEN_RUNTIME_PREFIX

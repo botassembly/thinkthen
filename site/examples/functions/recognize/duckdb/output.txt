@@ -1,2 +1,0 @@
-[{"position":1,"id":null,"msg_id":1,"status":"answered","name":"Morgan","kind":"person"},
-{"position":1,"id":null,"msg_id":1,"status":"answered","name":"Example Group","kind":"organization"}]

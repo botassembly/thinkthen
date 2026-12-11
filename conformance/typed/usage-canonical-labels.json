@@ -17,5 +17,6 @@
   "requests": 0,
   "expected": {
     "error": "usage.question"
-  }
+  },
+  "expected_class": "usage"
 }

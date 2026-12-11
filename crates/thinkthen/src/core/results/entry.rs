@@ -102,20 +102,32 @@ impl<'de, F: Function> Deserialize<'de> for Entry<F> {
 }
 impl Annotations {
     fn select<F: Function>(&self, name: &str) -> Result<Entry<F>, Error> {
-        let entry = self.get(name).ok_or_else(|| {
-            Error::from_contract(
-                super::super::Code::UsageName,
-                format!("the annotate form has no question named `{name}`"),
-            )
-        })?;
+        let entry = self.get(name).ok_or_else(|| missing_entry(name))?;
         if entry.function() != F::NAME {
-            return Err(Error::from_contract(
-                super::super::Code::UsageFunction,
-                format!("the annotate question `{name}` asks another function"),
-            ));
+            return Err(entry_function(name));
         }
         Ok(Entry::new(F::entry(entry, Projection::new())?))
     }
+}
+/// The refusal for a name the annotate form does not hold.
+pub(crate) fn missing_entry(name: &str) -> Error {
+    Error::from_contract(
+        super::super::Code::UsageName,
+        format!(
+            "the annotate form has no question named `{}`",
+            crate::core::diagnostic::preview_name(name)
+        ),
+    )
+}
+/// The refusal for an annotate form entry of another function.
+pub(crate) fn entry_function(name: &str) -> Error {
+    Error::from_contract(
+        super::super::Code::UsageFunction,
+        format!(
+            "the annotate question `{}` asks another function",
+            crate::core::diagnostic::preview_name(name)
+        ),
+    )
 }
 macro_rules! selector {
     ($method:ident,$question:ident) => {

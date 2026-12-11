@@ -8,6 +8,7 @@ import sys
 import tempfile
 import tomllib
 from native_platform import HOSTS, current
+from package_readme import package_readme
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 if len(sys.argv) != 2:
@@ -35,9 +36,9 @@ for platform, rid, library in platforms:
         stage = pathlib.Path(temporary)
         shutil.copytree(ROOT / "sdk/ruby/lib", stage / "lib")
         shutil.copytree(ROOT / "sdk/ruby/sig", stage / "sig")
-        subprocess.run([str(ROOT / "scripts/ruby-code-types"), str(stage / "sig")], check=True)
-        for source in (ROOT / "sdk/ruby/README.md", ROOT / "sdk/ruby/API.md", ROOT / "sdk/ruby/thinkthen.gemspec", ROOT / "LICENSE"):
+        for source in (ROOT / "sdk/ruby/API.md", ROOT / "sdk/ruby/thinkthen.gemspec", ROOT / "LICENSE"):
             shutil.copy2(source, stage / source.name)
+        (stage / "README.md").write_text(package_readme("ruby"), encoding="utf-8")
         shutil.copy2(asset, stage / "lib/thinkthen" / library)
         (stage / "VERSION").write_text(version + "\n")
         (stage / "PLATFORM").write_text(platform + "\n")

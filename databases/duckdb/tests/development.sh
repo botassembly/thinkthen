@@ -8,15 +8,6 @@ if [ "${1:-}" = --docs-only ]; then
     export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/ordinary"
     exec scripts/duckdb-gate --official-hosts-only
 fi
-if [ "${1:-}" = --shared-sql ]; then
-    export CARGO_TARGET_DIR="$CARGO_TARGET_DIR/ordinary"
-    cargo fmt --all --check
-    cargo test --offline --locked -p thinkthen --features native --test public_contract --test shared_interface
-    cargo test --offline --locked -p thinkthen-sql --test request --test public_contract
-    scripts/c-gate
-    cargo test --offline --locked -p thinkthen-ffi --test typed_projection database_caller_retains_null_invalid_and_terminal_error_protocol
-    exit
-fi
 if [ -z "${THINKTHEN_SQL_ARCHIVE:-}" ]; then
     cargo build --offline --locked -p thinkthen-ffi -p loopback --bin loopback --lib --features thinkthen-ffi/fixture-routing
     THINKTHEN_SQL_ARCHIVE="$CARGO_TARGET_DIR/debug/libthinkthen_ffi.a"

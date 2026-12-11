@@ -1,7 +1,8 @@
 package dev.thinkthen;
 
-import dev.thinkthen.internal.DriverClient;
-import dev.thinkthen.internal.DriverException;
+import dev.thinkthen.internal.GeneralCall;
+import dev.thinkthen.internal.GeneralClient;
+import dev.thinkthen.internal.NativeError;
 import java.net.URI;
 import java.math.BigInteger;
 import org.jspecify.annotations.Nullable;
@@ -10,42 +11,37 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.atomic.AtomicReference;
+import java.util.concurrent.ForkJoinPool;
 
 /**
  * A reusable, thread-safe native engine client. Close it when its work is complete.
  */
 public final class ThinkThen implements AutoCloseable {
-    private static final ThreadLocal<Cancellation> CURRENT = new ThreadLocal<>();
-    private static final class Cancellation {
-        private dev.thinkthen.internal.DriverCall call;
+    /** The call a client.async() future runs, so cancelling the future cancels it. */
+    private static final ThreadLocal<Scope> SCOPE = new ThreadLocal<>();
+    private static final class Scope {
+        private @Nullable GeneralCall call;
         private boolean cancelled;
-        synchronized void attach(dev.thinkthen.internal.DriverCall value) { call = value; if (cancelled) call.close(); }
-        synchronized void cancel() { cancelled = true; if (call != null) call.close(); }
+        synchronized void attach(GeneralCall value) { call = value; if (cancelled) call.cancel(); }
+        synchronized void cancel() { cancelled = true; if (call != null) call.cancel(); }
         synchronized boolean cancelled() { return cancelled; }
-        synchronized void clear() { call = null; }
     }
+    static boolean inAsync() { return SCOPE.get() != null; }
+    /** Stop before more work when the future was cancelled or the thread interrupted; the interrupt flag stays set. */
     static void checkCancellation() {
-        var scope = CURRENT.get();
+        var scope = SCOPE.get();
         if (Thread.currentThread().isInterrupted() || scope != null && scope.cancelled()) throw Values.cancelled();
     }
-    static void register(dev.thinkthen.internal.DriverCall call) { var scope = CURRENT.get(); if (scope != null) scope.attach(call); }
+    static void attach(GeneralCall call) { var scope = SCOPE.get(); if (scope != null) scope.attach(call); }
     private static final System.Logger LOG = System.getLogger("dev.thinkthen");
-    private final DriverClient driver;
+    private final GeneralClient driver;
     private final @org.jspecify.annotations.Nullable RecordCodec codec;
-    private final ExecutorService asyncWorkers = Executors.newCachedThreadPool(Thread.ofPlatform().daemon().name("thinkthen-async-",0).factory());
     private final Set<CompletableFuture<?>> futures = java.util.concurrent.ConcurrentHashMap.newKeySet();
     private volatile boolean closed;
     private ThinkThen(Builder builder) {
         codec = builder.codec;
-        var settings = new HashMap<String,Object>(builder.settings);
-        String backend = System.getenv("THINKTHEN_BACKEND");
-        if (backend != null) settings.putIfAbsent("backend",backend);
-        try { driver = new DriverClient(Values.stringify(settings).getBytes(StandardCharsets.UTF_8)); }
-        catch (DriverException error) { throw Values.setup(error); }
-        catch (java.util.concurrent.CancellationException error) { throw Values.cancellation(error); }
+        try { driver = new GeneralClient(Values.LANGUAGE,Values.stringify(builder.settings)); }
+        catch (NativeError error) { throw Values.error(error); }
     }
     /**
      * Start a builder for this value.
@@ -123,13 +119,36 @@ public final class ThinkThen implements AutoCloseable {
     /** Return cumulative client usage; snapshots remain valid after close.
      * @return an immutable usage snapshot
      */
-    public Usage usage() { try { return driver.usage(); } catch (DriverException error) { throw Values.error(error); } }
-    DriverClient driver() { if (closed) throw Values.error(DriverClient.closedError()); return driver; }
+    public Usage usage() {
+        com.fasterxml.jackson.databind.JsonNode value;
+        try { value = Values.parse(driver.usage()); }
+        catch (NativeError error) { throw Values.error(error); }
+        return new Usage(value.path("attempts").bigIntegerValue(),value.path("responses").bigIntegerValue(),value.path("status_retries").bigIntegerValue(),
+            value.path("connection_retries").bigIntegerValue(),value.path("request_body_bytes").bigIntegerValue(),
+            value.path("active_attempts").bigIntegerValue(),value.path("active_calls").bigIntegerValue(),tokens(value.path("input_tokens")),tokens(value.path("output_tokens")));
+    }
+    private static Usage.Tokens tokens(com.fasterxml.jackson.databind.JsonNode value) {
+        return new Usage.Tokens(value.path("reported").isNull() ? null : value.path("reported").bigIntegerValue(),value.path("unknown_attempts").bigIntegerValue());
+    }
+    /**
+     * Run any operation the library offers, from a request that names it, such as
+     * {@code {"operation":"describe"}}. An operation added to the library is callable this way
+     * before it has a typed method. Records go in the request's {@code records} member. Close the
+     * returned stream, as for the typed streams.
+     * @param request a JSON object whose {@code operation} member names the operation
+     * @return each result as JSON, in order
+     */
+    public java.util.stream.Stream<JsonValue> call(JsonValue request) {
+        return Streams.results(this,request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+    }
+    GeneralClient driver() { if (closed) throw Values.error(driver.layerError("usage.closed")); return driver; }
     @org.jspecify.annotations.Nullable RecordCodec codec() { return codec; }
     static byte[] request(Question<?,?> question) { return request(Questions.definition(question),Questions.name(question)); }
     static byte[] request(com.fasterxml.jackson.databind.JsonNode question,@org.jspecify.annotations.Nullable String name) {
-        var request = Values.JSON.createObjectNode(); request.set("question",question);
+        var request = Values.JSON.createObjectNode(); request.put("operation","ask"); request.set("question",question);
         if (name != null) request.put("name",name);
+        // A filter gives its kept and failed rows, then one error naming every failed record.
+        if (question.path("function").asText().equals("filter")) request.put("kept_and_failed",true);
         return request.toString().getBytes(StandardCharsets.UTF_8);
     }
     <A,D extends Detail,T> java.util.stream.Stream<Row<A,T>> rows(Question<A,D> question,Iterable<? extends T> records,RowDecoder<A,D> decoder) {
@@ -137,56 +156,55 @@ public final class ThinkThen implements AutoCloseable {
     }
     <A,D extends Detail,T> java.util.stream.Stream<Row<A,T>> rows(byte[] request,Iterable<? extends T> records,RowDecoder<A,D> decoder) {
         driver();
-        return Streams.rows(this,request,java.util.Objects.requireNonNull(records,"records"),decoder);
+        return Streams.rows(this,request,java.util.Objects.requireNonNull(records,"records"),decoder,false);
     }
     <A,D extends Detail,T> Row<A,T> single(Question<A,D> question,@org.jspecify.annotations.Nullable T record,RowDecoder<A,D> decoder) {
-        requireSingle(record,question.function().toString().toLowerCase(java.util.Locale.ROOT) + "Stream");
-        try (var results = rows(question,java.util.Collections.singletonList(record),decoder)) { return scalarResult(results.findFirst().orElseThrow()); }
+        return single(request(question),question.function(),record,decoder);
+    }
+    private <A,D extends Detail,T> Row<A,T> single(byte[] request,FunctionName function,@org.jspecify.annotations.Nullable T record,RowDecoder<A,D> decoder) {
+        requireSingle(record,function);
+        driver();
+        try (var results = Streams.rows(this,request,java.util.Collections.singletonList(record),decoder,true)) { return scalarResult(results.findFirst().orElseThrow()); }
     }
     private static <A,T> Row<A,T> scalarResult(Row<A,T> row) {
         if (row instanceof Failed<A,T> failed) throw new FailedException(failed.error(),java.util.List.of(failed));
         return row;
     }
-    private void requireSingle(@org.jspecify.annotations.Nullable Object record,String stream) {
-        if (record == null) return;
-        if (record instanceof Iterable<?> || record instanceof java.util.Iterator<?> || record instanceof java.util.stream.BaseStream<?,?> || record.getClass().isArray() || record instanceof JsonArray)
-            throw new IllegalArgumentException("A single-record call does not accept collections, iterators, streams or arrays; use " + stream);
-        if (codec == null && !(record instanceof String || record instanceof JsonValue || record instanceof Map<?,?> || record instanceof Number || record instanceof Boolean))
-            throw new IllegalArgumentException("This record type needs a RecordCodec");
+    /** A collection given where one record belongs: the request has no place to say so, so ask the library for its error. */
+    private static void requireSingle(@org.jspecify.annotations.Nullable Object record,FunctionName function) {
+        if (record instanceof Iterable<?> || record instanceof java.util.Iterator<?> || record instanceof java.util.stream.BaseStream<?,?> || record != null && record.getClass().isArray() || record instanceof JsonArray)
+            throw Values.layer("usage.record-kind",function.toString().toLowerCase(java.util.Locale.ROOT));
     }
     /**
      * Return the asynchronous view of this client.
      * @return the async result
      */
     public AsyncThinkThen async() { driver(); return new AsyncThinkThen(this); }
+    /** Run a one-record call on a common-pool thread, borrowed while the call waits; cancelling the future cancels the call. */
     <T> CompletableFuture<T> submit(java.util.function.Supplier<T> operation) {
         driver();
-        var thread = new AtomicReference<Thread>();
-        var cancellation = new Cancellation();
+        var scope = new Scope();
         var result = new CompletableFuture<T>() {
             /**
-             * Return the cancel value.
-             * @param interrupt the interrupt value
-             * @return the cancel result
+             * Cancel the call this future runs.
+             * @param interrupt ignored; the call is cancelled either way
+             * @return whether this future is cancelled
              */
             @Override public boolean cancel(boolean interrupt) {
                 boolean won = super.completeExceptionally(Values.cancelled());
-                if (won) { cancellation.cancel(); synchronized (thread) { var running = thread.get(); if (running != null) running.interrupt(); } }
+                if (won) scope.cancel();
                 return won || isCancelled();
             }
         };
         futures.add(result);
         result.whenComplete((value,error) -> futures.remove(result));
-        try {
-            asyncWorkers.execute(() -> {
-                thread.set(Thread.currentThread());
-                CURRENT.set(cancellation);
-                try { if (!result.isCancelled()) result.complete(operation.get()); }
-                catch (Throwable error) { result.completeExceptionally(error); }
-                // A reused thread must not carry this call's interrupt into its next task.
-                finally { cancellation.clear(); CURRENT.remove(); synchronized (thread) { thread.set(null); } Thread.interrupted(); }
-            });
-        } catch (java.util.concurrent.RejectedExecutionException error) { result.cancel(false); }
+        ForkJoinPool.commonPool().execute(() -> {
+            if (result.isDone()) return;
+            SCOPE.set(scope);
+            try { result.complete(GeneralCall.blocking(operation)); }
+            catch (Throwable error) { result.completeExceptionally(error); }
+            finally { SCOPE.remove(); }
+        });
         return result;
     }
     /**
@@ -197,7 +215,6 @@ public final class ThinkThen implements AutoCloseable {
         closed = true;
         for (var future : Set.copyOf(futures)) future.cancel(true);
         driver.close();
-        asyncWorkers.shutdown();
         LOG.log(System.Logger.Level.DEBUG,"Client closed");
     }
     /** decide using the same result and record contract. */
@@ -367,7 +384,7 @@ public final class ThinkThen implements AutoCloseable {
     /** filter using the same result and record contract. */
     public <T> java.util.stream.Stream<T> filter(String question, Iterable<? extends T> records, FilterOptions options) { return filter(FilterQuestion.of(question,options),records); }
     /** filter using the same result and record contract. */
-    public <T> java.util.stream.Stream<T> filter(FilterQuestion question, Iterable<? extends T> records) { return Streams.kept(rows(question,records,Decoders.FILTER)); }
+    public <T> java.util.stream.Stream<T> filter(FilterQuestion question, Iterable<? extends T> records) { return rows(question,records,Decoders.FILTER).map(Row::item); }
     /** filter using the same result and record contract. */
     public <T> java.util.stream.Stream<T> filter(String question, java.util.stream.Stream<T> records) { return filter(FilterQuestion.of(question,FilterOptions.defaults()),records); }
     /** filter using the same result and record contract. */
@@ -401,9 +418,13 @@ public final class ThinkThen implements AutoCloseable {
     /** annotateStream using the same result and record contract. */
     public <T> java.util.stream.Stream<Row<Annotations,T>> annotateStream(AnnotationQuestions questions, java.util.stream.Stream<T> records) { return annotateStream(questions,records,AnnotateOptions.defaults()); }
     /** annotate using the same result and record contract. */
-    public <T> Row<Annotations,T> annotate(AnnotationQuestions questions, @org.jspecify.annotations.Nullable T record, AnnotateOptions options) { requireSingle(record,"annotateStream"); try (var results = annotateStream(questions,java.util.Collections.singletonList(record),options)) { return scalarResult(results.findFirst().orElseThrow()); } }
+    public <T> Row<Annotations,T> annotate(AnnotationQuestions questions, @org.jspecify.annotations.Nullable T record, AnnotateOptions options) { return single(annotateRequest(questions,options),FunctionName.ANNOTATE,record,Decoders.ANNOTATE); }
     /** annotateStream using the same result and record contract. */
-    public <T> java.util.stream.Stream<Row<Annotations,T>> annotateStream(AnnotationQuestions questions, Iterable<? extends T> records, AnnotateOptions options) { var definition = new HashMap<String,Object>(options.values()); definition.put("function","annotate"); definition.put("questions",questions.definitions()); return rows(request(Values.tree(definition),options.name()),records,Decoders.ANNOTATE); }
+    public <T> java.util.stream.Stream<Row<Annotations,T>> annotateStream(AnnotationQuestions questions, Iterable<? extends T> records, AnnotateOptions options) { return rows(annotateRequest(questions,options),records,Decoders.ANNOTATE); }
+    private static byte[] annotateRequest(AnnotationQuestions questions,AnnotateOptions options) {
+        var definition = new HashMap<String,Object>(options.values()); definition.put("function","annotate"); definition.put("questions",questions.definitions());
+        return request(Values.tree(definition),options.name());
+    }
     /** annotateStream using the same result and record contract. */
     public <T> java.util.stream.Stream<Row<Annotations,T>> annotateStream(AnnotationQuestions questions, java.util.stream.Stream<T> records, AnnotateOptions options) { return annotateStream(questions,Streams.input(records),options).onClose(records::close); }
 }

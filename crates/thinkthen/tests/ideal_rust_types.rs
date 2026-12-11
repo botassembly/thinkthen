@@ -89,7 +89,9 @@ fn typed_entries_and_saved_domains_refuse_call_mistakes_before_execution() {
         "refund-unsure",
     ] {
         let server = loopback::Loopback::guide_scenario(scenario).unwrap();
-        let engine = Settings::default()
+        // A failed scenario answers 503; this test checks the form, not resend waits.
+        let engine = Settings::from_json(r#"{"retry": {"max_retries": 0}}"#)
+            .unwrap()
             .url(server.base())
             .api_key(Key::new(loopback::KEY).unwrap())
             .engine(|_| None)

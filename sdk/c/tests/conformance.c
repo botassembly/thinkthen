@@ -1,4 +1,4 @@
-/* Raw canonical fixture transport through the installed C header. */
+/* Raw canonical fixture transport through the installed C header's general call. */
 #include <thinkthen.h>
 #ifdef NDEBUG
 #undef NDEBUG
@@ -11,56 +11,51 @@
 
 #include "stress.h"
 
+static void print(thinkthen_buffer *buffer) {
+    assert(fwrite(buffer->data, 1, buffer->len, stdout) == buffer->len);
+    thinkthen_buffer_free(buffer);
+}
+
+/* Prints {"rows": [each row's JSON], "error": the error's JSON when the call fails}. */
 int main(int argc, char **argv) {
     if (argc > 1 && strncmp(argv[1], "stress", 6) == 0) return stress_main(argc, argv);
     assert(argc == 3 || (argc == 4 && strcmp(argv[3], "cancelled") == 0));
     assert(thinkthen_abi_compatible(THINKTHEN_ABI_VERSION, thinkthen_abi_version()));
+    /* The case's request and settings, each with the member the general call adds. */
+    assert(argv[1][0] == '{' && argv[1][1] != '}');
+    static const char prefix[] = "{\"language\":\"c\",\"offsets\":\"code_points\",\"settings\":";
+    const size_t request_len = strlen(argv[1]) + 32, options_len = strlen(argv[2]) + sizeof prefix + 1;
+    char *request = malloc(request_len), *options = malloc(options_len);
+    assert(request != NULL && options != NULL);
+    snprintf(request, request_len, "{\"operation\":\"ask\",%s", argv[1] + 1);
+    assert((size_t)snprintf(options, options_len, "%s%s}", prefix, argv[2]) < options_len);
     thinkthen_client *client = NULL;
-    thinkthen_call *call = NULL;
-    thinkthen_error error = {.struct_size = sizeof error};
-    int32_t status = thinkthen_client_open_json((const char *)argv[2], strlen(argv[2]), &client, &error);
-    if (status == THINKTHEN_OK)
-        status = thinkthen_call_open_json(client, (const char *)argv[1], strlen(argv[1]),
-                                          THINKTHEN_OFFSET_CODE_POINTS, &call, &error);
+    thinkthen_general *call = NULL;
+    thinkthen_buffer result = {0}, error = {0};
+    int32_t status = thinkthen_general_client_open(options, THINKTHEN_NUL_TERMINATED, &client, &error);
+    if (status == THINKTHEN_OK) status = thinkthen_general_open(client, request, THINKTHEN_NUL_TERMINATED, &call, &error);
     thinkthen_client_free(client);
+    free(request);
+    free(options);
     /* Initial records are copied by the engine; closing adds no extra record. */
     if (status == THINKTHEN_OK) {
-        if (argc == 4) thinkthen_call_cancel(call);
-        thinkthen_call_end_input(call);
+        if (argc == 4) thinkthen_general_cancel(call);
+        thinkthen_general_end_input(call);
     }
     printf("{\"rows\":[");
-    size_t count = 0;
-    size_t kept_count = 0;
-    unsigned char *kept = NULL;
-    while (status == THINKTHEN_OK) {
-        thinkthen_row row = {.struct_size = sizeof row};
-        status = thinkthen_call_next(call, &row, &error);
-        if (status == THINKTHEN_OK) {
-            if (row.function == THINKTHEN_FUNCTION_FILTER) {
-                unsigned char *grown = realloc(kept, kept_count + 1);
-                assert(grown != NULL);
-                kept = grown;
-                thinkthen_value *value=NULL;assert(thinkthen_row_values(&row,&value,&error)==THINKTHEN_OK);
-                uint8_t answer=0;
-                if(row.status==THINKTHEN_STATUS_ANSWERED)assert(thinkthen_value_bool(value,&answer,&error)==THINKTHEN_OK);
-                kept[kept_count++]=answer!=0;thinkthen_value_free(value);
-            }
-            if (count++) putchar(',');
-            thinkthen_buffer json={0};assert(thinkthen_row_host_json(&row,&json,&error)==THINKTHEN_OK);
-            assert(fwrite(json.data,1,json.len,stdout)==json.len);thinkthen_buffer_free(&json);
-        }
-        thinkthen_row_free(&row);
+    for (size_t count = 0; status == THINKTHEN_OK;) {
+        status = thinkthen_general_next(call, &result, &error);
+        if (status != THINKTHEN_OK) break;
+        if (count++) putchar(',');
+        print(&result);
     }
-    printf("],\"kept\":[");
-    for (size_t i = 0; i < kept_count; ++i) printf("%s%s", i ? "," : "", kept[i] ? "true" : "false");
     printf("]");
-    free(kept);
     if (status < 0) {
-        printf(",\"error\":\"%s\"", thinkthen_code_name(error.code));
-        if (error.http_status) printf(",\"http_status\":%u", error.http_status);
+        printf(",\"error\":");
+        print(&error);
     } else assert(status == THINKTHEN_END);
     puts("}");
-    thinkthen_call_free(call);
-    thinkthen_error_free(&error);
+    thinkthen_buffer_free(&error);
+    thinkthen_general_free(call);
     return 0;
 }

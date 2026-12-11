@@ -3,7 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import product from '../product.config.mjs';
-import site from '../src/data/site.json' with { type: 'json' };
+import site from '../src/lib/site.mjs';
 import redirects from '../src/data/redirects.json' with { type: 'json' };
 import { pages, pageMarkdown } from './pages.mjs';
 import { markdownTwin } from '../src/lib/routes.mjs';

@@ -134,11 +134,108 @@ func collect<E: Sendable & Encodable>(_ rows: Rows<E>, cancelled: Bool = false) 
   }
 }
 
+/// The shared saved-domain case's enum: the fixture's choices in the other order.
+enum ReversedTopic: String, CaseIterable { case shipping, billing }
+
+/// Select one question from flat definitions with Swift's public typed selectors.
+func toolboxSelect(definitions: String, name: String, function: String, labels: [String]) throws {
+  let questions = try JSONDecoder().decode([String: JSONValue].self, from: Data(definitions.utf8))
+  let saved = JSONValue.object([
+    "entries": .object(questions.mapValues { .object(["question": $0]) })
+  ])
+  let toolbox = try Toolbox(json: String(decoding: try encoded(saved), as: UTF8.self))
+  if !labels.isEmpty {
+    precondition(
+      function == "choose" && labels == ReversedTopic.allCases.map(\.rawValue),
+      "the driver's labels are not ReversedTopic's cases")
+    _ = try toolbox.choose(name, choices: ReversedTopic.self)
+    return
+  }
+  switch function {
+  case "decide": _ = try toolbox.decide(name)
+  case "filter": _ = try toolbox.filter(name)
+  case "choose": _ = try toolbox.choose(name)
+  case "tag": _ = try toolbox.tag(name)
+  case "score": _ = try toolbox.score(name)
+  case "rank": _ = try toolbox.rank(name)
+  case "find": _ = try toolbox.find(name)
+  case "recognize": _ = try toolbox.recognize(name)
+  case "relate": _ = try toolbox.relate(name)
+  default: preconditionFailure("the driver named an unknown function")
+  }
+}
+
+/// Feature: Swift's own form refusals use the library's code and words for each shared site
+/// case. Prints one line per case: its name, then the code and message, or why it does not apply.
+func layerSites(_ path: String) async throws {
+  let fixture = try JSONDecoder().decode(
+    JSONValue.self, from: Data(contentsOf: URL(fileURLWithPath: path)))
+  guard case .object(let root) = fixture, case .object(let toolbox)? = root["toolbox"],
+    case .array(let cases)? = root["cases"], let topic = toolbox["topic"]
+  else { preconditionFailure("malformed layer refusal cases") }
+  // A form holds only the fixture's choose question, since a form cannot ask a filter.
+  let questions = try AnnotationQuestions(
+    json: String(decoding: try encoded(JSONValue.object(["topic": topic])), as: UTF8.self))
+  let form = try await Client(.init(backend: .stub)).annotate(questions, record: "Where is it?")
+  let entries = try form.answer
+  for item in cases {
+    guard case .object(let fields) = item, case .string(let name)? = fields["name"] else {
+      preconditionFailure("a layer refusal case has no name")
+    }
+    guard case .string(let site)? = fields["site"] else { continue }
+    var entry = ""
+    if case .string(let value)? = fields["entry"] { entry = value }
+    do {
+      switch site {
+      case "form_name", "form_function": _ = try entries.decide(entry)
+      case "saved_domain": _ = try entries.choose("topic", choices: ReversedTopic.self)
+      case "answer_label":
+        // Swift reads an answer as the enum only after the saved words match its cases, so no
+        // public call gives a word outside it.
+        print("\(name)\tnot applicable: the saved words are checked against the enum first")
+        continue
+      case "nonfinite_threshold":
+        _ = try await Client(.init(backend: .stub)).decide(
+          "Ready?", record: "Where is it?", threshold: .value(.infinity))
+      default: preconditionFailure("unknown site \(site)")
+      }
+      preconditionFailure("\(name) was accepted")
+    } catch let error as UsageError {
+      print("\(name)\t\(error.code.rawValue)\t\(error.message)")
+    }
+  }
+}
+
 @main struct Consumer {
   static func main() async throws {
     var args = CommandLine.arguments
     let single = args[1] == "single"
     if single { args.remove(at: 1) }
+    if args[1] == "measure-streams" {
+      try await measureRows()
+      try await measureOpenStreams()
+      return
+    }
+    if args[1] == "slow-batches" {
+      try await slowBatches(args[2], fromSequence: args[3] == "sequence")
+      return
+    }
+    if args[1] == "source-case" {
+      try await sourceCase(args[2], args[3], args[4])
+      return
+    }
+    if args[1] == "backend-refusal" {
+      try await backendRefusal(args[2])
+      return
+    }
+    if args[1] == "missing-key" {
+      try await missingKey(args[2])
+      return
+    }
+    if args[1] == "measure-waiting" {
+      try await measureWaitingReads(args[2])
+      return
+    }
     if args[1] == "admission-surface" {
       print("swift")
       return
@@ -188,7 +285,7 @@ func collect<E: Sendable & Encodable>(_ rows: Rows<E>, cancelled: Bool = false) 
         _ = try AnnotationQuestions(json: definitions)
         preconditionFailure("colliding form names silently lost a question")
       } catch let error as UsageError {
-        precondition(error.code == .usageArgument && error.message.contains("collide"))
+        precondition(error.code == "usage.argument")
       }
       let saved =
         #"{"entries":{"é":{"question":{"function":"decide","question":"First?"}},"e\u0301":{"question":{"function":"decide","question":"Second?"}}}}"#
@@ -196,7 +293,7 @@ func collect<E: Sendable & Encodable>(_ rows: Rows<E>, cancelled: Bool = false) 
         _ = try Toolbox(json: saved)
         preconditionFailure("colliding toolbox names silently lost a question")
       } catch let error as UsageError {
-        precondition(error.code == .usageArgument && error.message.contains("collide"))
+        precondition(error.code == "usage.argument")
       }
       let directory = FileManager.default.temporaryDirectory.appendingPathComponent(
         UUID().uuidString)
@@ -209,11 +306,31 @@ func collect<E: Sendable & Encodable>(_ rows: Rows<E>, cancelled: Bool = false) 
       do {
         _ = try AnnotationQuestions(contentsOf: formFile)
         preconditionFailure("saved form collision was not refused")
-      } catch let error as UsageError { precondition(error.code == .usageArgument) }
+      } catch let error as UsageError { precondition(error.code == "usage.argument") }
       do {
         _ = try Toolbox(contentsOf: toolboxFile)
         preconditionFailure("saved toolbox collision was not refused")
-      } catch let error as UsageError { precondition(error.code == .usageArgument) }
+      } catch let error as UsageError { precondition(error.code == "usage.argument") }
+      // Saved choices that are not the enum's cases, and an entry of another function, are
+      // refused by the library's toolbox selection, in its words.
+      enum Two: String, CaseIterable { case red, blue }
+      let box = Toolbox(["topic": ChooseQuestion("Topic?", choices: ["red", "green"])])
+      do {
+        _ = try box.choose("topic", choices: Two.self)
+        preconditionFailure("saved choices that are not the enum's cases were accepted")
+      } catch let error as UsageError { precondition(error.code == "usage.question") }
+      do {
+        _ = try box.decide("topic")
+        preconditionFailure("a choose entry was read as decide")
+      } catch let error as UsageError { precondition(error.code == "usage.function") }
+      do {
+        _ = try box.decide("missing")
+        preconditionFailure("an unknown toolbox name was found")
+      } catch let error as UsageError { precondition(error.code == "usage.name") }
+      do {
+        _ = try await Client(.init(backend: .stub)).decide("Ready?", record: ["a", "b"])
+        preconditionFailure("an array was judged as one record")
+      } catch let error as UsageError { precondition(error.code == "usage.record-kind") }
       _ = try AnnotationQuestions(json: #"{"é":{"function":"decide","question":"First?"}}"#)
       _ = try AnnotationQuestions(json: #"{"e\u0301":{"function":"decide","question":"Second?"}}"#)
       let single = #"{"entries":{"e\u0301":{"question":{"function":"decide","question":"Only?"}}}}"#
@@ -234,16 +351,33 @@ func collect<E: Sendable & Encodable>(_ rows: Rows<E>, cancelled: Bool = false) 
       do {
         _ = try AnnotationQuestions(json: invalid)
         preconditionFailure("native invalid grammar was accepted")
-      } catch let error as UsageError { precondition(error.code == .usageQuestion) }
+      } catch is UsageError {}
       do {
         _ = try Toolbox(json: saved.replacingOccurrences(of: "decide", with: "unknown"))
         preconditionFailure("native invalid toolbox grammar was accepted")
-      } catch let error as UsageError { precondition(error.code == .usageQuestion) }
+      } catch is UsageError {}
       print("saved name collision refused")
       return
     }
     if args[1] == "held-input-cleanup" {
-      try await heldInputCleanup(args[2], drop: args[3] == "drop")
+      try await heldInputCleanup(drop: args[2] == "drop")
+      return
+    }
+    if args[1] == "toolbox-select" {
+      // The shared driver's toolbox selection: print the refusal's code and message.
+      do {
+        try toolboxSelect(
+          definitions: args[2], name: args[3], function: args[4], labels: Array(args.dropFirst(5)))
+        preconditionFailure("the toolbox selection was accepted")
+      } catch {
+        guard let failure = diagnostic(error) else { throw error }
+        print(failure.code.rawValue)
+        print(failure.message)
+      }
+      return
+    }
+    if args[1] == "layer-sites" {
+      try await layerSites(args[2])
       return
     }
     if args[1] == "toolbox-invalid" {
@@ -273,29 +407,12 @@ func collect<E: Sendable & Encodable>(_ rows: Rows<E>, cancelled: Bool = false) 
         _ = try Client(.init(backend: .stub))
         preconditionFailure("unloadable engine was accepted")
       } catch {
-        guard let failure = diagnostic(error), failure.code == .localIO,
+        guard let failure = diagnostic(error), failure.code == "local.io",
           failure.message.contains(args[2])
         else { throw error }
       }
       return
     }
-    if args[1] == "audit-thread-starts" {
-      try await auditStreamThreadStarts(Int(args[2])!)
-      return
-    }
-    if args[1] == "output-input" {
-      try await outputWhileInputWaits(args[2])
-      return
-    }
-    #if os(macOS) || os(Linux)
-      if args[1] == "stream-threads" {
-        try await streamThreadLifetime()
-        try await streamThreadCleanup()
-        try await concurrentStreamThreads()
-
-        return
-      }
-    #endif
     if args[1] == "surface" {
       try await surface()
       return

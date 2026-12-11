@@ -129,6 +129,24 @@ for case in json.loads((root / "construction/options.json").read_text()):
         actual = call(case["client"], case["request"])
         assert actual == project_filter(case["expected"], case["request"]), (case["name"], actual, case["expected"])
 print("installed Zig: every shared construction option case passed")
+# Zig's own refusals of the shared layer cases; sdk/c/tests/admission.py runs the toolbox ones.
+refusals = json.loads((root / "conformance/public-contract/layer-refusals.json").read_text())
+own = {
+    "answer_label": "a typed Zig answer reads only the words the library admitted for the enum, so no answer word falls outside it",
+    "saved_domain": "a typed Zig form is declared in Zig, so its entries are the enum's own; a runtime form reads text answers",
+}
+for case in refusals["cases"]:
+    if case["boundary"] != "layer":
+        continue
+    if case["site"] in own:
+        not_applicable += 1
+        print("zig layer refusal " + case["name"] + ": not applicable: " + own[case["site"]])
+        continue
+    mode = ["nonfinite-threshold"] if case["site"] == "nonfinite_threshold" else ["form-entry", case["entry"]]
+    process = subprocess.run([consumer, *mode],
+                             env=env, check=True, capture_output=True, text=True, timeout=30)
+    assert process.stdout.splitlines() == [case["code"], case["message"]], (case["name"], process.stdout)
+print("installed Zig: form entry and threshold refusals give the library's code and words")
 case = json.loads((directory / "tag-batching.json").read_text())
 for backend in manifest["backends"]:
     with fixture(str(directory / "tag-batching.json")) as (server, url):
@@ -181,7 +199,12 @@ if abi_fixtures or checkpoint:
         backup = Path(temporary) / runtime.name
         shutil.copy2(runtime, backup)
         try:
+            binds = json.loads((root / "scripts/thin-layers/zig.json").read_text())["native"]
             for case in native_manifest["cases"]:
+                # Zig binds only the general functions, so a library missing another one loads.
+                if case.get("missing") and case["missing"] not in binds:
+                    print("installed Zig: skipped " + case["name"] + ": Zig does not bind " + case["missing"])
+                    continue
                 replace_runtime(case["library"])
                 process = subprocess.run([consumer, "run", '{"backend":"stub"}', json.dumps(request)],
                                          text=True, capture_output=True, env=env)
@@ -191,5 +214,5 @@ if abi_fixtures or checkpoint:
                 assert actual == expected, (case["name"], actual, expected)
         finally:
             replace_runtime(backup)
-    print("installed Zig: all six shared ABI fixtures accept or refuse without entering incompatible engine operations")
+    print("installed Zig: every shared ABI fixture of a function Zig binds accepts or refuses without entering incompatible engine operations")
 print(f"Zig: {not_applicable} shared cases not applicable")

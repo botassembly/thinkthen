@@ -255,7 +255,7 @@ for try await refundRequest in client.filter("Does the customer request a refund
 
 filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `threshold: 0.7` moves the bar. Two bars are refused: filter's `threshold` is a `Double`, so `.band` does not compile there, and a saved filter question that holds two bars throws `UsageError`. When you want not sure, use `client.decide` with `records:`, as in the section above.
 
-If a record fails, you still get every kept record first. Then filter throws one `Failed`, and its `rows` holds every failed result with its `.item`.
+If a record fails, you still get every kept record first. Then filter throws one `Failed`, and its `rows` holds every failed result with its `.item`. Over an async sequence, filter lets go of each record it declines when the next kept record comes back; records declined after the last kept one are held until the call ends.
 
 ```swift
 do {
@@ -363,7 +363,7 @@ if action.isUnsure {
 }
 ```
 
-The answer is a `TextSpan` with `text`, `start` and `end`, or `nil` when no line answers. `start` and `end` are `String.Index` values, so `message[span.start..<span.end]` is the line. Like choose, find can be not sure with no bar set.
+The answer is a `TextSpan` with `text`, `start` and `end`, or `nil` when no line answers. `start` and `end` count Unicode scalars from zero, as a saved result does, so the line is `message.unicodeScalars` from `start` up to `end`. Like choose, find can be not sure with no bar set.
 
 ## recognize
 
@@ -442,7 +442,7 @@ for try await form in forms {
 }
 ```
 
-`try form.answer` holds one entry per question, under the name you gave it. Each entry is a result of its own function, with its own state. `try entries.decide("refund")` is a decide result, so its `answer` goes in an `if`. One entry can be not sure or failed while the others answer. Check every entry used by a branch before reading its answer; an answered form alone does not mean its entries all answered. Asking for a name the form does not have, or with the wrong function, is a mistake in the call and throws `UsageError`. Here `Topic` is the three-choice enum from the choose section, and `Urgency` is the enum from the score section.
+`try form.answer` holds one entry per question, under the name you gave it. Each entry is a result of its own function, with its own state. `try entries.decide("refund")` is a decide result, so its `answer` goes in an `if`. One entry can be not sure or failed while the others answer. Check every entry used by a branch before reading its answer; an answered form alone does not mean its entries all answered. Asking for a name the form does not have (`usage.name`), with the wrong function (`usage.function`), or with an enum whose cases are not the saved choices in the same order (`usage.question`) is a mistake in the call and throws `UsageError`. Here `Topic` is the three-choice enum from the choose section, and `Urgency` is the enum from the score section.
 
 A scalar `try await client.annotate(questions, record: message)` throws `Failed` only if the parent form failed. An answered parent is returned even if one, several or all entries failed. Scalar promotion checks only the parent's own state, not the recursive helper.
 
@@ -506,6 +506,8 @@ for try await isRefund in client.decide("Does the customer request a refund?", r
 
 If you forget the `await`, the code does not compile. A client is `Sendable`, so tasks can share one.
 
+A read that waits for the service does not hold a thread of Swift's task pool: it waits on a thread the system's dispatch queues lend it, and gives it back when the result comes. When records come from an `AsyncSequence`, the call asks for the next one only when it needs one, so a result that finishes while your sequence is still producing its next record is delivered when that record arrives or the sequence ends.
+
 ## Saved questions
 
 A question value holds a question and its options, so many calls can share one definition. Pass it in place of the question text.
@@ -529,7 +531,7 @@ let asksTopic = try toolbox.choose("topic", choices: Topic.self)
 let topic = try await client.choose(asksTopic, record: ["id": "a1", "text": "Where is my parcel?"])
 ```
 
-`toolbox.choose` throws `UsageError` when the toolbox has no choose question of that name, or when the saved choices are not exactly `Topic`'s.
+`toolbox.choose` throws `UsageError` when the toolbox has no question of that name (`usage.name`), when it asks another function (`usage.function`), or when the saved choices are not exactly `Topic`'s cases in the same order (`usage.question`). The library makes these checks, so every language gives the same code and message.
 
 ## Settings
 
@@ -563,40 +565,41 @@ let stop = Task {
 }
 ```
 
-Calling `stop.cancel()` stops the call, which throws Swift's own `CancellationError`. Anything that cancels a task does the same, such as a task group that ends early. Leaving a `for try await` loop stops a many-record call.
+Calling `stop.cancel()` stops the call, which throws Swift's own `CancellationError`. Anything that cancels a task does the same, such as a task group that ends early. Leaving a `for try await` loop stops a many-record call, and so does dropping a stream you have not finished: the call stops at once and is freed in the background, never making your task wait.
+
+## Any operation
+
+`client.call` runs any operation the library offers, including ones with no function of their own here, such as `usage` or `describe`, which lists every operation. Give it the request as JSON; each result comes back as a `JSONValue`.
+
+```swift
+let request: JSONValue = ["operation": "usage"]
+for try await totals in client.call(request) {
+    if case .object(let fields) = totals, case .integer(let attempts) = fields["attempts"] {
+        print("attempts:", attempts)
+    }
+}
+```
+
+Cancel it as you cancel any call. A mistake in the request throws `UsageError`, as for the functions above.
 
 ## Errors
 
-| What happened | When it throws | What is thrown |
+Every error has one of six classes, and each class is one Swift type. The `code` is the library's text, such as `record.empty`; compare it with a string, as in `error.code == "record.empty"`.
+
+| Class | What happened | What is thrown |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold | When you `await` the call, or at the first step of a `for try await` | `UsageError`, including an array given to a one-record call before any request. Two bars given to filter do not compile |
-| The client could not start, such as no API key | At `try Client()` | `SetupError` |
-| The call was cancelled | When you `await` the call, or at the next step of a `for try await` | `CancellationError` |
-| A scalar judgement failed, including blank input or service failure on its row | At `try await` on the call | `Failed` |
-| A many-record result or form entry failed | At its answer read or `throwIfFailed()` | `Failed` |
-| A scalar annotate parent failed | At `try await` on the call; many-record calls keep a failed form | `Failed` |
-| An answered annotate parent contains failed entries | The call returns it; a failed-entry read or explicit form check throws | `Failed` |
-| Not sure | When you read the answer | `Unsure` |
-| You print a result, store it, or ask about its state | Never | |
+| usage | A mistake in the call, such as a bad threshold, a name a toolbox lacks, or an array given to a one-record call | `UsageError`, when you `await` the call or at the first step of a `for try await`. Two bars given to filter do not compile |
+| setup | The client could not start, such as no API key, a library that will not load, or a toolbox file that cannot be read | `SetupError`, at `try Client()` or when you read the file |
+| backend | The service failed, refused or answered badly for the whole call | `BackendError` |
+| record | A record failed: a scalar call's record, a many-record result or form entry at its answer read or `throwIfFailed()`, or filter's failed records once its kept records are read | `Failed`, with the failed results in `rows` |
+| cancelled | The call was cancelled | Swift's own `CancellationError` |
+| internal | A fault in ThinkThen | `InternalError` |
+
+A failed record is a result, not an error, in a many-record call: the other records go on. A service failure on one record's request fails that record, so it is `Failed` with a `backend` code. Not sure is a result too: reading its answer throws `Unsure`, which carries `probability` and `row`. Printing a result, storing it, or asking about its state never throws.
 
 Two protocols let you catch by meaning:
 
 - `catch is NoAnswer` catches `Unsure` and `Failed`: there was no answer to read.
-- `catch is ThinkThenError` catches everything that went wrong, including `Failed`. It does not catch `Unsure`, because not sure is a result and not an error. It does not catch `CancellationError` either, which is Swift's own.
+- `catch is ThinkThenError` catches every class but cancelled, including `Failed`. It does not catch `Unsure`, because not sure is a result and not an error, nor `CancellationError`, which is Swift's own.
 
-Write `catch let error as ThinkThenError` to read its `code` and `message`.
-
-`Failed` is the renamed concrete `RecordError`; it keeps its `code`, `message`, `httpStatus` and `rows` payloads and its conformance to both error protocols. Wire codes such as `record.empty` stay unchanged. Other call-error classifications and payloads are preserved. `Unsure` carries `probability` and `row`.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `Engine().decide(q, text).value.outcome` | Client and shared result; scalar failures throw at the call, unsure at the loud answer read |
-| `CallResult.value` and `.facts` | Result answer and client usage |
-| `CancelToken`; manual `Engine.close()` | Standard task cancellation and client lifetime shown above |
-
-
-Code using the pre-release `RecordError` name must use `Failed`. Many-record calls, filter aggregation, saved wire codes and form-entry states retain their behavior.
+Write `catch let error as ThinkThenError` to read its `code`, `message` and `httpStatus`.

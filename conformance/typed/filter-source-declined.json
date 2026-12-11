@@ -1,0 +1,32 @@
+{
+  "name": "filter-source-declined",
+  "request": {
+    "question": {
+      "function": "filter",
+      "question": "Should it stay?"
+    }
+  },
+  "client": {
+    "batch": 4
+  },
+  "source": {
+    "count": 200,
+    "odd": "drop {n}",
+    "even": "drop {n}"
+  },
+  "replies": [
+    {
+      "contains": "keep",
+      "probability": 0.95
+    },
+    {
+      "probability": 0.05
+    }
+  ],
+  "expected": {
+    "kept": 0,
+    "failed": [],
+    "max_held": 100,
+    "held_after": 0
+  }
+}

@@ -32,7 +32,7 @@ public final class JavaDescriptionCases {
                     default -> RankQuestion.of("Which?", List.of("a", "b"), RankOptions.builder().descriptions(descriptions).build());
                 };
                 var actual = refused(() -> Toolbox.builder().put("entry", typed).build());
-                if (actual.code() != expected.code() || !actual.getMessage().equals(expected.getMessage()))
+                if (!actual.code().equals(expected.code()) || !actual.getMessage().equals(expected.getMessage()))
                     throw new AssertionError(verb + ": " + actual + " differs from engine " + expected);
                 var runtime = refused(() -> {
                     switch (verb) {
@@ -42,7 +42,7 @@ public final class JavaDescriptionCases {
                         default -> { try (var rows = client.rank("Which?", List.of("alpha"), List.of("a", "b"), RankOptions.builder().descriptions(descriptions).build())) { rows.toList(); } }
                     }
                 });
-                if (runtime.code() != expected.code()) throw new AssertionError(verb + ": " + runtime);
+                if (!runtime.code().equals(expected.code())) throw new AssertionError(verb + ": " + runtime);
             }
         }
         var question = ChooseQuestion.of("Which?", List.of("a", "b"), ChooseOptions.builder().descriptions(Map.of("a", "", "b", "Meaning")).build());

@@ -1,11 +1,13 @@
 //! Observe HTTP input above TLS so handshake bytes cannot hide a stale socket.
 use std::cell::Cell;
+use std::io::ErrorKind;
 use ureq::unversioned::transport::{Buffers, ConnectionDetails, Connector, NextTimeout, Transport};
 
 #[derive(Clone, Copy, Default)]
 struct Progress {
     reused: bool,
     received: bool,
+    read_failure: Option<ErrorKind>,
 }
 
 thread_local! {
@@ -14,6 +16,10 @@ thread_local! {
 
 pub(super) fn begin() {
     PROGRESS.set(Progress::default());
+}
+
+pub(super) fn read_failure() -> Option<ErrorKind> {
+    PROGRESS.get().read_failure
 }
 
 pub(super) fn stale(error: &ureq::Error) -> bool {
@@ -64,12 +70,21 @@ impl<In: Transport> Transport for Response<In> {
 
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         let result = self.inner.await_input(timeout);
+        let mut progress = PROGRESS.get();
+        // ureq can convert a reset or abort during the reply body to EOF.
+        if let Err(ureq::Error::Io(error)) = &result
+            && matches!(
+                error.kind(),
+                ErrorKind::ConnectionReset | ErrorKind::ConnectionAborted
+            )
+        {
+            progress.read_failure = Some(error.kind());
+        }
         if !self.inner.buffers().input().is_empty() {
             self.replied = true;
-            let mut progress = PROGRESS.get();
             progress.received = true;
-            PROGRESS.set(progress);
         }
+        PROGRESS.set(progress);
         result
     }
 

@@ -1,22 +1,16 @@
 # frozen_string_literal: true
 
 module ThinkThen
+  # An API key that never shows itself; the library reads and checks it.
   class RedactedKey
     def initialize(value)
-      raise UsageError.new("api_key must be a String", code: :"usage.settings") unless value.is_a?(String)
-      ThinkThen.send(:native)
-      @settings = Native.settings
-      Native.bytes(value) do |bytes, length|
-        Native.checked { |error| Native.thinkthen_settings_set_api_key(@settings, bytes, length, error) }
-      end
+      @secret = value.is_a?(String) ? value.dup.freeze : value
       freeze
     end
     def inspect = "#<ThinkThen::RedactedKey [REDACTED]>"
     alias to_s inspect
-    def copy_to(settings)
-      Native.checked { |error| Native.thinkthen_settings_copy_api_key(settings, @settings, error) }
-    end
-    private :copy_to
+    private
+    def secret = @secret
   end
   class Configuration
     attr_reader :api_key

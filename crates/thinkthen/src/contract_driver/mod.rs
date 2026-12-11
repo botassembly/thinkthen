@@ -1,8 +1,8 @@
 //! Typed iterators and push input share one bounded execution driver.
-#[cfg(any(feature = "native", feature = "command"))]
 pub(crate) mod driver;
 mod execute;
-pub(crate) use execute::identity;
+pub(crate) use execute::source;
+pub(crate) use execute::{hash_identity, identity};
 mod filtered;
 mod items;
 mod pushed;
@@ -12,11 +12,10 @@ pub use items::Items;
 #[cfg(feature = "stream")]
 pub use pushed::RecordRowStream;
 pub use pushed::RecordRows;
-#[cfg(feature = "native")]
-pub mod native;
+#[cfg(feature = "layer")]
+pub mod layer;
 mod queue;
 mod ranked;
-#[cfg(any(feature = "native", feature = "command"))]
 mod signal;
 #[cfg(feature = "stream")]
 mod stream;
@@ -28,7 +27,8 @@ use crate::engine::RecordEvent;
 use crate::{Cancel, Engine, Error, OffsetUnit, Question, Request};
 #[cfg(feature = "stream")]
 pub use filtered::KeptStream;
-pub use filtered::{FilterError, Kept};
+pub(crate) use filtered::keeps;
+pub use filtered::{FilterError, Kept, KeptRows};
 use queue::{Queue, Received};
 pub use ranked::Ranked;
 use std::marker::PhantomData;
@@ -52,14 +52,17 @@ const INPUT_IDLE: std::time::Duration = std::time::Duration::from_millis(100);
 #[derive(Clone, Copy)]
 enum InputKind {
     Open,
-    #[cfg(any(feature = "native", feature = "command"))]
+    /// A host that sends only when asked: while it holds no slot it is busy with
+    /// a row it was given, so only time spent asked counts as idle.
+    Asked,
+    #[cfg(any(feature = "layer", feature = "command"))]
     Finite,
 }
 impl InputKind {
     fn waits_for_end(self) -> bool {
         match self {
-            Self::Open => false,
-            #[cfg(any(feature = "native", feature = "command"))]
+            Self::Open | Self::Asked => false,
+            #[cfg(any(feature = "layer", feature = "command"))]
             Self::Finite => true,
         }
     }
@@ -370,7 +373,7 @@ impl Engine {
         self.open_any(
             request.question().clone(),
             request.name().map(str::to_owned),
-            request.records().iter().map(Record::json).collect(),
+            request.initial_records(),
             offsets,
             InputKind::Open,
             HOST_INPUT,
@@ -397,7 +400,9 @@ impl Engine {
             .chain(std::iter::from_fn(move || {
                 let event = if flushed || input_kind.waits_for_end() {
                     input.receive()
-                } else if let Some(event) = input.receive_for(INPUT_IDLE) {
+                } else if let Some(event) =
+                    input.receive_for(INPUT_IDLE, matches!(input_kind, InputKind::Asked))
+                {
                     event
                 } else {
                     flushed = true;
@@ -491,7 +496,6 @@ impl Engine {
     }
 }
 
-#[cfg(any(feature = "native", feature = "command"))]
-fn abi_error() -> Error {
+pub(crate) fn abi_error() -> Error {
     Error::from_contract(crate::Code::UsageAbi, "the native ABI is incompatible")
 }

@@ -9,6 +9,31 @@ import java.util.Map;
 public final class JavaInterfaceCases {
     private JavaInterfaceCases() {}
     private static void check(boolean value, String claim) { if (!value) throw new AssertionError(claim); }
+    // Feature: the general call runs an operation with no typed method and passes its results on whole.
+    static void generalCall() {
+        try (var client = ThinkThen.builder().backend(Backend.STUB).build()) {
+            client.decide("Ready?", "alpha");
+            try (var results = client.call(JsonValue.parse("{\"operation\":\"describe\"}"))) {
+                var report = (JsonObject) results.toList().getFirst();
+                check(report.values().get("operations") instanceof JsonArray operations && !operations.values().isEmpty(), "describe lists the operations");
+            }
+            try (var results = client.call(JsonValue.parse("{\"operation\":\"usage\"}"))) {
+                var usage = results.toList();
+                check(usage.size() == 1 && usage.getFirst() instanceof JsonObject value && value.values().containsKey("attempts"), "usage reads through the general call");
+            }
+            try (var results = client.call(JsonValue.parse("{\"operation\":\"ask\",\"question\":{\"function\":\"decide\",\"question\":\"Ready?\"},\"records\":[\"alpha\",\"beta\"]}"))) {
+                var rows = results.map(row -> ((JsonObject) row).values().get("position").toString()).toList();
+                check(rows.equals(List.of("1", "2")), "ask through the general call gives a row per record");
+            }
+            // A kept-only ask through the general call ends with the failed records' error.
+            try (var results = client.call(JsonValue.parse("{\"operation\":\"ask\",\"kept_only\":true,\"question\":{\"function\":\"filter\",\"question\":\"Ready?\"},\"records\":[null,\"ready\"]}"))) {
+                results.toList(); throw new AssertionError("a kept-only call hid its failed record");
+            } catch (FailedException expected) { check(expected.code().equals("record.missing"), "kept-only general call failure code"); }
+            try (var results = client.call(JsonValue.parse("{\"operation\":\"absent\"}"))) {
+                results.toList(); throw new AssertionError("an unknown operation was accepted");
+            } catch (UsageException expected) { }
+        }
+    }
     public static void main(String[] args) {
         try (var client = ThinkThen.builder().backend(Backend.STUB).build()) {
             boolean isRefund = client.decide("Refund?", "Please refund my order").answer();
@@ -17,9 +42,17 @@ public final class JavaInterfaceCases {
             check(needsReview.isUnsure(), "band produces an unsure row");
             try { needsReview.answer(); throw new AssertionError("unsure must throw"); }
             catch (UnsureException expected) { check(expected.probability() == needsReview.probability().orElseThrow(), "unsure exception carries probability"); }
-            for (Object input : List.of(List.of("a"), new String[]{"a"}, java.util.stream.Stream.of("a"), List.of("a").iterator(), new Object())) {
+            // A class Java cannot write as JSON without a RecordCodec fails in its own row.
+            try { client.decide("Ready?",new Object()); throw new AssertionError("a record without a codec was answered"); }
+            catch (FailedException expected) { check(expected.code().equals("record.invalid"), "a record without a codec is record.invalid"); }
+            for (Object input : List.of(List.of("a"), new String[]{"a"}, java.util.stream.Stream.of("a"), List.of("a").iterator())) {
                 try { client.decide("Ready?",input); throw new AssertionError("single call accepted " + input.getClass()); }
-                catch (IllegalArgumentException expected) { }
+                catch (UsageException expected) { check(expected.getMessage().contains("decideStream"), "single call names the many-record function"); }
+            }
+            // Feature: a threshold of infinity or NaN gets the core's refusal.
+            for (Threshold nonfinite : List.<Threshold>of(Threshold.cut(Double.NaN),Threshold.cut(Double.POSITIVE_INFINITY),Threshold.band(0.2,Double.POSITIVE_INFINITY))) {
+                try { client.decide("Ready?","alpha",DecideOptions.builder().threshold(nonfinite).build()); throw new AssertionError("accepted " + nonfinite); }
+                catch (UsageException expected) { check(expected.code().equals("usage.threshold"), nonfinite + " gave " + expected.code()); }
             }
             List<String> records = Arrays.asList(null,"first","second",null,"third");
             var kept = new ArrayList<String>();
@@ -63,6 +96,7 @@ public final class JavaInterfaceCases {
             var choice = client.choose("Which?","alpha",List.copyOf(taxonomy.keySet()),ChooseOptions.builder().descriptions(taxonomy).build());
             check(List.copyOf(((LabelDetail) choice.detail()).labels().keySet()).equals(List.copyOf(taxonomy.keySet())), "probability map retains label order");
         }
+        generalCall();
         System.out.println("Java stub interface contracts pass");
     }
 }

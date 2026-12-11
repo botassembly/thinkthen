@@ -72,13 +72,31 @@ pub(super) fn run(
             format!("shell steps require --allow-shell: {commands}"),
         ));
     }
+    if input.table() && entry.request().is_none() {
+        return Err(usage(
+            "entry",
+            "a single-function entry for file framing",
+            "a mixed-step run",
+        ));
+    }
+    let run_output = super::execute::run_output(args);
+    if run_output.is_some() && entry.request().is_none() {
+        return Err(usage(
+            "save-run",
+            "a single-function entry",
+            "a mixed-step run",
+        ));
+    }
+    let engine = options::client(args, account)?;
     for (_, env) in shells {
-        let keys = crate::backend::BackendTable::default();
-        let passed: Vec<_> = keys
+        let mut passed: Vec<_> = engine
+            .table
             .key_variables()
             .filter(|key| env.iter().any(|name| name == key) && std::env::var_os(key).is_some())
             .collect();
         if !passed.is_empty() {
+            passed.sort_unstable();
+            passed.dedup();
             writeln!(
                 io::stderr().lock(),
                 "thinkthen: shell passes backend key variables: {}",
@@ -87,20 +105,12 @@ pub(super) fn run(
             .map_err(|_| super::local("the shell notice could not be written"))?;
         }
     }
-    if input.table() && entry.request().is_none() {
-        return Err(usage(
-            "entry",
-            "a single-function entry for file framing",
-            "a mixed-step run",
-        ));
-    }
-    let engine = options::client(args, account)?;
     if let Some(request) = entry.request() {
         let request = request.clone();
         return if input.table() {
             super::table::run(&input, args, &request, &engine, cancel, output.quiet)
         } else {
-            super::execute::stream(input, output, &request, &engine, cancel)
+            super::execute::stream(input, output, &request, &engine, cancel, run_output, None)
         };
     }
     if input.table() {
@@ -110,9 +120,10 @@ pub(super) fn run(
             "a mixed-step run",
         ));
     }
+    let read_cancel = cancel.clone();
     let receiver = super::input::spawn(
         move || {
-            let Some((_, bytes, start)) = input.next()? else {
+            let Some((_, bytes, start)) = input.next(&read_cancel)? else {
                 return Ok(None);
             };
             let text = std::str::from_utf8(super::input::source_body(&bytes, start))

@@ -192,7 +192,7 @@ with tt.decide_stream(
 
 `raise_if_failed()` raises `tt.Failed` for a failed result and otherwise returns that same result. Not sure does not raise here, and printing is safe. The method remains available on the shared result type, but a successful ordinary single call needs no additional failure check.
 
-Pass the whole collection to one stream so ThinkThen can send the records in batches. Use a `with` block so the stream is closed even after an early `break`. `.to_list()` collects every result and closes the stream.
+Pass the whole collection to one stream so ThinkThen can send the records in batches. A list or tuple goes to ThinkThen whole when the stream opens; any other iterable is read as records are needed, and a batch goes out part-filled only when that iterable is slow to give its next record, never because you take time over a result. Use a `with` block so the stream is closed even after an early `break`. `.to_list()` collects every result and closes the stream.
 
 To save every result, write `result.to_dict()` as a line of JSON. It includes the state, so nothing is lost.
 
@@ -514,7 +514,7 @@ async def main() -> None:
 asyncio.run(main())
 ```
 
-Cancelling the asyncio task stops the call.
+Cancelling the asyncio task stops the call. An async stream waits on the event loop and starts no thread.
 
 ## Saved questions
 
@@ -535,6 +535,8 @@ There is one class per function, such as `tt.ChooseQuestion` and `tt.ScoreQuesti
 toolbox = tt.Toolbox.load("toolbox.json")
 topic = tt.choose(toolbox.choose("topic"), {"id": "a1", "text": "Where is my parcel?"})
 ```
+
+`toolbox.choose` raises `tt.UsageError` with the code `usage.name` when the toolbox has no entry of that name, and `usage.function` when the entry asks another function. Reading a missing name with `toolbox["topic"]` raises `KeyError` instead.
 
 ## Settings
 
@@ -571,12 +573,21 @@ is_refund = tt.decide(
 
 Calling `stop.cancel()` from another thread stops the call, which raises `tt.Cancelled`. Ctrl-C does the same.
 
+## Any operation, and fitted rules
+
+`client.call(request)` runs any operation the library offers, from a dictionary that names it, and yields each result as plain JSON values. `{"operation": "describe"}` lists the operations with the schema of each request and result, and the error codes; `tt.describe()` gives the same report without a client. An operation added to the library is callable this way the day it lands, before it has a typed helper.
+
+A side-question rule saved by `thinkthen experiment freeze` answers as its main question does. A yes/no rule decides: `client.decide(tt.Rule.load("refund.rule.json"), text)` or `client.decide_stream(rule, texts)`. A choice rule chooses: `client.choose(rule, text)` or `client.choose_stream(rule, texts)`. Giving a rule to the other function raises `tt.UsageError` with the code `usage.option`. Through the general call, `{"operation": "ask", "rule": ..., "records": [...]}` serves whichever the rule holds, and `"function": "choose"` asks the library to refuse any other kind. The client must use the backend and model the rule was fitted for.
+
 ## Errors
+
+The library gives every error a class, and each class is one exception type. `code` is the error's code as a string, such as `"usage.threshold"`.
 
 | What happened | When it raises | What is raised |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold or a list given to a one-record call | At the call | `tt.UsageError`, `TypeError` |
+| A mistake in the call, such as a bad threshold or a list given to a one-record call | At the call | `tt.UsageError` |
 | The client could not start, such as no API key | At the call | `tt.SetupError` |
+| The backend refused or failed the whole call | At the call | `tt.BackendError` |
 | The call was cancelled | At the call | `tt.Cancelled` |
 | A one-record judgement failed, including blank input or a service failure on its row | At the call | `tt.Failed` |
 | A many-record result or form entry failed | At its answer read or `raise_if_failed()` | `tt.Failed` |
@@ -591,19 +602,3 @@ Two parents let you catch by meaning:
 - `except tt.ThinkThenError` catches everything that went wrong, including `tt.Failed`. It does not catch `tt.Unsure`, because not sure is a result and not an error.
 
 `tt.Failed` keeps the existing failure payload: `code`, `http_status` and `rows`, the failed results. Existing general call errors and their payloads keep their classifications; not every service-related exception is renamed `Failed`. Wire error codes such as `record.empty` do not change. `tt.Unsure` carries `probability` and `row`.
-
-## Upgrading from 0.1
-
-The baseline is [published Python 0.1.2](https://pypi.org/project/thinkthen/0.1.2/). A call now returns a result, not a `Call` with a `.value`. That release already accepts tuple thresholds.
-
-| 0.1 | Now |
-| --- | --- |
-| `tt.decide(q, text).value` is `True`, `False` or `None` | `tt.decide(q, text)` goes straight into an `if`, and `.answer` is the `True` or `False` |
-| `None` meant not sure | `.unsure` is `True`, and reading the answer raises `tt.Unsure`, so not sure can't pass for no |
-| A failure raised `BackendError` or `LocalError` from the call | A failed one-record judgement raises `tt.Failed` at the call. Many-record calls keep failed results; read `.error` or explicitly check them. Other call errors retain their own classifications |
-| `.probability` | The same meaning |
-| `true=`, `false=`, `options=` | `yes_means=`, `no_means=`, `choices=` |
-| `tt.decide(q, texts).value` for a list | `tt.decide_stream(q, texts)` gives one result per text |
-| `tt.decide(q, series).value` | See the dedicated [pandas guide](https://thinkthen.dev/sdks/pandas/) and [Polars guide](https://thinkthen.dev/sdks/polars/) for the table accessors |
-| `tt.filter(q, records).value` | `list(tt.filter(q, records))` |
-| `tt.Engine(...)`, `.facts` | `tt.Client(...)`, `client.usage` |

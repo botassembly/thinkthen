@@ -14,7 +14,7 @@ impl RouteGuard {
     /// Returns a usage error for a non-loopback route or an existing owner.
     pub(crate) fn install(systemone: &str, openai: &str) -> Result<Self, Error> {
         for url in [systemone, openai] {
-            thinkthen::native::validate_url(url)?;
+            thinkthen::layer::validate_url(url)?;
             let authority = url
                 .split("://")
                 .nth(1)
@@ -31,12 +31,12 @@ impl RouteGuard {
                     "code": thinkthen::Code::UsageUrl,
                     "message": "fixture routes must be loopback addresses"
                 }))
-                .map_err(|_| thinkthen::native::internal_error())?);
+                .map_err(|_| thinkthen::layer::internal_error())?);
             }
         }
         let mut routes = ROUTES.lock().unwrap_or_else(PoisonError::into_inner);
         if routes.is_some() {
-            return Err(thinkthen::native::settings_conversion_error());
+            return Err(thinkthen::layer::settings_conversion_error());
         }
         *routes = Some((systemone.to_owned(), openai.to_owned()));
         Ok(Self { _private: () })
@@ -55,4 +55,19 @@ pub(crate) fn route(name: &str) -> Option<String> {
         thinkthen::BackendName::OpenAi => Some(openai.clone()),
         _ => None,
     }
+}
+
+pub(crate) fn settings(settings: thinkthen::Settings) -> Result<thinkthen::Settings, Error> {
+    if ROUTES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .is_none()
+    {
+        return Ok(settings);
+    }
+    let backend = settings.resolve_backend(|name| std::env::var(name).ok())?;
+    Ok(match route(backend.as_str()) {
+        Some(url) => settings.url(url),
+        None => settings,
+    })
 }

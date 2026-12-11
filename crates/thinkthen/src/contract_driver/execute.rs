@@ -18,12 +18,7 @@ pub(super) fn drive(
     offsets: OffsetUnit,
     mut sink: impl FnMut(Result<AnyRow, Error>),
 ) -> Result<(), Error> {
-    let source = Source {
-        name: name.map(str::to_owned),
-        question_identity: identity(question, name)?,
-        backend: engine.backend().name().parse()?,
-        model: engine.backend().model().to_owned(),
-    };
+    let source = source(engine, question, name)?;
     let context = Context { question, offsets };
     macro_rules! emit {
         ($variant:ident,$q:ident) => {
@@ -100,9 +95,26 @@ pub(super) fn drive(
 fn stub_identity(question: &Question) -> Result<String, Error> {
     identity(&question.without_field(), None)
 }
+pub(crate) fn source(
+    engine: &Engine,
+    question: &Question,
+    name: Option<&str>,
+) -> Result<Source, Error> {
+    Ok(Source {
+        name: name.map(str::to_owned),
+        question_identity: identity(question, name)?,
+        backend: engine.backend().backend_name(),
+        model: engine.backend().model().to_owned(),
+    })
+}
+
 pub(crate) fn identity(question: &Question, name: Option<&str>) -> Result<String, Error> {
+    hash_identity(&(name, question))
+}
+
+pub(crate) fn hash_identity(value: &impl serde::Serialize) -> Result<String, Error> {
     use sha2::{Digest, Sha256};
-    serde_json::to_vec(&(name, question))
+    serde_json::to_vec(value)
         .map(|bytes| format!("{:x}", Sha256::digest(bytes)))
         .map_err(|_| results::mismatch())
 }
@@ -134,12 +146,18 @@ fn ordinary<F: core::Function>(
         question.field_pointer()
     }
     .clone();
+    let image_admission = question
+        .check_image()
+        .and_then(|()| engine.backend().check_image());
     let mut ordinal = 0_u64;
     let mut failure = None;
     let records = records.map(move |event| {
         event.map(|record| {
             ordinal = ordinal.saturating_add(1);
-            let prepared = record.prepare(&pointer);
+            let prepared = match (&image_admission, record.image_evidence()) {
+                (Err(error), Some(_)) => core::Record::failed(error.clone()),
+                _ => record.prepare(&pointer),
+            };
             read.lock()
                 .unwrap_or_else(PoisonError::into_inner)
                 .push_back((

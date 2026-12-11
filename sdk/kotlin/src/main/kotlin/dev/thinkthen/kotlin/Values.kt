@@ -8,7 +8,7 @@ import java.util.Objects
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
-/** The service that answers questions. Leave it unset to use `THINKTHEN_BACKEND` or the engine's default. */
+/** The service that answers questions. Leave it unset for the library to choose from the environment or its default. */
 @Serializable
 public enum class Backend {
     /** The SystemOne service. */
@@ -275,8 +275,8 @@ public class Source internal constructor(
 /** Why a record failed. */
 @Serializable
 public class RowError internal constructor(
-    /** The shared engine code. */
-    public val code: ErrorCode,
+    /** The library's stable code for the failure. */
+    public val code: String,
     /** What went wrong. */
     public val message: String,
     /** The backend's HTTP status, when a backend reply caused the failure. */
@@ -284,23 +284,33 @@ public class RowError internal constructor(
 ) {
     override fun equals(other: Any?): Boolean = other is RowError && code == other.code && message == other.message && httpStatus == other.httpStatus
     override fun hashCode(): Int = Objects.hash(code, message, httpStatus)
-    override fun toString(): String = "${code.wireName}: $message" + (httpStatus?.let { " (HTTP $it)" } ?: "")
+    override fun toString(): String = "$code: $message" + (httpStatus?.let { " (HTTP $it)" } ?: "")
 }
 
-/** A call-level failure with the shared native code and message. */
-public open class ThinkThenException internal constructor(
-    public val code: ErrorCode, message: String, public val httpStatus: Int? = null, cause: Throwable? = null,
-) : RuntimeException(message, cause)
+/**
+ * A call failure from the library, with its stable code, message and the backend's HTTP status. Each is one of
+ * five subclasses, by class: [UsageException], [SetupException], [BackendException], [CancelledException] and
+ * [InternalException]. A failed record is the sixth class, [FailedException].
+ */
+public sealed class ThinkThenException(
+    error: RowError, cause: Throwable?,
+) : RuntimeException(error.message, cause) {
+    /** The library's stable code, such as `usage.closed`. */
+    public val code: String = error.code
+    /** The backend's HTTP status, when there is one. */
+    public val httpStatus: Int? = error.httpStatus
+}
 
-/** Bad call or question usage, refused by the engine. */
-public class UsageException internal constructor(code: ErrorCode, message: String, httpStatus: Int? = null, cause: Throwable? = null) :
-    ThinkThenException(code, message, httpStatus, cause)
-/** A client or backend setup failure. */
-public class SetupException internal constructor(code: ErrorCode, message: String, httpStatus: Int? = null, cause: Throwable? = null) :
-    ThinkThenException(code, message, httpStatus, cause)
-/** An internal engine failure. */
-public class InternalException internal constructor(code: ErrorCode, message: String, httpStatus: Int? = null, cause: Throwable? = null) :
-    ThinkThenException(code, message, httpStatus, cause)
+/** The caller's mistake: fix the question, the arguments or the input. */
+public class UsageException internal constructor(error: RowError, cause: Throwable? = null) : ThinkThenException(error, cause)
+/** A set-up problem: the key, the library or the local machine. */
+public class SetupException internal constructor(error: RowError, cause: Throwable? = null) : ThinkThenException(error, cause)
+/** A backend that failed, refused or answered badly. */
+public class BackendException internal constructor(error: RowError, cause: Throwable? = null) : ThinkThenException(error, cause)
+/** A call that was cancelled; the cause of the [kotlinx.coroutines.CancellationException] a stopped call throws. */
+public class CancelledException internal constructor(error: RowError, cause: Throwable? = null) : ThinkThenException(error, cause)
+/** A fault in ThinkThen. */
+public class InternalException internal constructor(error: RowError, cause: Throwable? = null) : ThinkThenException(error, cause)
 /** One catch for an answer that does not exist. */
 public open class NoAnswerException internal constructor(message: String) : RuntimeException(message)
 /** A probability inside the unsure band. */
@@ -309,7 +319,7 @@ public class UnsureException internal constructor(public val row: Row.Unsure<*>)
 }
 /** Failed records, in input order; the first supplies [error]. */
 public class FailedException internal constructor(public val error: RowError, rows: List<Row.Failed<*>>) : NoAnswerException(error.message) {
-    public val code: ErrorCode get() = error.code
+    public val code: String get() = error.code
     public val httpStatus: Int? get() = error.httpStatus
     public val rows: List<Row.Failed<*>> = immutableList(rows)
 }

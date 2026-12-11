@@ -9,7 +9,7 @@ use crate::{
     memory::{live_mut, text},
 };
 use serde_json::{Map, Value};
-use thinkthen::{Error, FunctionName, Question, native};
+use thinkthen::{Error, FunctionName, Question, layer};
 
 /// What a yes and a no mean, and each option's description, kept until admission.
 #[derive(Debug, Default, Clone)]
@@ -29,8 +29,8 @@ impl Meanings {
             return Ok(question);
         }
         let function = question.function();
-        let mut value = serde_json::to_value(&question).map_err(|_| native::internal_error())?;
-        let object = value.as_object_mut().ok_or_else(native::internal_error)?;
+        let mut value = serde_json::to_value(&question).map_err(|_| layer::internal_error())?;
+        let object = value.as_object_mut().ok_or_else(layer::internal_error)?;
         for (field, meaning) in [("yes_means", &self.yes), ("no_means", &self.no)] {
             if let Some(meaning) = meaning {
                 object.insert(field.into(), Value::String(meaning.clone()));

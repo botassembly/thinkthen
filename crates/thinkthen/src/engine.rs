@@ -41,6 +41,7 @@ enum Split {
 #[derive(Clone)]
 pub struct Engine {
     backend: Backend,
+    pub(crate) table: Arc<crate::BackendTable>,
     pub(crate) account: crate::usage::Account,
     batch: Batch,
     agent: Arc<OnceLock<transport::Agent>>,
@@ -48,7 +49,16 @@ pub struct Engine {
     pub(crate) cancel: Cancel,
     pub(crate) name: Option<String>,
     pub(crate) threads: Arc<threads::Threads>,
+    /// Whether calls may ask only this engine's backend, as a client a host
+    /// opened for other people's requests may.
+    pub(crate) own_backend_only: bool,
+    /// The key source this client's settings were resolved with, so a route
+    /// to another configured backend reads that backend's key from it too.
+    pub(crate) variables: Variables,
 }
+
+/// Where a client reads its backends' keys and settings variables.
+pub(crate) type Variables = Arc<dyn Fn(&str) -> Option<String> + Send + Sync>;
 
 impl Engine {
     /// Copy cumulative usage for this client and its clones, including unresolved attempts.
@@ -62,40 +72,60 @@ impl Engine {
     /// This does not cancel calls and is not an ordinary usage getter.
     #[must_use]
     pub fn settled_usage(&self) -> crate::Usage {
-        self.account.settle();
+        self.account.settle(&crate::Cancel::default());
         self.usage()
     }
+
+    /// Wait for the thread of every call of this client's that was dropped while it still
+    /// ran, as [`OperationCall::count_for`](crate::OperationCall::count_for) says. Freeing a
+    /// client calls this, so no such thread outlives it.
+    pub fn join_dropped_calls(&self) {
+        self.account.join_dropped();
+    }
+
     /// Read the resolved route and policy without retaining or exposing credentials.
     #[must_use]
     pub fn resolved_settings(&self) -> crate::Settings {
         crate::Settings::resolved(
-            self.backend.backend_name(),
-            self.backend.model(),
-            self.backend.base_url(),
+            &self.backend,
+            self.table.clone(),
             self.batch,
             self.policy.into(),
             self.account.limit(),
         )
     }
+    /// The batch setting, for engines that should send the same way.
+    pub(crate) const fn batch_setting(&self) -> Batch {
+        self.batch
+    }
+    /// The locally configured price for this backend, in US dollars.
+    #[must_use]
+    pub fn backend_price(&self) -> Option<crate::BackendPrice> {
+        self.backend.price()
+    }
+
     /// An engine that sends to `backend` at the default batch.
     #[must_use]
-    pub(crate) fn new(backend: Backend) -> Self {
+    pub(crate) fn new(backend: Backend, table: Arc<crate::BackendTable>) -> Self {
         let policy = RetryPolicy::default();
         Self {
             policy,
             account: crate::usage::Account::default(),
             cancel: Cancel::default(),
             backend,
+            table,
             batch: Batch::default(),
             agent: Arc::new(OnceLock::new()),
             name: None,
             threads: Arc::default(),
+            own_backend_only: false,
+            variables: Arc::new(|name: &str| std::env::var(name).ok()),
         }
     }
 
     /// Read `THINKTHEN_BACKEND`, the selected backend's key variable (such as
-    /// `THINKTHEN_API_KEY`) and `THINKTHEN_BATCH` from the environment, as the
-    /// command does. With no backend set, the default backend is used.
+    /// `THINKTHEN_API_KEY`) and `THINKTHEN_BATCH` from the environment.
+    /// With no backend set, use the local configuration's default or System One.
     ///
     /// ```no_run
     /// let engine = thinkthen::Engine::from_env()?;
@@ -141,6 +171,14 @@ impl Engine {
     #[must_use]
     pub fn cancel(self, cancel: Cancel) -> Self {
         Self { cancel, ..self }
+    }
+
+    /// This engine, kept to its own backend: a call that would ask another is refused.
+    pub(crate) fn own_backend_only(self) -> Self {
+        Self {
+            own_backend_only: true,
+            ..self
+        }
     }
 
     /// This engine with a signal of the call's own: cancelling the call leaves the engine's
@@ -210,7 +248,10 @@ impl Engine {
             remote,
             self.backend.backend_name(),
             url,
-            &request.body(),
+            transport::Payload {
+                body: &request.body(),
+                image_header: request.image_header(),
+            },
             self.policy,
             &self.cancel,
             &self.account,

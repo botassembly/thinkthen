@@ -9,7 +9,7 @@ use crate::{
     memory::{live, live_mut, text},
 };
 use std::ptr;
-use thinkthen::{FunctionName, native, questions};
+use thinkthen::{FunctionName, layer, questions};
 /// UTF-8 text as a pointer and a byte length, not NUL-terminated. Text passed in is copied;
 /// text written out borrows from the value it came from.
 #[repr(C)]
@@ -20,7 +20,7 @@ pub struct TextView {
     /// The byte length, or THINKTHEN_NUL_TERMINATED for text passed in.
     pub len: usize,
 }
-/// One relation rule for thinkthen_question_add_rule or thinkthen_relate; copied before return.
+/// One relation rule for thinkthen_question_add_rule; copied before return.
 #[repr(C)]
 #[derive(Debug)]
 pub struct RuleInput {
@@ -62,96 +62,9 @@ pub unsafe extern "C" fn thinkthen_question_new(
         operation(error, || {
             out.write(ptr::null_mut());
             let function = FunctionName::from_abi(function)
-                .ok_or_else(|| thinkthen::native::argument_error(thinkthen::Code::UsageFunction))?;
-            let question = native::QuestionBuilder::new(function, text(data, len)?)?;
+                .ok_or_else(|| thinkthen::layer::argument_error(thinkthen::Code::UsageFunction))?;
+            let question = layer::QuestionBuilder::new(function, text(data, len)?)?;
             out.write(Box::into_raw(Box::new(QuestionHandle::new(question))));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Add one choice to a choose question.
-///
-/// Returns THINKTHEN_OK, or a negative code with the question unchanged:
-/// -THINKTHEN_CODE_USAGE_QUESTION when the question is not choose, or the choice is blank or
-/// repeated, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
-/// # Safety
-/// One thread at a time may call this on a question; other questions may be used on other
-/// threads. question is a live question. data points to len readable bytes, or to a NUL-
-/// terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. error is
-/// NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_question_add_choice(
-    question: *mut QuestionHandle,
-    data: *const u8,
-    len: usize,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the builder is exclusive and borrowed bytes are live until return. */
-    unsafe {
-        operation(error, || {
-            live_mut(question)?
-                .builder
-                .add_item(FunctionName::Choose, text(data, len)?)?;
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Add one label to a tag question.
-///
-/// Returns THINKTHEN_OK, or a negative code with the question unchanged:
-/// -THINKTHEN_CODE_USAGE_QUESTION when the question is not tag, or the label is blank or
-/// repeated, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
-/// # Safety
-/// One thread at a time may call this on a question; other questions may be used on other
-/// threads. question is a live question. data points to len readable bytes, or to a NUL-
-/// terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. error is
-/// NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_question_add_label(
-    question: *mut QuestionHandle,
-    data: *const u8,
-    len: usize,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the builder is exclusive and counted bytes remain readable. */
-    unsafe {
-        operation(error, || {
-            live_mut(question)?
-                .builder
-                .add_item(FunctionName::Tag, text(data, len)?)?;
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Add one level, lowest first to a score or rank question.
-///
-/// Returns THINKTHEN_OK, or a negative code with the question unchanged:
-/// -THINKTHEN_CODE_USAGE_QUESTION when the question is not score or rank, or the level is blank
-/// or repeated, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
-/// # Safety
-/// One thread at a time may call this on a question; other questions may be used on other
-/// threads. question is a live question. data points to len readable bytes, or to a NUL-
-/// terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. error is
-/// NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_question_add_level(
-    question: *mut QuestionHandle,
-    data: *const u8,
-    len: usize,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the builder is exclusive and counted bytes remain readable. */
-    unsafe {
-        operation(error, || {
-            live_mut(question)?
-                .builder
-                .add_item(FunctionName::Score, text(data, len)?)?;
             Ok(THINKTHEN_OK)
         })
     }
@@ -220,7 +133,7 @@ pub(crate) unsafe fn relation_rule(
     rule: &RuleInput,
 ) -> Result<questions::RelationRule, thinkthen::Error> {
     if rule.either > 1 {
-        return Err(native::argument_error(thinkthen::Code::UsageArgument));
+        return Err(layer::argument_error(thinkthen::Code::UsageArgument));
     }
     /* SAFETY: the caller lends each counted rule field until return. */
     unsafe {
@@ -406,39 +319,7 @@ pub unsafe extern "C" fn thinkthen_question_clone(
             out.write(ptr::null_mut());
             let question = live(source)?.build()?;
             out.write(Box::into_raw(Box::new(QuestionHandle::new(
-                native::QuestionBuilder::snapshot(&question),
-            ))));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-
-/// Read one question from its JSON definition.
-///
-/// Returns THINKTHEN_OK with *out set to a new question, or a negative code with *out set to
-/// NULL: -THINKTHEN_CODE_USAGE_QUESTION when the JSON is not a valid question, or
-/// -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. The caller owns *out and frees it with
-/// thinkthen_question_free; an old handle in *out is not freed.
-/// # Safety
-/// Any thread may call this. data points to len readable bytes, or to a NUL-terminated string
-/// when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable. error is
-/// NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_question_from_json(
-    data: *const u8,
-    len: usize,
-    out: *mut *mut QuestionHandle,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the caller lends counted bytes and exclusive outputs. */
-    unsafe {
-        operation(error, || {
-            out.write(ptr::null_mut());
-            let question = thinkthen::Question::from_json(text(data, len)?)?;
-            out.write(Box::into_raw(Box::new(QuestionHandle::new(
-                native::QuestionBuilder::snapshot(&question),
+                layer::QuestionBuilder::snapshot(&question),
             ))));
             Ok(THINKTHEN_OK)
         })

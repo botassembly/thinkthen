@@ -1,0 +1,56 @@
+{
+  "about": "What Kotlin's layer may name, for scripts/thin-layer-check. Kotlin calls the library only through Java's internal package, so its native names are those Java's Native.java binds.",
+  "sources": [
+    "sdk/kotlin/src/main/kotlin/**/*.kt"
+  ],
+  "registry": {
+    "file": "sdk/java/library/src/main/java/dev/thinkthen/internal/Native.java",
+    "pattern": "\"(thinkthen_\\w+)\""
+  },
+  "native": {
+    "thinkthen_abi_version": "through Java: the loaded interface version",
+    "thinkthen_abi_compatible": "through Java: refuse a library of another major or an older minor",
+    "thinkthen_general_client_open": "through Java",
+    "thinkthen_client_free": "through Java",
+    "thinkthen_general_open": "through Java",
+    "thinkthen_general_send": "through Java",
+    "thinkthen_general_end_input": "through Java",
+    "thinkthen_general_next": "through Java",
+    "thinkthen_general_settled": "through Java: free each held record the call has settled",
+    "thinkthen_general_cancel": "through Java",
+    "thinkthen_general_free": "through Java",
+    "thinkthen_general_error": "through Java",
+    "thinkthen_general_row_string": "through Java: print a row in the library's words",
+    "thinkthen_buffer_free": "through Java"
+  },
+  "layer_error_codes": {
+    "usage.question": {
+      "reason": "asked of thinkthen_general_error for question definitions that are not JSON; at the saved_domain site for a form entry whose saved choices or labels are not the caller's enum, in order; and at the answer_label site for an answer word outside the enum",
+      "sites": [
+        "answer_label",
+        "saved_domain"
+      ]
+    },
+    "usage.closed": "asked of thinkthen_general_error for a closed client",
+    "usage.argument": "asked of thinkthen_general_error for a choice list that holds values other than strings or enum constants",
+    "usage.name": {
+      "reason": "asked of thinkthen_general_error at the form_name site for a form entry name the answer does not hold; the toolbox operation's select refuses a toolbox name",
+      "sites": [
+        "form_name"
+      ]
+    },
+    "usage.function": {
+      "reason": "asked of thinkthen_general_error at the form_function site for a form entry of another function; the toolbox operation's select refuses a toolbox entry",
+      "sites": [
+        "form_function"
+      ]
+    },
+    "usage.record-kind": "asked of thinkthen_general_error for a collection given to a one-record call",
+    "usage.threshold": {
+      "reason": "asked of thinkthen_general_error at the nonfinite_threshold site for a threshold of infinity or NaN, which Kotlin's JSON cannot carry",
+      "sites": [
+        "nonfinite_threshold"
+      ]
+    }
+  }
+}

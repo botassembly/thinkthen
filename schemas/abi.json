@@ -1,5 +1,5 @@
 {
-  "abi_version": 327681,
+  "abi_version": 393216,
   "contract": "contract.json",
   "error": {
     "code": "usage.abi",
@@ -16,10 +16,6 @@
       "name": "thinkthen_abi_version"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_annotate(const struct thinkthen_client *client, const char *const *names, const struct thinkthen_question *const *questions, size_t count, const char *text, size_t len, struct thinkthen_value **annotation, struct thinkthen_error *error);",
-      "name": "thinkthen_annotate"
-    },
-    {
       "declaration": "void thinkthen_buffer_free(struct thinkthen_buffer *buffer);",
       "name": "thinkthen_buffer_free"
     },
@@ -30,10 +26,6 @@
     {
       "declaration": "void thinkthen_call_end_input(struct thinkthen_call *call);",
       "name": "thinkthen_call_end_input"
-    },
-    {
-      "declaration": "struct thinkthen_events *thinkthen_call_events(const struct thinkthen_call *call);",
-      "name": "thinkthen_call_events"
     },
     {
       "declaration": "void thinkthen_call_free(struct thinkthen_call *call);",
@@ -56,16 +48,8 @@
       "name": "thinkthen_call_open"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_call_open_json(const struct thinkthen_client *client, const char *request, size_t len, thinkthen_offset offsets, struct thinkthen_call **out, struct thinkthen_error *error);",
-      "name": "thinkthen_call_open_json"
-    },
-    {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_call_open_question(const struct thinkthen_client *client, const struct thinkthen_question *question, const struct thinkthen_text *name, thinkthen_offset offsets, struct thinkthen_call **out, struct thinkthen_error *error);",
       "name": "thinkthen_call_open_question"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_call_open_records_json(const struct thinkthen_client *client, const char *request, size_t len, const struct thinkthen_record_input *records, size_t count, size_t record_stride, thinkthen_offset offsets, struct thinkthen_call **out, struct thinkthen_error *error);",
-      "name": "thinkthen_call_open_records_json"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_call_open_records_question(const struct thinkthen_client *client, const struct thinkthen_question *question, const struct thinkthen_text *name, const struct thinkthen_record_input *records, size_t count, size_t record_stride, thinkthen_offset offsets, struct thinkthen_call **out, struct thinkthen_error *error);",
@@ -88,10 +72,6 @@
       "name": "thinkthen_call_send_text"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_call_send_utf16(struct thinkthen_call *call, const uint16_t *data, size_t len, struct thinkthen_error *error);",
-      "name": "thinkthen_call_send_utf16"
-    },
-    {
       "declaration": "void thinkthen_cancel_free(struct thinkthen_cancel *stop);",
       "name": "thinkthen_cancel_free"
     },
@@ -104,14 +84,6 @@
       "name": "thinkthen_cancel_request"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_cancelled_error(struct thinkthen_error *error);",
-      "name": "thinkthen_cancelled_error"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_choose(const struct thinkthen_client *client, const char *question, const char *const *choices, size_t count, const char *text, size_t len, size_t *choice, struct thinkthen_error *error);",
-      "name": "thinkthen_choose"
-    },
-    {
       "declaration": "void thinkthen_client_free(struct thinkthen_client *client);",
       "name": "thinkthen_client_free"
     },
@@ -120,36 +92,12 @@
       "name": "thinkthen_client_open"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_client_open_backend(thinkthen_backend backend, struct thinkthen_client **out, struct thinkthen_error *error);",
-      "name": "thinkthen_client_open_backend"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_client_open_json(const char *settings, size_t len, struct thinkthen_client **out, struct thinkthen_error *error);",
-      "name": "thinkthen_client_open_json"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_client_usage(const struct thinkthen_client *client, struct thinkthen_buffer *out, struct thinkthen_error *error);",
-      "name": "thinkthen_client_usage"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_client_usage_settled(const struct thinkthen_client *client, struct thinkthen_buffer *out, struct thinkthen_error *error);",
-      "name": "thinkthen_client_usage_settled"
-    },
-    {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_client_usage_values(const struct thinkthen_client *client, struct thinkthen_usage *out, struct thinkthen_error *error);",
       "name": "thinkthen_client_usage_values"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_client_usage_values_settled(const struct thinkthen_client *client, struct thinkthen_usage *out, struct thinkthen_error *error);",
-      "name": "thinkthen_client_usage_values_settled"
-    },
-    {
-      "declaration": "int32_t thinkthen_code_at(size_t index);",
-      "name": "thinkthen_code_at"
-    },
-    {
-      "declaration": "size_t thinkthen_code_count(void);",
-      "name": "thinkthen_code_count"
+      "declaration": "const char *thinkthen_code_class(int32_t value);",
+      "name": "thinkthen_code_class"
     },
     {
       "declaration": "const char *thinkthen_code_family(int32_t value);",
@@ -164,10 +112,6 @@
       "name": "thinkthen_decide"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_decide_band(const struct thinkthen_client *client, const char *question, double low, double high, const char *text, size_t len, bool *answer, struct thinkthen_error *error);",
-      "name": "thinkthen_decide_band"
-    },
-    {
       "declaration": "void thinkthen_error_free(struct thinkthen_error *error);",
       "name": "thinkthen_error_free"
     },
@@ -176,28 +120,48 @@
       "name": "thinkthen_error_string"
     },
     {
-      "declaration": "void thinkthen_events_free(struct thinkthen_events *events);",
-      "name": "thinkthen_events_free"
+      "declaration": "void thinkthen_general_cancel(const struct thinkthen_general *call);",
+      "name": "thinkthen_general_cancel"
     },
     {
-      "declaration": "uint64_t thinkthen_events_version(const struct thinkthen_events *events);",
-      "name": "thinkthen_events_version"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_general_client_open(const char *options, size_t len, struct thinkthen_client **out, struct thinkthen_buffer *error);",
+      "name": "thinkthen_general_client_open"
     },
     {
-      "declaration": "void thinkthen_events_wait(const struct thinkthen_events *events, uint64_t version);",
-      "name": "thinkthen_events_wait"
+      "declaration": "void thinkthen_general_end_input(struct thinkthen_general *call);",
+      "name": "thinkthen_general_end_input"
     },
     {
-      "declaration": "void thinkthen_events_wake(const struct thinkthen_events *events);",
-      "name": "thinkthen_events_wake"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_general_error(const char *request, size_t len, struct thinkthen_buffer *error);",
+      "name": "thinkthen_general_error"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_find(const struct thinkthen_client *client, const char *question, const char *text, size_t len, struct thinkthen_span *found, struct thinkthen_error *error);",
-      "name": "thinkthen_find"
+      "declaration": "void thinkthen_general_free(struct thinkthen_general *call);",
+      "name": "thinkthen_general_free"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_add_choice(struct thinkthen_question *question, const char *data, size_t len, struct thinkthen_error *error);",
-      "name": "thinkthen_question_add_choice"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_general_next(struct thinkthen_general *call, struct thinkthen_buffer *result, struct thinkthen_buffer *error);",
+      "name": "thinkthen_general_next"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_general_next_within(struct thinkthen_general *call, uint32_t timeout_ms, struct thinkthen_buffer *result, struct thinkthen_buffer *error);",
+      "name": "thinkthen_general_next_within"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_general_open(const struct thinkthen_client *client, const char *request, size_t len, struct thinkthen_general **out, struct thinkthen_buffer *error);",
+      "name": "thinkthen_general_open"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_general_row_string(const char *row, size_t len, struct thinkthen_buffer *out, struct thinkthen_buffer *error);",
+      "name": "thinkthen_general_row_string"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_general_send(struct thinkthen_general *call, const char *record, size_t len, struct thinkthen_buffer *error);",
+      "name": "thinkthen_general_send"
+    },
+    {
+      "declaration": "uint64_t thinkthen_general_settled(const struct thinkthen_general *call);",
+      "name": "thinkthen_general_settled"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_add_entry(struct thinkthen_question *question, const char *name, size_t len, const struct thinkthen_question *child, struct thinkthen_error *error);",
@@ -206,14 +170,6 @@
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_add_kind(struct thinkthen_question *question, const char *data, size_t len, struct thinkthen_error *error);",
       "name": "thinkthen_question_add_kind"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_add_label(struct thinkthen_question *question, const char *data, size_t len, struct thinkthen_error *error);",
-      "name": "thinkthen_question_add_label"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_add_level(struct thinkthen_question *question, const char *data, size_t len, struct thinkthen_error *error);",
-      "name": "thinkthen_question_add_level"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_add_rule(struct thinkthen_question *question, const struct thinkthen_rule *rule, struct thinkthen_error *error);",
@@ -234,10 +190,6 @@
     {
       "declaration": "void thinkthen_question_free(struct thinkthen_question *question);",
       "name": "thinkthen_question_free"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_from_json(const char *data, size_t len, struct thinkthen_question **out, struct thinkthen_error *error);",
-      "name": "thinkthen_question_from_json"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_function(const struct thinkthen_question *question, thinkthen_function *out, struct thinkthen_error *error);",
@@ -288,20 +240,8 @@
       "name": "thinkthen_question_set_yes_means"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_to_json(const struct thinkthen_question *question, struct thinkthen_buffer *out, struct thinkthen_error *error);",
-      "name": "thinkthen_question_to_json"
-    },
-    {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_question_validate_table_columns(const struct thinkthen_question *question, const struct thinkthen_text *columns, size_t column_count, const struct thinkthen_text *suffixes, size_t suffix_count, struct thinkthen_error *error);",
       "name": "thinkthen_question_validate_table_columns"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_recognize(const struct thinkthen_client *client, const char *const *kinds, size_t count, const char *text, size_t len, struct thinkthen_value **names, struct thinkthen_error *error);",
-      "name": "thinkthen_recognize"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_relate(const struct thinkthen_client *client, const struct thinkthen_rule *rules, size_t count, const char *text, size_t len, struct thinkthen_value **relations, struct thinkthen_error *error);",
-      "name": "thinkthen_relate"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_answer_bool(const struct thinkthen_row *row, bool *out, struct thinkthen_error *error);",
@@ -310,6 +250,10 @@
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_answer_choice(const struct thinkthen_row *row, int32_t *out, struct thinkthen_error *error);",
       "name": "thinkthen_row_answer_choice"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_answer_choice_text(const struct thinkthen_row *row, struct thinkthen_text *out, struct thinkthen_error *error);",
+      "name": "thinkthen_row_answer_choice_text"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_answer_entry(const struct thinkthen_row *row, const char *name, size_t len, struct thinkthen_row *out, struct thinkthen_error *error);",
@@ -334,6 +278,10 @@
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_answer_span(const struct thinkthen_row *row, struct thinkthen_span *out, struct thinkthen_error *error);",
       "name": "thinkthen_row_answer_span"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_answer_tag_labels(const struct thinkthen_row *row, const struct thinkthen_text **out, size_t *count, struct thinkthen_error *error);",
+      "name": "thinkthen_row_answer_tag_labels"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_answer_tags(const struct thinkthen_row *row, bool *out, size_t count, struct thinkthen_error *error);",
@@ -368,8 +316,8 @@
       "name": "thinkthen_row_free"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_host_json(const struct thinkthen_row *row, struct thinkthen_buffer *out, struct thinkthen_error *error);",
-      "name": "thinkthen_row_host_json"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_has_detail(const struct thinkthen_row *row, uint8_t *out, struct thinkthen_error *error);",
+      "name": "thinkthen_row_has_detail"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_id(const struct thinkthen_row *row, struct thinkthen_id *out, struct thinkthen_error *error);",
@@ -380,8 +328,12 @@
       "name": "thinkthen_row_original"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_selected_text(const struct thinkthen_row *row, const char *entry_name, size_t name_len, struct thinkthen_text *out, struct thinkthen_error *error);",
-      "name": "thinkthen_row_selected_text"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_source(const struct thinkthen_row *row, struct thinkthen_source *out, struct thinkthen_error *error);",
+      "name": "thinkthen_row_source"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_source_name(const struct thinkthen_row *row, struct thinkthen_text *out, struct thinkthen_error *error);",
+      "name": "thinkthen_row_source_name"
     },
     {
       "declaration": "const char *thinkthen_row_string(const struct thinkthen_row *row);",
@@ -392,24 +344,8 @@
       "name": "thinkthen_row_to_json"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_row_values(const struct thinkthen_row *row, struct thinkthen_value **out, struct thinkthen_error *error);",
-      "name": "thinkthen_row_values"
-    },
-    {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_run_one(const struct thinkthen_client *client, const struct thinkthen_question *question, const char *data, size_t len, thinkthen_record_kind kind, struct thinkthen_row *out, struct thinkthen_error *error);",
       "name": "thinkthen_run_one"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_score(const struct thinkthen_client *client, const char *question, const char *const *levels, size_t count, const char *text, size_t len, double *score, struct thinkthen_error *error);",
-      "name": "thinkthen_score"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_settings_clone(const struct thinkthen_settings *source, struct thinkthen_settings **out, struct thinkthen_error *error);",
-      "name": "thinkthen_settings_clone"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_settings_conversion_error(struct thinkthen_error *error);",
-      "name": "thinkthen_settings_conversion_error"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_settings_copy_api_key(struct thinkthen_settings *destination, const struct thinkthen_settings *source, struct thinkthen_error *error);",
@@ -460,20 +396,8 @@
       "name": "thinkthen_settings_set_url"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_tag(const struct thinkthen_client *client, const char *question, const char *const *labels, size_t count, const char *text, size_t len, bool *selected, struct thinkthen_error *error);",
-      "name": "thinkthen_tag"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_toolbox_definitions_json(const struct thinkthen_toolbox *toolbox, struct thinkthen_buffer *out, struct thinkthen_error *error);",
-      "name": "thinkthen_toolbox_definitions_json"
-    },
-    {
       "declaration": "void thinkthen_toolbox_free(struct thinkthen_toolbox *toolbox);",
       "name": "thinkthen_toolbox_free"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_toolbox_from_definitions_json(const char *data, size_t len, struct thinkthen_toolbox **out, struct thinkthen_error *error);",
-      "name": "thinkthen_toolbox_from_definitions_json"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_toolbox_from_json(const char *data, size_t len, struct thinkthen_toolbox **out, struct thinkthen_error *error);",
@@ -482,10 +406,6 @@
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_toolbox_insert(struct thinkthen_toolbox *toolbox, const char *name, size_t len, const struct thinkthen_question *question, struct thinkthen_error *error);",
       "name": "thinkthen_toolbox_insert"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_toolbox_names_json(const struct thinkthen_toolbox *toolbox, struct thinkthen_buffer *out, struct thinkthen_error *error);",
-      "name": "thinkthen_toolbox_names_json"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_toolbox_new(struct thinkthen_toolbox **out, struct thinkthen_error *error);",
@@ -502,158 +422,6 @@
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_toolbox_to_json(const struct thinkthen_toolbox *toolbox, struct thinkthen_buffer *out, struct thinkthen_error *error);",
       "name": "thinkthen_toolbox_to_json"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_annotation_at(const struct thinkthen_value *value, size_t index, struct thinkthen_text *name, struct thinkthen_value **out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_annotation_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_annotation_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_annotation_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_annotation_get(const struct thinkthen_value *value, const char *name, size_t len, struct thinkthen_value **out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_annotation_get"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_bool(const struct thinkthen_value *value, uint8_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_bool"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_choice(const struct thinkthen_value *value, struct thinkthen_text *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_choice"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_error(const struct thinkthen_value *value, struct thinkthen_error *result, struct thinkthen_error *error);",
-      "name": "thinkthen_value_error"
-    },
-    {
-      "declaration": "void thinkthen_value_free(struct thinkthen_value *value);",
-      "name": "thinkthen_value_free"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_function(const struct thinkthen_value *value, thinkthen_function *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_function"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_has_detail(const struct thinkthen_value *value, uint8_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_has_detail"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_id(const struct thinkthen_value *value, struct thinkthen_id *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_id"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_kind_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_kind_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_kind_probability_at(const struct thinkthen_value *value, size_t index, size_t choice, struct thinkthen_probability *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_kind_probability_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_kind_probability_count(const struct thinkthen_value *value, size_t index, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_kind_probability_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_kind_span(const struct thinkthen_value *value, size_t index, struct thinkthen_span *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_kind_span"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_label_at(const struct thinkthen_value *value, size_t index, struct thinkthen_probability *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_label_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_label_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_label_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_level_at(const struct thinkthen_value *value, size_t index, double *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_level_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_level_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_level_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_name_at(const struct thinkthen_value *value, size_t index, struct thinkthen_name *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_name_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_name_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_name_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_number(const struct thinkthen_value *value, double *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_number"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_original(const struct thinkthen_value *value, struct thinkthen_record_view *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_original"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_pair_at(const struct thinkthen_value *value, size_t index, struct thinkthen_relation *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_pair_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_pair_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_pair_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_piece_at(const struct thinkthen_value *value, size_t index, struct thinkthen_span *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_piece_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_piece_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_piece_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_piece_tag_at(const struct thinkthen_value *value, size_t index, size_t tag, struct thinkthen_probability *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_piece_tag_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_piece_tag_count(const struct thinkthen_value *value, size_t index, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_piece_tag_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_probability(const struct thinkthen_value *value, double *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_probability"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_rank(const struct thinkthen_value *value, uint64_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_rank"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_relation_at(const struct thinkthen_value *value, size_t index, struct thinkthen_relation *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_relation_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_relation_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_relation_count"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_source(const struct thinkthen_value *value, struct thinkthen_source *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_source"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_source_name(const struct thinkthen_value *value, struct thinkthen_text *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_source_name"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_span(const struct thinkthen_value *value, struct thinkthen_span *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_span"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_status(const struct thinkthen_value *value, thinkthen_status *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_status"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_tag_at(const struct thinkthen_value *value, size_t index, struct thinkthen_text *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_tag_at"
-    },
-    {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_value_tag_count(const struct thinkthen_value *value, size_t *out, struct thinkthen_error *error);",
-      "name": "thinkthen_value_tag_count"
     },
     {
       "declaration": "const char *thinkthen_version(void);",
@@ -679,10 +447,6 @@
   ],
   "sql_exports": [
     {
-      "declaration": "void thinkthen_sql_call_cancel(struct thinkthen_sql_call *call);",
-      "name": "thinkthen_sql_call_cancel"
-    },
-    {
       "declaration": "void thinkthen_sql_call_end_input(struct thinkthen_sql_call *call);",
       "name": "thinkthen_sql_call_end_input"
     },
@@ -703,20 +467,28 @@
       "name": "thinkthen_sql_call_poll"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_poll_postgres(struct thinkthen_sql_call *call, uint32_t timeout_ms, thinkthen_interrupt_probe interrupted, void *context, struct thinkthen_row *out, struct thinkthen_error *error);",
-      "name": "thinkthen_sql_call_poll_postgres"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_poll_json(struct thinkthen_sql_call *call, uint32_t timeout_ms, thinkthen_interrupt_probe interrupted, void *context, struct thinkthen_buffer *out, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_call_poll_json"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_refuse_zero_bytes(struct thinkthen_sql_call *call, uint8_t enabled, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_call_refuse_zero_bytes"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_send_chunk(struct thinkthen_sql_call *call, const struct thinkthen_sql_input *records, size_t count, struct thinkthen_error *error);",
       "name": "thinkthen_sql_call_send_chunk"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_send_chunk_postgres(struct thinkthen_sql_call *call, const struct thinkthen_sql_input *records, size_t count, struct thinkthen_error *error);",
-      "name": "thinkthen_sql_call_send_chunk_postgres"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_send_with_ids(struct thinkthen_sql_call *call, const struct thinkthen_sql_input *records, const struct thinkthen_text *ids, size_t count, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_call_send_with_ids"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_set_raise_if_failed(struct thinkthen_sql_call *call, uint8_t enabled, struct thinkthen_error *error);",
       "name": "thinkthen_sql_call_set_raise_if_failed"
+    },
+    {
+      "declaration": "uint64_t thinkthen_sql_call_settled(const struct thinkthen_sql_call *call);",
+      "name": "thinkthen_sql_call_settled"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_client_open(const char *settings, size_t len, struct thinkthen_client **out, struct thinkthen_error *error);",
@@ -727,16 +499,16 @@
       "name": "thinkthen_sql_client_open_with_policy"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_question_from_json(const char *data, size_t len, struct thinkthen_question **out, struct thinkthen_error *error);",
-      "name": "thinkthen_sql_question_from_json"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_question_from_arguments(thinkthen_function function, const struct thinkthen_sql_argument *arguments, size_t count, struct thinkthen_question **out, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_question_from_arguments"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_question_set_threshold(struct thinkthen_question *question, const double *cut, const double *low, const double *high, struct thinkthen_error *error);",
-      "name": "thinkthen_sql_question_set_threshold"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_row_cell(const struct thinkthen_row *row, uint32_t column, struct thinkthen_sql_cell *out, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_row_cell"
     },
     {
-      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_row_postgres_id(struct thinkthen_sql_call *call, struct thinkthen_row *row, const struct thinkthen_text *id, struct thinkthen_error *error);",
-      "name": "thinkthen_sql_row_postgres_id"
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_settings_from_arguments(const struct thinkthen_sql_argument *arguments, size_t count, struct thinkthen_buffer *out, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_settings_from_arguments"
     }
   ]
 }

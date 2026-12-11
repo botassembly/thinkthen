@@ -6,12 +6,12 @@ public final class JavaIdealCases {
     private JavaIdealCases() {}
     private enum Topic { BILLING, SHIPPING, OTHER; @Override public String toString() { return name().toLowerCase(Locale.ROOT); } }
     private static void check(boolean value,String claim) { if (!value) throw new AssertionError(claim); }
-    private static void failedFuture(java.util.concurrent.CompletableFuture<? extends Row<?,?>> future,ErrorCode code,Object original) {
+    private static void failedFuture(java.util.concurrent.CompletableFuture<? extends Row<?,?>> future,String code,Object original) {
         try { future.join(); throw new AssertionError("async scalar failure must complete exceptionally"); }
         catch (java.util.concurrent.CompletionException failure) {
             check(failure.getCause() instanceof FailedException,"async completion keeps the original failure type");
             var cause=(FailedException)failure.getCause();
-            check(cause.code()==code,"async failure keeps its operation's exact diagnostic");
+            check(cause.code().equals(code),"async failure keeps its operation's exact diagnostic");
             check(cause.rows().size()==1 && cause.rows().getFirst().item()==original,"async failure keeps the failed parent and original ownership");
             check(NoAnswerException.class.isInstance(cause) && !ThinkThenException.class.isInstance(cause),"failure keeps the Java no-answer hierarchy");
         }
@@ -34,7 +34,7 @@ public final class JavaIdealCases {
                 for (var call:calls) {
                     try { call.get(); throw new AssertionError("scalar failure must throw at the call"); }
                     catch (FailedException failure) {
-                        check(failure.code()==ErrorCode.BACKEND_STATUS && failure.httpStatus().orElseThrow()==503,"scalar failure preserves code and HTTP status");
+                        check(failure.code().equals("backend.status") && failure.httpStatus().orElseThrow()==503,"scalar failure preserves code and HTTP status");
                         check(failure.rows().size()==1,"scalar exception retains one actual failed parent");
                         var row=failure.rows().getFirst();
                         check(row.item()==original && row.id().orElseThrow().equals(new JsonString("failed-original")),"scalar failure keeps original identity and id");
@@ -51,8 +51,8 @@ public final class JavaIdealCases {
                     var row=rows.toList().getFirst();
                     check(row.isFailed() && row.item()==original,"one-item bulk call retains its failed row");
                 }
-                failedFuture(client.async().decide("Ready?",original),ErrorCode.BACKEND_STATUS,original);
-                failedFuture(client.async().annotate(questions,""),ErrorCode.RECORD_EMPTY,"");
+                failedFuture(client.async().decide("Ready?",original),"backend.status",original);
+                failedFuture(client.async().annotate(questions,""),"record.empty","");
             }
             System.out.println("Java ideal host contracts passed: "+scenario);
             return;

@@ -1,31 +1,52 @@
 //! Read tabular field and append judgments without replacing existing cells.
 
+#[cfg(feature = "command")]
 mod admission;
+#[cfg(feature = "command")]
 mod cells;
 mod cleanup;
+#[cfg(feature = "command")]
 mod csv;
+#[cfg(feature = "command")]
 mod lock;
+pub(crate) mod new_output;
+#[cfg(feature = "command")]
 mod operation;
+#[cfg(feature = "command")]
 pub(crate) mod recovery;
+#[cfg(feature = "command")]
+pub(crate) mod review_table;
+#[cfg(feature = "command")]
 mod spool;
+#[cfg(feature = "command")]
 mod xlsx;
+#[cfg(feature = "command")]
 mod xlsx_dates;
+#[cfg(feature = "command")]
 mod xlsx_formats;
 
 pub(crate) use cleanup::TemporaryPaths;
+#[cfg(feature = "command")]
 pub(crate) use cleanup::force_cleanup;
 
+#[cfg(feature = "command")]
 use crate::core::diagnostic;
+#[cfg(feature = "command")]
 use crate::{Code, Error, Family};
+#[cfg(feature = "command")]
 use std::path::PathBuf;
 
+#[cfg(feature = "command")]
 pub(crate) const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(feature = "command")]
 pub(crate) const RECORD_LIMIT_MESSAGE: &str = "record exceeds the 64 MiB limit";
+#[cfg(feature = "command")]
 pub(crate) fn record_limit() -> FileError {
     FileError::Invalid(Code::UsageTable, RECORD_LIMIT_MESSAGE.into())
 }
 
 /// The explicitly selected table encoding.
+#[cfg(feature = "command")]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum FileFormat {
     /// UTF-8 comma-separated records.
@@ -37,6 +58,7 @@ pub(crate) enum FileFormat {
 }
 
 /// Where a completed file operation publishes its output.
+#[cfg(feature = "command")]
 #[derive(Debug, Clone)]
 pub(crate) enum FileOutput {
     /// Create a new file; absence selects the input's `.thinkthen` sibling.
@@ -46,6 +68,7 @@ pub(crate) enum FileOutput {
 }
 
 /// A caller's file operation, independent of client routing and credentials.
+#[cfg(feature = "command")]
 #[derive(Debug)]
 pub(crate) struct FileJob {
     input: PathBuf,
@@ -58,6 +81,7 @@ pub(crate) struct FileJob {
     recovery: Recovery,
 }
 
+#[cfg(feature = "command")]
 #[derive(Debug, Default)]
 pub(crate) enum Recovery {
     #[default]
@@ -67,9 +91,11 @@ pub(crate) enum Recovery {
 }
 
 /// The most failed rows a receipt names; `failed` counts them all.
+#[cfg(feature = "command")]
 pub(crate) const NAMED_FAILURES: usize = 20;
 
 /// Table outcomes and the file published when the operation can safely complete.
+#[cfg(feature = "command")]
 #[derive(Debug)]
 pub(crate) struct FileReceipt {
     /// The published file, absent when failed filter rows prevent replacement.
@@ -88,6 +114,7 @@ pub(crate) struct FileReceipt {
 }
 
 /// A file operation that could not complete its requested publication.
+#[cfg(feature = "command")]
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum FileError {
     /// The original engine admission or final call error.
@@ -101,6 +128,7 @@ pub(crate) enum FileError {
     Local(String),
 }
 
+#[cfg(feature = "command")]
 impl FileError {
     /// Stable failure code without repeating engine mappings.
     #[must_use]
@@ -123,6 +151,7 @@ impl FileError {
     }
 }
 
+#[cfg(feature = "command")]
 impl FileJob {
     /// Admit a file operation's explicit framing and selected column names.
     ///
@@ -209,10 +238,12 @@ impl FileJob {
     }
 }
 
+#[cfg(feature = "command")]
 fn local(error: impl std::fmt::Display) -> FileError {
     FileError::Local(error.to_string())
 }
 
+#[cfg(feature = "command")]
 fn headers(headers: &[String], selected: &[String]) -> Result<(), FileError> {
     let mut unique = std::collections::BTreeSet::new();
     if headers.is_empty() || headers.iter().any(|h| h.is_empty() || !unique.insert(h)) {
@@ -238,4 +269,38 @@ fn headers(headers: &[String], selected: &[String]) -> Result<(), FileError> {
         }
     }
     Ok(())
+}
+
+/// Why a whole input could not be read.
+#[derive(Debug)]
+pub(crate) enum ReadFailure {
+    /// The file could not be opened or read.
+    Io(std::io::Error),
+    /// The input holds more bytes than its limit.
+    TooLarge,
+}
+
+/// Read a whole input of at most `limit` bytes, reading one byte past the limit
+/// at most, so an input of any size costs no more than the limit to refuse.
+pub(crate) fn read_limited(
+    reader: impl std::io::Read,
+    limit: usize,
+) -> Result<Vec<u8>, ReadFailure> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    reader
+        .take(limit.saturating_add(1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(ReadFailure::Io)?;
+    if bytes.len() > limit {
+        return Err(ReadFailure::TooLarge);
+    }
+    Ok(bytes)
+}
+
+/// Read the whole file at `path`, of at most `limit` bytes.
+pub(crate) fn read_file(path: &std::path::Path, limit: usize) -> Result<Vec<u8>, ReadFailure> {
+    std::fs::File::open(path)
+        .map_err(ReadFailure::Io)
+        .and_then(|file| read_limited(file, limit))
 }

@@ -4,17 +4,117 @@
 pub mod loopback;
 #[cfg(feature = "command")]
 mod support;
-use loopback::{KEY, Loopback};
-use std::sync::mpsc::TrySendError;
-use thinkthen::{Decide, Engine, Key, Record, Settings};
+use loopback::{KEY, Loopback, Reply};
+use std::sync::mpsc::{Receiver, TrySendError, channel};
+use std::time::{Duration, Instant};
+use thinkthen::{Decide, Engine, Key, Language, OffsetUnit, OperationCall, Record, Settings, Step};
 
 fn engine(server: &Loopback) -> Engine {
+    engine_with_batch(server, 50)
+}
+
+fn engine_with_batch(server: &Loopback, batch: u64) -> Engine {
     Settings::default()
         .url(server.base())
         .api_key(Key::new(KEY).unwrap())
-        .batch(50_u64.try_into().unwrap())
+        .batch(batch.try_into().unwrap())
         .engine(|_| None)
         .unwrap()
+}
+
+fn general_call(server: &Loopback, batch: u64) -> OperationCall {
+    let request =
+        r#"{"operation": "ask", "question": {"function": "decide", "question": "Ready?"}}"#;
+    thinkthen::call(
+        request,
+        || Ok(engine_with_batch(server, batch)),
+        Language::Rust,
+        OffsetUnit::Utf8,
+    )
+    .unwrap()
+}
+
+/// A server that says yes to every question and signals each request's arrival.
+fn signalling() -> (Loopback, Receiver<()>) {
+    let (arrived, arrivals) = channel();
+    let server = Loopback::start(move |request| {
+        let _ = arrived.send(());
+        let body = request.json().unwrap_or_default();
+        let answers: serde_json::Map<String, serde_json::Value> = body["questions"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .map(|(name, _)| {
+                (
+                    name.clone(),
+                    serde_json::json!({"type": "noul", "noul": 0.9}),
+                )
+            })
+            .collect();
+        Reply::json(
+            200,
+            &serde_json::json!({"model": body.get("model"), "answers": answers}),
+        )
+    })
+    .unwrap();
+    (server, arrivals)
+}
+
+#[test]
+fn a_reader_that_pauses_on_rows_pays_for_no_extra_requests() {
+    let (server, arrivals) = signalling();
+    let mut call = general_call(&server, 20);
+    let (mut sent, mut read) = (0, 0);
+    loop {
+        match call.next_step().unwrap() {
+            Step::NeedsInput if sent < 200 => {
+                call.send(Record::text(format!("row {sent}"))).unwrap();
+                sent += 1;
+            }
+            Step::NeedsInput => call.end_input(),
+            Step::Result(row) => {
+                read += 1;
+                assert_eq!(row["position"], read);
+                // The reader takes 300 ms over the first row of each batch,
+                // three idle windows in which no part-filled request may leave.
+                if read % 20 == 1 {
+                    let until = Instant::now() + Duration::from_millis(300);
+                    while let Some(left) = until.checked_duration_since(Instant::now()) {
+                        let _ = arrivals.recv_timeout(left);
+                    }
+                }
+            }
+            Step::Finished => break,
+            step => panic!("unexpected {step:?}"),
+        }
+    }
+    assert_eq!(read, 200);
+    assert_eq!(server.count(), 10);
+}
+
+#[test]
+fn a_source_that_pauses_when_asked_still_gets_its_partial_request() {
+    let (server, arrivals) = signalling();
+    let mut call = general_call(&server, 20);
+    assert!(matches!(call.next_step().unwrap(), Step::NeedsInput));
+    call.send(Record::text("first")).unwrap();
+    assert!(matches!(call.next_step().unwrap(), Step::NeedsInput));
+    // The source holds the slot it was asked for; the first record goes alone.
+    arrivals
+        .recv_timeout(Duration::from_secs(30))
+        .expect("a partial request");
+    call.send(Record::text("second")).unwrap();
+    let mut positions = Vec::new();
+    loop {
+        match call.next_step().unwrap() {
+            Step::NeedsInput => call.end_input(),
+            Step::Result(row) => positions.push(row["position"].as_u64().unwrap()),
+            Step::Finished => break,
+            step => panic!("unexpected {step:?}"),
+        }
+    }
+    assert_eq!(positions, [1, 2]);
+    assert_eq!(server.count(), 2);
 }
 
 #[test]

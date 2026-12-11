@@ -4,6 +4,8 @@ ThinkThen is a classifier you call like a function. It reads text, answers one b
 
 Use Go 1.27 or later, with cgo and a C compiler. Run `go get github.com/botassembly/thinkthen/sdk/go/thinkthen`. The module includes the engine. Set `THINKTHEN_API_KEY` in the environment first.
 
+If cgo is off, the build reports `thinkthen_needs_cgo_set_CGO_ENABLED_1_and_install_a_C_compiler`. Set `CGO_ENABLED=1` and install a C compiler.
+
 The examples import the package as `tt`: `import tt "github.com/botassembly/thinkthen/sdk/go/thinkthen"`.
 
 A one-record call returns a non-nil error when its record could not be judged. A successful call returns an answered or not-sure result, with `IsFailed()` false and `Err()` returning nil. Many-record calls retain failed results, so the shared result type has three states:
@@ -124,7 +126,7 @@ if err != nil {
 }
 ```
 
-The non-nil `err` handles all call failures, including a failed judgement. A promoted failure keeps its existing `*tt.Error`, code, message, HTTP status and error-family matches. Other errors keep their existing classifications too, including standard context cancellation errors. There is no new Go `FailedError` type and no rename of `tt.ErrRecord` or wire codes.
+The non-nil `err` handles all call failures, including a failed judgement. A promoted failure keeps its existing `*tt.Error`, code, message, HTTP status and error-class matches. Other errors keep their existing classifications too, including standard context cancellation errors. There is no new Go `FailedError` type and no rename of `tt.ErrRecord` or wire codes.
 
 Not sure is a successful call: `err` is nil and printing the returned result is safe. Its answer read can return `tt.ErrUnsure`; the call does not turn not sure into a failure.
 
@@ -250,7 +252,7 @@ for isRefund, err := range refundChecks {
 
 One failed record does not stop the loop. An `All` call keeps this behavior even with one input; it does not switch to scalar semantics by counting its records. Each result keeps its own state, with `Position()` counted from 1 and the record's `ID()` when it has one. The `err` beside each result is for the call itself failing, such as when it is cancelled, and the loop ends after it.
 
-Pass the whole collection to one call so ThinkThen can send the records in batches. The `All` forms take an `iter.Seq`, Go's iterator type, so the records can come from a slice through `slices.Values`, or from a file as you read it. Leaving the loop early ends the call. `tt.Collect(refundChecks)` gathers every result into a slice.
+Pass the whole collection to one call so ThinkThen can send the records in batches. The `All` forms take an `iter.Seq`, Go's iterator type, so the records can come from a slice through `slices.Values`, or from a file as you read it. A batch goes out part-filled only when your iterator is slow to give its next record, never because you take time over a result. Leaving the loop early ends the call. `tt.Collect(refundChecks)` gathers every result into a slice.
 
 To save every result, write `json.Marshal(isRefund)` as a line of JSON. It includes the state, so nothing is lost.
 
@@ -325,7 +327,7 @@ for refundRequest, err := range client.Filter(ctx, asksRefund, slices.Values(mes
 
 filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `Threshold: tt.Cutoff(0.7)` moves the bar. Two bars are refused: `tt.Band` does not compile in a `tt.FilterQuestion`, and a saved filter question that holds two bars returns an error that matches `tt.ErrUsage`. When you want not sure, use `client.DecideAll`, as in the section above.
 
-If a record fails, you still get every kept record first. Then the loop gets one last error, a `*tt.FilterError`, and its `Rows` holds every failed result with its `Item()`. Its `Error()` text only says `filter: records failed; inspect Rows`; it gives no count, position or cause. Read `Rows` for those details.
+If a record fails, you still get every kept record first. Then the loop gets one last error, a `*tt.FilterError`, and its `Rows` holds every failed result with its `Item()`. Its `Error()` text is the library's message about the failed records. Read `Rows` for each failed record and its cause.
 
 ```go
 for refundRequest, err := range client.Filter(ctx, asksRefund, slices.Values(messages)) {
@@ -469,7 +471,7 @@ default:
 }
 ```
 
-The answer is a `*tt.Span` with `Text`, `Start` and `End`, or `nil` when no line answers. A `nil` span means "no line answers" only when the error is `nil` too, so check the error first. The offsets count bytes, as Go strings do, so `message[span.Start:span.End]` is the line. Like choose, find can be not sure with no bar set.
+The answer is a `*tt.Span` with `Text`, `Start` and `End`, or `nil` when no line answers. A `nil` span means "no line answers" only when the error is `nil` too, so check the error first. The offsets count bytes, as Go strings do, so `message[span.Start:span.End]` is the line. Saving the result with `json.Marshal` writes character offsets, as every library saves them. Like choose, find can be not sure with no bar set.
 
 ## recognize
 
@@ -612,7 +614,7 @@ if err != nil {
 fmt.Println(form)
 ```
 
-The second check is optional: it explicitly reports a failed form or any failed entry, while leaving not-sure entries alone. It also works on bulk forms. A successful form call or parent answer read never authorizes reading an unchecked entry's answer.
+The second check is optional: it explicitly reports a failed form or any failed entry, while leaving not-sure entries alone. `fmt.Println` prints a form a call returned. A `tt.Annotations` you fill yourself with `json.Unmarshal` holds no row for the library to print, so it prints as an empty string. It also works on bulk forms. A successful form call or parent answer read never authorizes reading an unchecked entry's answer.
 
 ## Say what each answer means
 
@@ -678,7 +680,7 @@ topic, err := client.Choose(ctx, asksTopic,
 	map[string]string{"id": "a1", "text": "Where is my parcel?"})
 ```
 
-`toolbox.Choose[Topic](name)` returns an error matching `tt.ErrUsage` for an unknown name or wrong function. Saved choices are validated as the question's domain and converted to `Topic`; Go does not expose the constants declared for a named string type, so it cannot check them against that type. Its question and answer keep the chosen type.
+`toolbox.Choose[Topic](name)` returns an error matching `tt.ErrUsage` for an unknown name (`usage.name`) or a question of another function (`usage.function`), in the library's own words, as every language gives them. Saved choices are validated as the question's domain and converted to `Topic`; Go does not expose the constants declared for a named string type, so it cannot check them against that type. Its question and answer keep the chosen type.
 
 ## Settings
 
@@ -698,7 +700,7 @@ defer client.Close()
 isRefund, err := client.Decide(ctx, asksRefund, "Please refund my order.")
 ```
 
-The fields are `Backend`, `URL`, `Model`, `APIKey`, `Batch` and `Retry`. Times in `tt.Retry` are `time.Duration` values. Keep the key in the environment, not in your code.
+The fields are `Backend`, `URL`, `Model`, `APIKey`, `Batch` and `Retry`. `Backend` is a name: `tt.Stub`, `tt.OpenAI`, `tt.SystemOne`, or a backend your configuration file names. Times in `tt.Retry` are `time.Duration` values. Keep the key in the environment, not in your code.
 
 One client is safe to share between goroutines. Every call waits for its answer, so start a goroutine when the caller must stay free. Close the client when you are done.
 
@@ -728,12 +730,36 @@ isRefund, err := client.Decide(ctx, asksRefund, "Please refund my order.")
 
 Calling `stop()` from another goroutine stops the call, which returns an error that matches `context.Canceled`. Any context works: `context.WithTimeout` sets a time limit, and `signal.NotifyContext` stops the call on Ctrl-C.
 
+## Any operation
+
+`client.Call` runs any operation the library offers, including ones that have no typed function in Go yet. Give it the request as a map and read each result as the library's JSON. Cancelling `ctx` stops it, as for every call.
+
+```go
+request := map[string]any{
+	"operation": "ask",
+	"question":  map[string]any{"function": "decide", "question": "Does the customer request a refund?"},
+	"records":   []string{"Please refund my order."},
+}
+for result, err := range client.Call(ctx, request) {
+	if err != nil {
+		return err
+	}
+	var row struct{ Status string }
+	if err := json.Unmarshal(result, &row); err != nil {
+		return err
+	}
+	fmt.Println(row.Status)
+}
+```
+
+`{"operation": "describe"}` lists every operation with the schemas of its request and results, and every error code with its class.
+
 ## Errors
 
 | What happened | Where the error comes back | What it matches |
 | --- | --- | --- |
 | A mistake in the call, such as a bad threshold or a slice given to a one-record call | From the call, or beside the first result of an `All` loop | `tt.ErrUsage` |
-| The client could not start, such as no API key | From `tt.New` | `tt.ErrUsage` |
+| The client could not start, such as no API key | From `tt.New` | `tt.ErrSetup` |
 | The call was cancelled | From the call, or beside the next result of an `All` loop | `context.Canceled` or `context.DeadlineExceeded` |
 | A one-record judgement failed, including blank input or a service failure on its result | From the scalar call | The unchanged `*tt.Error`, code and payload; it still matches `tt.ErrNoAnswer` |
 | A bulk result or form entry failed | From its answer read or explicit `tt.ErrIfFailed` check | `tt.ErrNoAnswer`. It is a `*tt.Error` |
@@ -747,18 +773,6 @@ Go has no error classes to catch. You test an error with `errors.Is` and `errors
 - `errors.Is(err, tt.ErrNoAnswer)` is true for not sure and for a failed result, including its promoted scalar error: there was no answer to read. On a result read it covers both missing-answer cases. Around `tt.Answer(client.Decide(...))`, use `tt.ErrUnsure` to distinguish a normal not-sure answer from a failed call.
 - `errors.As(err, &failure)`, with `var failure *tt.Error`, finds an engine error, including a promoted failed judgement or a failed bulk result. It is false for not sure. Cancellation still matches `context.Canceled` or `context.DeadlineExceeded` through `errors.Is`; the engine error can wrap that context error, so `errors.As` may also find a `*tt.Error`. Use `err != nil` when handling every call failure. Like `io.EOF`, not sure travels in the error slot without being a fault.
 
-`*tt.Error` carries `Code()` and `HTTPStatus()`, and its message is `Error()`. `errors.Is` also matches a family of codes, `tt.ErrUsage`, `tt.ErrRecord`, `tt.ErrBackend`, `tt.ErrLocal` or `tt.ErrInternal`, or one exact code such as `tt.CodeRecordEmpty`. `*tt.FilterError` carries `Rows`, the failed results. `errors.As` into a `*tt.UnsureError` gives the `Probability` of a not-sure answer.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://proxy.golang.org/github.com/botassembly/thinkthen/libraries/go/@v/v0.1.2.zip). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| Import `github.com/botassembly/thinkthen/libraries/go` | Import `github.com/botassembly/thinkthen/sdk/go/thinkthen` |
-| `Result[T].Value.Outcome` (`Yes`, `No`, `Unsure`) | A failed single judgement returns the error at the call; successful results are answered or not sure. Bulk results and entries retain all three states, with a checked `Answer()` read |
-| `DecideMany` and collected results | `client.DecideAll` iterator |
-| Per-call `Facts` | Client usage; Go 1.27 is required for typed methods |
-
+`*tt.Error` carries `Code()` and `HTTPStatus()`, and its message is `Error()`. `errors.Is` also matches the error's class, one of `tt.ErrUsage`, `tt.ErrSetup`, `tt.ErrBackend`, `tt.ErrRecord`, `tt.ErrCancelled` or `tt.ErrInternal`, or one exact code such as `tt.Code("record.empty")`. `*tt.FilterError` carries `Rows`, the failed results. `errors.As` into a `*tt.UnsureError` gives the `Probability` of a not-sure answer.
 
 ---

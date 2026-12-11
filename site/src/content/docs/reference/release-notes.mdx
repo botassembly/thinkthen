@@ -1,96 +1,44 @@
 ---
 title: Release notes
-description: What ThinkThen 0.2.0 holds, from the ten functions and their not-sure answer to the SDKs and databases, and its known limits before you install it or pay for questions.
-goal: Someone about to install ThinkThen or send it paid questions leaves knowing what 0.2.0 holds and each known limit, with the step that avoids it.
+description: What ThinkThen 0.3.0 holds, from the one general call every language shares to what changed since 0.2, and its known limits before you install it or pay for questions.
+goal: Someone about to install ThinkThen or send it paid questions leaves knowing what 0.3.0 holds, what changed since 0.2 and each known limit, with the step that avoids it.
 reader: A developer or reviewer about to install ThinkThen or put it in front of a paid service
 kind: reference
-verified: 2026-11-16
+verified: 2026-12-10
 head:
   - tag: title
-    content: "Release notes: what ThinkThen 0.2.0 holds and its limits"
+    content: "Release notes: what ThinkThen 0.3.0 holds and its limits"
 ---
-The tested guides describe the current result API. Read your language’s upgrade section before changing a caller.
+Every rule now lives in one Rust core, and each language and database is a thin layer over it. The tested guides describe each layer's calls.
 
-## Results and errors
+## One general call
 
-An SDK’s separate one-message call fails at the call if that message could not be judged. A successful call returns answered or not sure; reading an unsure answer fails loudly. Collection calls keep failed results beside the other answers, even with one input. State checks, printing and saving remain safe.
+Every operation is one request written as JSON: `ask` for the ten functions, `route`, `experiment`, `audit`, `usage`, `toolbox`, `question`, `labels`, `admit` and `describe`, which lists the others with the error codes and the interface version. Rust code calls `thinkthen::call`, the command reads requests with `thinkthen call`, and each language offers the same call under its own name, taking and returning plain values. The ten typed functions in each language are built on it.
 
-The SDKs that offer a separate one-message annotate call fail it only for a failed parent form. An answered form can contain failed questions; check each answer you use, or explicitly check the form for failed entries. That explicit check includes children and never treats not sure as failure.
+Settings, questions, the default service, environment variables, error classes and every message are checked and written by the core, so the same mistake gives the same code and message in every language.
 
-The concrete failure exception is now named after the failed state, such as Python’s `Failed` and Java’s `FailedException`. General call errors retain their own classifications. Follow your SDK’s error table rather than renaming every error.
+## What changed since 0.2
 
-[pandas](/sdks/pandas/) and [Polars](/sdks/polars/) have dedicated guides. They remain Python extras and keep their collection behavior, native missing values and details columns. R, SQL and the command retain their existing failure behavior.
-
-Filter takes one bar and yields the original messages it keeps. Use decide collections for a result about every input, including not sure. The command’s filter has no JSON view. Produced failed results make the command exit 6, including a service outage affecting every message.
-
-## Command upgrade
-
-
-The baseline is the [published 0.1.2 crate’s command source](https://static.crates.io/crates/thinkthen/thinkthen-0.1.2.crate). Every result now prints, `--check` turns the answer into the exit code, and several options have new names. That release already has `--field` and `--backend`.
-
-| 0.1 | Now |
-| --- | --- |
-| `--true`, `--false` | `--yes-means`, `--no-means` |
-| `--threshold 0.2:0.8` | `--low 0.2 --high 0.8` |
-| `--lines` | `--from lines` |
-| `--details` on a plain call | `--json` |
-| `--option billing`, `--option 'billing=charges'` | `--choice billing`, and `--describe 'billing=charges'` |
-| `--label 'billing=charges'` | `--label billing`, and `--describe 'billing=charges'` |
-| find picked one message out of many | find picks one line inside each message. Send the candidates as one message, one per line |
-| Answers were cached between runs | Each run asks the service again. Save the results to reuse them |
-
-## Package upgrades from 0.1.2
-
-The old default answer cache is gone, along with `--record`, `--replay`, `--cache`, `--no-cache` and `--refresh-cache`. Save current JSON results or database results when you need to reuse answers. Old call envelopes and detailed recordings are not current saved results; keep their original inputs and regenerate results through the current API.
-
-The Ada, COBOL, Dart, Objective-C, PHP and Scala bindings are not included in this release.
-
-The built-in service names are `systemone` and `openai`; `typesafe`, `liquid` and `ollama` are removed. Configure the selected service again. `THINKTHEN_URL` overrides `THINKTHEN_BASE_URL` for System One only; OpenAI reads `OPENAI_BASE_URL`. An explicit URL selects the address for the chosen service. `THINKTHEN_MODEL` applies to the command; SDK callers set the model on their client.
-
-Intel macOS and static musl Linux archives are no longer supplied. Use Apple silicon on macOS and the glibc Linux archives. Language packages carry their matching engine; do not mix them with the separate native library from the previous release.
-
-Every package has its own migration section. These are the package and caller changes to make before using the current results:
-
-| Package | Upgrade |
-| --- | --- |
-| [Python](/sdks/python/#upgrading-from-01) | Replace `Engine` and call `.value` envelopes with `Client`, scalar results and explicit stream calls. Rename `true`, `false`, `options` to `yes_means`, `no_means`, `choices`. |
-| [pandas](/sdks/pandas/#upgrading-from-01) | Keep the Python extra; import `thinkthen.pandas` and use the `.thinkthen` accessor. Plain answers use native missing values; details retain states. |
-| [Polars](/sdks/polars/#upgrading-from-01) | Keep the Python extra; import `thinkthen.polars` and use the `.thinkthen` accessor instead of scalar calls on a Series. |
-| [TypeScript](/sdks/typescript/#upgrading-from-01) | Replace `Engine` and nullable `.value` envelopes with `Client`, typed questions and checked `.answer` reads. |
-| [Go](/sdks/go/#upgrading-from-01) | Change the import from `libraries/go` to `sdk/go/thinkthen`; use typed questions, single results and collection iterators. |
-| [Java](/sdks/java/#upgrading-from-01) | Replace Maven `thinkthen-jvm` with `thinkthen-java`, and `Door` with `ThinkThen`. |
-| [Kotlin](/sdks/kotlin/#upgrading-from-01) | Replace the `thinkthen-jvm` Kotlin classifier with `thinkthen-kotlin`, and `KotlinFacade` with `ThinkThen` and suspend calls. |
-| [C#](/sdks/csharp/#upgrading-from-01) | Use `ThinkThenClient` and packaged native assets in place of `Engine.Open` and a separate C library. |
-| [R](/sdks/r/#upgrading-from-01) | Replace `$value` envelopes with plain answer vectors or details; use clients and typed saved questions. |
-| [Ruby](/sdks/ruby/#upgrading-from-01) | Replace `Engine`, `question` and `.value` envelopes with clients, typed questions and checked results. |
-| [Rust](/sdks/rust/#upgrading-from-01) | Use the single `thinkthen` crate. `command` replaces `cli`; `polars`, `bundled-sqlite` and `host-sqlite` features are removed. Use typed questions and result answer reads. |
-| [Swift](/sdks/swift/#upgrading-from-01) | Replace `Engine` and `.value` envelopes with clients and results; use standard task cancellation. |
-| [Zig](/sdks/zig/#upgrading-from-01) | Replace `Engine` and call envelopes with clients and three-state results; follow the current call and arena ownership. |
-| [C](/sdks/c/#upgrading-from-01) | Replace engine and JSON envelopes with the guide's typed client, question and result API and explicit answer readers. |
-| [C++](/sdks/cpp/#upgrading-from-01) | Replace free calls and call envelopes with typed client calls and move-only results. |
-| [DuckDB](/sdks/duckdb/#upgrading-from-01) | Rewrite scalar and keyed `_many` calls as query/table calls with state and error columns. |
-| [SQLite](/sdks/sqlite/#upgrading-from-01) | Rewrite scalar and keyed `_many` calls as query/table calls with state and error columns. |
-| [PostgreSQL](/sdks/postgresql/#upgrading-from-01) | Back up, replace extension files, drop and recreate the extension without `CASCADE`, and rewrite calls in the `thinkthen` schema. Recreate dependent views and columns deliberately. |
-
-### Update calls that use Find or Filter
-
-- **Find:** put the candidate lines inside one message, one candidate per line. The answer selects a line within that message; it no longer selects one message from a collection. Follow your language's Find migration steps to read that answer and recover the corresponding candidate.
-- **Filter:** set one bar. The result contains the original inputs that were kept. If you need the state of every input, including not sure and failed, use a decide collection instead.
-- **Usage:** read usage from the client in place of the old per-call facts.
-- **Errors:** follow your guide's error table. A one-message call, a collection and an answer read have different failure points; a not-sure answer is not a failed request.
+- The shared C interface lost the functions no language uses, and its major version rose. C and C++ share one set of typed functions, the ones the C guide teaches; the C++ headers wrap that set.
+- Some failures raise a different error type in some languages, the rejected key first. Follow your guide's error table.
+- Messages are the same in every language; wording one language added is gone.
+- Error codes are strings in the languages that had a generated list of them.
+- Java no longer keeps its own thread pools and Ruby no longer trims memory. The settings that tuned them are gone.
+- Experiment failures have separate codes for the states a caller acts on.
+- The database extensions no longer read the home configuration file. They read one only where the server's administrator names it.
 
 ## Language requirements
 
 Go requires 1.27 or later. C++ requires C++20 with GCC 13/libstdc++, Clang 20/libc++20, or the documented Windows compiler route. Swift requires 6.3; arrays passed to one-message functions are refused before any request, with the diagnostic naming the collection form.
 
-See the [command guide](/command-line/guide/), [Python](/sdks/python/#upgrading-from-01), [TypeScript](/sdks/typescript/#upgrading-from-01), [Go](/sdks/go/#upgrading-from-01) and the other SDK guides for their exact migration steps.
+See the [command guide](/command-line/guide/), [Python](/sdks/python/), [TypeScript](/sdks/typescript/), [Go](/sdks/go/) and the other SDK guides for the current calls.
 
 ## Known limits
 
 | Limit | What happens | What to do |
 | --- | --- | --- |
-| Unsigned macOS files | Apple hasn't notarized them, so macOS can block them after a browser download. | Check the download against `SHA256SUMS`, then run `xattr -dr com.apple.quarantine thinkthen-0.2.0` on the folder you extracted. Do this only for a download that passed the check. |
-| Unsigned Windows files | They carry no signature, so Windows can block them. | Check the zip against `SHA256SUMS`, then run `Unblock-File .\thinkthen-0.2.0-windows-x86_64.zip` before you extract it. Windows policy can still block it. [Installation](/install/) shows both checks. |
+| Unsigned macOS files | Apple hasn't notarized them, so macOS can block them after a browser download. | Check the download against `SHA256SUMS`, then clear the download mark from the folder you extracted, as [Installation](/install/#macos) shows. Do this only for a download that passed the check. |
+| Unsigned Windows files | They carry no signature, so Windows can block them. | Check the zip against `SHA256SUMS`, then run `Unblock-File` on the zip before you extract it. Windows policy can still block it. [Installation](/install/) shows both checks. |
 | Cancelling any run | Cancellation does not refund sent requests. Saved stream output and retained file-recovery artifacts can preserve completed answers; unreceived answers can be lost. SQL statement rollback can discard its results. | Save stream output, export retained files with `thinkthen recover FILE`, or commit separately saved SQL chunks. Export does not resume a run; a plain rerun can send again. |
 | Running a database query again | A fresh invocation can send the questions again and incur new charges. | Save the answers in a table, then query the table. |
 | SQLite joins | Changed correlated arguments perform new work. An unchanged invocation can reuse answers within the statement, but this is not a persistent answer cache. | Save one ThinkThen query in a temporary table, then join the table. [SQLite](/sdks/sqlite/) shows how. |
@@ -101,7 +49,7 @@ See the [command guide](/command-line/guide/), [Python](/sdks/python/#upgrading-
 | Swift arrays in one-message calls | Swift’s generic `Encodable & Sendable` constraint also accepts arrays. The call refuses them before any request. | Use the `records:` form for a collection; keep arrays inside a message when they are part of its data. |
 | DuckDB version | The extension loads only into DuckDB 2.0.0, with unsigned extensions allowed. | Start DuckDB with `duckdb -unsigned`. [DuckDB](/sdks/duckdb/) shows the steps. |
 | Toolbox shell steps | A toolbox can run programs on your machine. | ThinkThen runs them only with `--allow-shell`, and passes your key only to a step whose `env` names it. Run only toolboxes you have read. |
-| Slow memory leaks | Releases are not tested for memory over long runs on any platform. Each release runs one short engine leak check, and the engine has a check that later calls start no new threads. A slow leak in one SDK or database extension that shows only after hours of use can go uncaught. Older measurements on Linux left memory growth unresolved for C#, Java and TypeScript. | Keep long-running programs bounded, restart them from time to time and watch their memory. The [resource observations](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/resource-observations.md) hold the older measurements. |
+| Slow memory leaks | Releases are not tested for memory over long runs on any platform. Each release runs one short engine leak check, and the engine has a check that later calls start no new threads. A slow leak in one SDK or database extension that shows only after hours of use can go uncaught. Older measurements on Linux left memory growth unresolved for C#, Java and TypeScript. | Keep long-running programs bounded, restart them from time to time and watch their memory. The [resource observations](https://github.com/botassembly/thinkthen/blob/main/docs/resource-observations.md) hold the older measurements. |
 | Full disk during a write | A full disk can interrupt writing output. | Keep the input, check the error and treat incomplete output as unsaved work. |
 | Hard termination | A hard kill can leave an empty temporary file. | Treat empty temporary files as incomplete, and keep the original input. A rerun may send requests again. |
 | Windows temporary-file access lists | A newly created empty temporary file has a brief interval before its final access list is applied. | Use a private working folder for sensitive inputs and outputs. |

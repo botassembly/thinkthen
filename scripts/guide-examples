@@ -4,7 +4,7 @@
 Usage: guide-examples [--surface NAME ...] [--python PYTHON] [--command COMMAND]
                      [--java-classpath CLASSPATH] [--require-all] [--inventory]
 Per-surface gates select their own guide. --inventory checks registration only.
-The prepared interface-source-gate --shared-abi executes the owning host gates;
+The prepared interface-source-gate --release executes the owning host gates;
 publication requires their green execution on the same source and --require-all
 registration completeness.
 """

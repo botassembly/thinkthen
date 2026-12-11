@@ -126,12 +126,13 @@ def admission(options):
         # DuckDB's JSON error envelope separates the message from SQL locations.
         host.ok('SET errors_as_json = true')
         host.failure("SET thinkthen_max_retries = 'secret-placeholder'")
-        for statement in (
-            "SELECT * FROM thinkthen_decide((SELECT 'evidence' AS record), NULL)",
-            "SELECT * FROM thinkthen_choose((SELECT 'evidence' AS record), 'Which?', choices := ['one',NULL,'two'])",
+        for statement, code in (
+            ("SELECT * FROM thinkthen_decide((SELECT 'evidence' AS record), NULL)", 'usage.question'),
+            # The library reads the list and names the argument that is not a list of text.
+            ("SELECT * FROM thinkthen_choose((SELECT 'evidence' AS record), 'Which?', choices := ['one',NULL,'two'])", 'usage.argument'),
         ):
             envelope = json.loads(host.failure(statement))
-            assert envelope['exception_message'].startswith('usage.question: '), envelope
+            assert envelope['exception_message'].startswith(code + ': '), envelope
         error = host.failure("SELECT * FROM thinkthen_filter((SELECT NULL::VARCHAR AS record), 'Ready?')")
         assert 'record.missing' in error and '1 of 1 records failed' in error, error
         for case, request, expected in admission_cases(ROOT, 'duckdb'):

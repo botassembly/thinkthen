@@ -1,11 +1,12 @@
 """Assemble an abi3 wheel around the already-built native Python module."""
 import base64
 import hashlib
-import importlib.util
 from pathlib import Path
 import shutil
 import zipfile
 import tomllib
+
+from package_readme import package_readme
 
 
 def python_wheel(stage, out, version, native, tag="cp310-abi3-win_amd64", notices=None, *, root=None):
@@ -13,10 +14,6 @@ def python_wheel(stage, out, version, native, tag="cp310-abi3-win_amd64", notice
     wheel = out / f'python/thinkthen-{version}-{tag}.whl'
     package = stage / 'wheel'
     shutil.copytree(root / 'sdk/python/thinkthen', package / 'thinkthen')
-    spec = importlib.util.spec_from_file_location('python_build', root / 'sdk/python/relation_type.py')
-    builder = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(builder)
-    builder.relation_type(package / 'thinkthen')
     shutil.copy2(native, package / ('thinkthen/_native.pyd' if tag.endswith('win_amd64') else 'thinkthen/_native.abi3.so'))
     metadata = package / f'thinkthen-{version}.dist-info'
     metadata.mkdir()
@@ -34,12 +31,12 @@ def python_wheel(stage, out, version, native, tag="cp310-abi3-win_amd64", notice
             requirement, separator, marker = dependency.partition(';')
             condition = f'({marker.strip()}) and ' if separator else ''
             fields.append(('Requires-Dist', requirement.strip() + f'; {condition}extra == "{extra}"'))
-    (metadata / 'METADATA').write_text(''.join(f'{key}: {value}\n' for key, value in fields) +
-                                      '\n' + (root / 'sdk/python/README.md').read_text())
+    readme = package_readme('python', root)
+    (metadata / 'METADATA').write_text(''.join(f'{key}: {value}\n' for key, value in fields) + '\n' + readme)
     (metadata / 'WHEEL').write_text('Wheel-Version: 1.0\nGenerator: ThinkThen\nRoot-Is-Purelib: false\nTag: ' + tag + '\n')
     (metadata / 'licenses').mkdir()
     shutil.copy2(root / 'LICENSE', metadata / 'licenses/LICENSE')
-    shutil.copy2(root / 'sdk/python/README.md', metadata / 'README.md')
+    (metadata / 'README.md').write_text(readme)
     rows = []
     for path in sorted(package.rglob('*')):
         if path.is_file():

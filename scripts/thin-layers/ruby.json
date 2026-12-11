@@ -1,0 +1,38 @@
+{
+  "about": "What Ruby's layer may name, for scripts/thin-layer-check. Sources are the gem's own files; its tests and signatures are outside the rules.",
+  "sources": [
+    "sdk/ruby/lib/**/*.rb"
+  ],
+  "native": {
+    "thinkthen_abi_version": "general: the loaded interface version",
+    "thinkthen_abi_compatible": "general: refuse a library of another major or an older minor",
+    "thinkthen_general_client_open": "general",
+    "thinkthen_client_free": "general",
+    "thinkthen_general_open": "general",
+    "thinkthen_general_send": "general",
+    "thinkthen_general_end_input": "general",
+    "thinkthen_general_next_within": "general: Ruby's foreign calls cannot be woken, so a read waits a little at a time and Ruby looks for an interrupt between waits",
+    "thinkthen_general_cancel": "general",
+    "thinkthen_general_settled": "general: after every read, the records at or below the count are dropped",
+    "thinkthen_general_free": "general",
+    "thinkthen_general_error": "general",
+    "thinkthen_general_row_string": "general: a row's text, so Ruby prints what every language prints",
+    "thinkthen_buffer_free": "general"
+  },
+  "layer_error_codes": {
+    "usage.abi": "generated into contract.rb for a library of another version, which cannot be asked to word it",
+    "local.io": "a library Ruby cannot find or open, before there is a library to ask",
+    "usage.closed": "asked of thinkthen_general_error for a closed client or call",
+    "usage.settings": "asked of thinkthen_general_error for settings Ruby cannot write as JSON",
+    "usage.question": "asked of thinkthen_general_error for a question Ruby cannot write as JSON",
+    "usage.threshold": {
+      "reason": "asked of thinkthen_general_error with the site for an infinite or NaN bar, which JSON cannot carry to the library",
+      "sites": [
+        "nonfinite_threshold"
+      ]
+    },
+    "usage.argument": "asked of thinkthen_general_error for an argument the request has no place for: records that are not a collection, a cancel that is not a Cancel, a retry that is not a RetryPolicy, an open or exclusive Range band, a path part that is not a key or index, a domain that mixes Symbols with Strings, a toolbox entry that is not a question, a question object given to another function's call or given options, or a request Ruby cannot write as JSON",
+    "usage.record-kind": "asked of thinkthen_general_error for a collection given to a one-record call",
+    "local.cancelled": "asked of thinkthen_general_error for Ctrl-C or Thread#raise with Interrupt while a read waits"
+  }
+}

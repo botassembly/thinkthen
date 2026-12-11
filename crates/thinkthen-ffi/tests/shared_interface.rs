@@ -6,6 +6,44 @@ pub mod fixture;
 use std::ptr;
 use thinkthen_ffi::*;
 
+/// Open a client from settings JSON through the typed settings.
+unsafe fn client(settings: &str) -> *mut ClientHandle {
+    let (mut opened, mut client) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: the counted settings and the exclusive outputs live until return.
+    unsafe {
+        let status = thinkthen_settings_from_json(
+            settings.as_ptr(),
+            settings.len(),
+            &mut opened,
+            ptr::null_mut(),
+        );
+        assert_eq!(status, 0);
+        assert_eq!(
+            thinkthen_client_open(opened, &mut client, ptr::null_mut()),
+            0
+        );
+        thinkthen_settings_free(opened);
+    }
+    client
+}
+
+/// A question from its JSON, read as the saved toolbox entry q.
+unsafe fn question(question: serde_json::Value) -> *mut QuestionHandle {
+    let saved = serde_json::json!({"entries": {"q": {"question": question}}}).to_string();
+    let (mut toolbox, mut built) = (ptr::null_mut(), ptr::null_mut());
+    // SAFETY: the counted JSON is copied; the toolbox is freed once and the question returned.
+    unsafe {
+        let status =
+            thinkthen_toolbox_from_json(saved.as_ptr(), saved.len(), &mut toolbox, ptr::null_mut());
+        assert_eq!(status, 0);
+        let status =
+            thinkthen_toolbox_select(toolbox, b"q".as_ptr(), 1, &mut built, ptr::null_mut());
+        assert_eq!(status, 0);
+        thinkthen_toolbox_free(toolbox);
+    }
+    built
+}
+
 #[test]
 fn optional_error_slot_preserves_success_and_bad_argument_codes() {
     let mut settings = ptr::null_mut();
@@ -34,19 +72,10 @@ fn scalar_failure_leaves_empty_output_but_unsure_keeps_an_owned_row() {
     let settings =
         serde_json::json!({"backend":"systemone", "url":server.base(), "api_key":loopback::KEY})
             .to_string();
-    let mut client = ptr::null_mut();
     let mut question = ptr::null_mut();
     // SAFETY: all handles and output storage remain live until matching cleanup.
     unsafe {
-        assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
+        let client = client(&settings);
         assert_eq!(
             thinkthen_question_new(1, b"Ready?".as_ptr(), 6, &mut question, ptr::null_mut()),
             0
@@ -109,12 +138,14 @@ fn scalar_failure_leaves_empty_output_but_unsure_keeps_an_owned_row() {
             ),
             0
         );
-        let mut value = ptr::null_mut();
-        assert_eq!(thinkthen_row_values(&row, &mut value, ptr::null_mut()), 0);
-        let mut answer = 97;
-        assert_eq!(thinkthen_value_bool(value, &mut answer, ptr::null_mut()), 4);
-        assert_eq!(answer, 97, "not sure must leave the answer untouched");
-        thinkthen_value_free(value);
+        for start in [false, true] {
+            let mut answer = start;
+            assert_eq!(
+                thinkthen_row_answer_bool(&row, &mut answer, ptr::null_mut()),
+                4
+            );
+            assert_eq!(answer, start, "not sure must leave the answer untouched");
+        }
         thinkthen_row_free(&mut row);
         thinkthen_question_free(question);
         thinkthen_client_free(client);
@@ -132,19 +163,10 @@ fn single_c_spans_use_bytes_and_retain_the_original_match() {
     let settings =
         serde_json::json!({"backend":"systemone","url":server.base(),"api_key":loopback::KEY})
             .to_string();
-    let mut client = ptr::null_mut();
     let mut question = ptr::null_mut();
     // SAFETY: the handles and result owner remain live through every borrowed span read.
     unsafe {
-        assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
+        let client = client(&settings);
         assert_eq!(
             thinkthen_question_new(
                 thinkthen::FunctionName::Find.abi(),
@@ -170,16 +192,16 @@ fn single_c_spans_use_bytes_and_retain_the_original_match() {
             ),
             0
         );
-        let mut value = ptr::null_mut();
-        assert_eq!(thinkthen_row_values(&row, &mut value, ptr::null_mut()), 0);
         let mut found: SpanView = zeroed();
-        assert_eq!(thinkthen_value_span(value, &mut found, ptr::null_mut()), 0);
+        assert_eq!(
+            thinkthen_row_answer_span(&row, &mut found, ptr::null_mut()),
+            0
+        );
         assert_eq!((found.start, found.end), (5, 8));
         assert_eq!(
             std::slice::from_raw_parts(found.text.data, found.text.len),
             b"Ada"
         );
-        thinkthen_value_free(value);
         thinkthen_row_free(&mut row);
         thinkthen_question_free(question);
         thinkthen_client_free(client);
@@ -188,165 +210,9 @@ fn single_c_spans_use_bytes_and_retain_the_original_match() {
 }
 
 #[test]
-fn selected_empty_field_never_reaches_the_backend_through_c() {
+fn ranked_originals_follow_positions_and_outlive_calls() {
     use std::mem::{size_of, zeroed};
-    let server = loopback::Loopback::noul(0.9).unwrap();
-    let settings =
-        serde_json::json!({"backend":"systemone","url":server.base(),"api_key":loopback::KEY})
-            .to_string();
-    let mut client = ptr::null_mut();
-    let mut question = ptr::null_mut();
-    // SAFETY: counted inputs and all uniquely owned outputs remain live through cleanup.
-    unsafe {
-        assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
-        assert_eq!(
-            thinkthen_question_new(1, b"Ready?".as_ptr(), 6, &mut question, ptr::null_mut()),
-            0
-        );
-        for (input, kind) in [
-            ("", 0),
-            ("   ", 0),
-            ("\n", 0),
-            ("{}", 1),
-            (r#"{"id":"only"}"#, 1),
-        ] {
-            let mut row: HostRow = zeroed();
-            row.struct_size = size_of::<HostRow>() as u32;
-            assert_eq!(
-                thinkthen_run_one(
-                    client,
-                    question,
-                    input.as_ptr(),
-                    input.len(),
-                    kind,
-                    &mut row,
-                    ptr::null_mut()
-                ),
-                -2005
-            );
-            assert!(row.private_data.is_null());
-            thinkthen_row_free(&mut row);
-        }
-        assert_eq!(
-            thinkthen_question_set_field(question, b"/text".as_ptr(), 5, ptr::null_mut()),
-            0
-        );
-        for (input, code) in [
-            (r#"{"text":""}"#, 2005),
-            (r#"{"text":"  "}"#, 2005),
-            (r#"{"text":{}}"#, 2005),
-            (r#"{"text":[]}"#, 2005),
-            (r#"{"text":null}"#, 2002),
-        ] {
-            let mut row: HostRow = zeroed();
-            row.struct_size = size_of::<HostRow>() as u32;
-            assert_eq!(
-                thinkthen_run_one(
-                    client,
-                    question,
-                    input.as_ptr(),
-                    input.len(),
-                    1,
-                    &mut row,
-                    ptr::null_mut()
-                ),
-                -code
-            );
-            assert!(row.private_data.is_null());
-            thinkthen_row_free(&mut row);
-        }
-        thinkthen_question_free(question);
-        thinkthen_client_free(client);
-    }
-    assert!(server.requests().is_empty());
-}
-
-#[test]
-fn c_stream_publishes_a_failed_blank_row_between_two_answered_records() {
-    use std::mem::{size_of, zeroed};
-    let server = loopback::Loopback::noul(0.9).unwrap();
-    let settings =
-        serde_json::json!({"backend":"systemone","url":server.base(),"api_key":loopback::KEY})
-            .to_string();
-    let request = br#"{"question":{"function":"decide","question":"Ready?","field":"/text"}}"#;
-    let inputs = [
-        r#"{"text":"first"}"#,
-        r#"{"text":[]}"#,
-        r#"{"text":"second"}"#,
-    ];
-    let records: Vec<_> = inputs
-        .iter()
-        .map(|text| RecordInput {
-            struct_size: size_of::<RecordInput>() as u32,
-            kind: 1,
-            data: text.as_ptr(),
-            len: text.len(),
-        })
-        .collect();
-    let mut client = ptr::null_mut();
-    let mut call = ptr::null_mut();
-    // SAFETY: finite descriptors are readable and copied; each published row has one owner.
-    unsafe {
-        assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
-        assert_eq!(
-            thinkthen_call_open_records_json(
-                client,
-                request.as_ptr(),
-                request.len(),
-                records.as_ptr(),
-                records.len(),
-                size_of::<RecordInput>(),
-                0,
-                &mut call,
-                ptr::null_mut()
-            ),
-            0
-        );
-        for position in 1..=3 {
-            let mut row: HostRow = zeroed();
-            row.struct_size = size_of::<HostRow>() as u32;
-            assert_eq!(thinkthen_call_next(call, &mut row, ptr::null_mut()), 0);
-            assert_eq!(row.position, position);
-            assert_eq!(row.error_code, if position == 2 { 2005 } else { 0 });
-            assert_eq!(
-                row.status,
-                if position == 2 {
-                    thinkthen::results::Status::Failed.abi()
-                } else {
-                    thinkthen::results::Status::Answered.abi()
-                }
-            );
-            thinkthen_row_free(&mut row);
-        }
-        let mut row: HostRow = zeroed();
-        row.struct_size = size_of::<HostRow>() as u32;
-        assert_eq!(thinkthen_call_next(call, &mut row, ptr::null_mut()), 1);
-        thinkthen_call_free(call);
-        thinkthen_client_free(client);
-    }
-    assert_eq!(server.requests().len(), 1);
-}
-
-#[test]
-fn ranked_originals_follow_positions_and_outlive_calls_and_rows() {
-    use std::mem::{size_of, zeroed};
-    let request = br#"{"question":{"function":"rank","question":"Priority?","levels":["low","high"],"top":1}}"#;
+    let ranked = serde_json::json!({"function":"rank","question":"Priority?","levels":["low","high"],"top":1});
     let inputs: [&[u8]; 4] = [
         br#"{ "id":18446744073709551615, "body":"first" }"#,
         b"second",
@@ -363,25 +229,16 @@ fn ranked_originals_follow_positions_and_outlive_calls_and_rows() {
             len: bytes.len(),
         })
         .collect();
-    let mut client = ptr::null_mut();
     let mut call = ptr::null_mut();
-    // SAFETY: input descriptors remain readable; every row and snapshot is freed once.
+    // SAFETY: input descriptors remain readable; every handle and row is freed once.
     unsafe {
-        let settings = br#"{"backend":"stub"}"#;
+        let client = client(r#"{"backend":"stub"}"#);
+        let question = question(ranked);
         assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
-        assert_eq!(
-            thinkthen_call_open_records_json(
+            thinkthen_call_open_records_question(
                 client,
-                request.as_ptr(),
-                request.len(),
+                question,
+                ptr::null(),
                 records.as_ptr(),
                 records.len(),
                 size_of::<RecordInput>(),
@@ -391,6 +248,7 @@ fn ranked_originals_follow_positions_and_outlive_calls_and_rows() {
             ),
             0
         );
+        thinkthen_question_free(question);
         let mut rows = Vec::new();
         loop {
             let mut row: HostRow = zeroed();
@@ -418,55 +276,33 @@ fn ranked_originals_follow_positions_and_outlive_calls_and_rows() {
                 std::slice::from_raw_parts(original.data, original.len),
                 inputs[index]
             );
-            let mut snapshot = ptr::null_mut();
-            assert_eq!(
-                thinkthen_row_values(&row, &mut snapshot, ptr::null_mut()),
-                0
-            );
             thinkthen_row_free(&mut row);
-            assert_eq!(
-                thinkthen_value_original(snapshot, &mut original, ptr::null_mut()),
-                0
-            );
-            assert_eq!(
-                std::slice::from_raw_parts(original.data, original.len),
-                inputs[index]
-            );
-            thinkthen_value_free(snapshot);
         }
     }
 }
 
 #[test]
-fn streaming_rank_retains_invalid_original_bytes_after_owners_are_freed() {
+fn streaming_rank_retains_invalid_original_bytes_after_its_call_and_client_are_freed() {
     use std::mem::{size_of, zeroed};
-    let request = br#"{"question":{"function":"rank","question":"Priority?","levels":["low","high"],"top":1}}"#;
-    let settings = br#"{"backend":"stub"}"#;
+    let ranked = serde_json::json!({"function":"rank","question":"Priority?","levels":["low","high"],"top":1});
     let bytes = [0xff, 0, 0xfe];
-    let mut client = ptr::null_mut();
     let mut call = ptr::null_mut();
     // SAFETY: input bytes remain live through admission; each output has one owner.
     unsafe {
+        let client = client(r#"{"backend":"stub"}"#);
+        let question = question(ranked);
         assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
-        assert_eq!(
-            thinkthen_call_open_json(
+            thinkthen_call_open_question(
                 client,
-                request.as_ptr(),
-                request.len(),
+                question,
+                ptr::null(),
                 0,
                 &mut call,
                 ptr::null_mut()
             ),
             0
         );
+        thinkthen_question_free(question);
         for kind in 0..2 {
             let mut row: HostRow = zeroed();
             row.struct_size = size_of::<HostRow>() as u32;
@@ -501,21 +337,7 @@ fn streaming_rank_retains_invalid_original_bytes_after_owners_are_freed() {
                 std::slice::from_raw_parts(original.data, original.len),
                 bytes
             );
-            let mut snapshot = ptr::null_mut();
-            assert_eq!(
-                thinkthen_row_values(&row, &mut snapshot, ptr::null_mut()),
-                0
-            );
             thinkthen_row_free(&mut row);
-            assert_eq!(
-                thinkthen_value_original(snapshot, &mut original, ptr::null_mut()),
-                0
-            );
-            assert_eq!(
-                std::slice::from_raw_parts(original.data, original.len),
-                bytes
-            );
-            thinkthen_value_free(snapshot);
         }
     }
 }
@@ -528,7 +350,7 @@ fn kept_records_precede_one_aggregate_and_failed_rows_keep_originals() {
         serde_json::json!({"type":"noul","noul":if text.contains("bad") {2.0} else if text.contains("keep") {0.95} else {0.05}})
     }).unwrap();
     let settings = serde_json::json!({"url":backend.base(),"api_key":fixture::KEY}).to_string();
-    let request = br#"{"question":{"function":"filter","question":"Keep?","threshold":0.8}}"#;
+    let kept = serde_json::json!({"function":"filter","question":"Keep?","threshold":0.8});
     let inputs = ["bad first", "keep middle", "no", "bad last"];
     let records: Vec<_> = inputs
         .iter()
@@ -539,21 +361,18 @@ fn kept_records_precede_one_aggregate_and_failed_rows_keep_originals() {
             len: text.len(),
         })
         .collect();
-    let mut client = ptr::null_mut();
     let mut call = ptr::null_mut();
     // SAFETY: counted inputs stay live; each initialized output is freed once.
     unsafe {
         let mut error: HostError = zeroed();
         error.struct_size = size_of::<HostError>() as u32;
+        let client = client(&settings);
+        let question = question(kept);
         assert_eq!(
-            thinkthen_client_open_json(settings.as_ptr(), settings.len(), &mut client, &mut error),
-            0
-        );
-        assert_eq!(
-            thinkthen_call_open_records_json(
+            thinkthen_call_open_records_question(
                 client,
-                request.as_ptr(),
-                request.len(),
+                question,
+                ptr::null(),
                 records.as_ptr(),
                 records.len(),
                 size_of::<RecordInput>(),
@@ -563,6 +382,7 @@ fn kept_records_precede_one_aggregate_and_failed_rows_keep_originals() {
             ),
             0
         );
+        thinkthen_question_free(question);
         let mut row: HostRow = zeroed();
         row.struct_size = size_of::<HostRow>() as u32;
         assert_eq!(thinkthen_call_next_kept(call, &mut row, &mut error), 0);

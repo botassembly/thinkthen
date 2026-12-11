@@ -44,14 +44,11 @@ module ThinkThen
   end
   # A record failure can be inspected as a value or raised as an exception.
   class RowError < FailedError
-    attr_reader :raw_code, :raw_name
-    def initialize(code:, message:, http_status: nil, raw_code: nil, raw_name: nil)
-      @raw_code, @raw_name = raw_code, Values.freeze_copy(raw_name)
+    def initialize(code:, message:, http_status: nil)
       super(message, code: code, http_status: http_status)
     end
     def to_h
-      {"code" => code.to_s, "message" => message, "http_status" => http_status,
-       "raw_code" => raw_code, "raw_name" => raw_name}.reject { |_, value| value.nil? }
+      {"code" => code.to_s, "message" => message, "http_status" => http_status}.compact
     end
     def to_json(*_args) = JSON.generate(to_h)
   end
@@ -75,9 +72,11 @@ module ThinkThen
     def initialize(max_retries: nil, initial_backoff: nil, attempt_timeout: nil)
       super
     end
-    def to_h
-      {"max_retries" => max_retries, "initial_backoff_ms" => initial_backoff && (initial_backoff * 1000).round,
-       "attempt_timeout_ms" => attempt_timeout && (attempt_timeout * 1000).round}.reject { |_, value| value.nil? }
+    private
+    # The library reads seconds as the caller wrote them.
+    def seconds
+      {"max_retries" => max_retries, "initial_backoff_seconds" => initial_backoff,
+       "attempt_timeout_seconds" => attempt_timeout}.compact
     end
   end
   # Per-label probabilities for choose and tag answers.

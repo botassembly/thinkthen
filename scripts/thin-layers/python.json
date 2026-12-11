@@ -1,0 +1,31 @@
+{
+  "about": "Python's thin-layer rules, for scripts/thin-layer-check. Python's own Rust crate calls the core directly, so its native names are what that crate registers, not C functions.",
+  "sources": ["sdk/python/thinkthen/**/*.py", "sdk/python/native/src/**/*.rs"],
+  "registry": {
+    "file": "sdk/python/native/src/lib.rs",
+    "pattern": "module\\.add(?:_class::<(\\w+)>|_function\\(wrap_pyfunction!\\((\\w+)|\\(\"(\\w+)\")"
+  },
+  "native": {
+    "call": "the general call",
+    "layer_error": "the error a layer raises itself, worded by the core",
+    "row_text": "a row's text as the core prints it",
+    "Error": "the core's error report",
+    "NativeCall": "an open general call",
+    "NativeClient": "a client and its settings"
+  },
+  "layer_error_codes": {
+    "usage.closed": "asked of layer_error for a closed client",
+    "usage.settings": "asked of layer_error for settings that are not JSON",
+    "usage.question": "asked of layer_error for a question that is not JSON, or a question or rule given to a call of another function or with options",
+    "usage.record-kind": "asked of layer_error for a collection given to a one-record call",
+    "local.cancelled": "asked of layer_error for Ctrl-C",
+    "usage.abi": "asked of layer_error for a library built for another major version",
+    "usage.threshold": {
+      "reason": "asked of layer_error with the site for an infinite or NaN threshold, which JSON cannot carry to the library",
+      "sites": [
+        "nonfinite_threshold"
+      ]
+    },
+    "usage.name": "read, never raised: the core's refusal of a name a toolbox does not hold becomes KeyError when a toolbox is read as a mapping"
+  }
+}

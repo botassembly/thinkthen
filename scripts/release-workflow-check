@@ -117,7 +117,7 @@ def check_windows(workflow)
     'Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue',
     'cargo fetch --locked --target x86_64-pc-windows-msvc',
     'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }',
-    'cargo test --offline --locked --target x86_64-pc-windows-msvc -p thinkthen --no-default-features --features native --test transport_trust -- --nocapture',
+    'cargo test --offline --locked --target x86_64-pc-windows-msvc -p thinkthen --no-default-features --features layer --test transport_trust -- --nocapture',
     'if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }'
   ]
   unless job['runs-on'] == 'windows-2022' && step['shell'] == 'pwsh' &&

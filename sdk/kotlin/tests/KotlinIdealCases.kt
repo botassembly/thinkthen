@@ -14,7 +14,7 @@ enum class Urgency(private val word: String) {
 
 private data class MutableWord(var word: String) { override fun toString(): String = word }
 
-private suspend fun expectFailure(code: ErrorCode, original: Any?, httpStatus: Int? = null, call: suspend () -> Any?): FailedException {
+private suspend fun expectFailure(code: String, original: Any?, httpStatus: Int? = null, call: suspend () -> Any?): FailedException {
     val failure = try { call(); error("Scalar failure must throw at the call") }
         catch (failure: FailedException) { failure }
     check(failure.code == code && failure.httpStatus == httpStatus)
@@ -26,9 +26,9 @@ private suspend fun expectFailure(code: ErrorCode, original: Any?, httpStatus: I
 suspend fun main(args: Array<String>) {
     val scenario = args.single()
     try { ChooseQuestion("Which?", listOf(MutableWord("first"), MutableWord("second"))); error("Mutable choice domain was accepted") }
-    catch (failure: UsageException) { check(failure.message.orEmpty().contains("strings or enum")) }
+    catch (failure: UsageException) { check(failure.code == "usage.argument") }
     try { TagQuestion("Which?", listOf(MutableWord("first"), MutableWord("second"))); error("Mutable tag domain was accepted") }
-    catch (failure: UsageException) { check(failure.message.orEmpty().contains("strings or enum")) }
+    catch (failure: UsageException) { check(failure.code == "usage.argument") }
     ThinkThen { retry = RetryPolicy(maxRetries = 0) }.use { client ->
         if (scenario == "failed") {
             val original = linkedMapOf("id" to "failed-original", "text" to "body")
@@ -42,7 +42,7 @@ suspend fun main(args: Array<String>) {
                 { client.relate(original, listOf(RelationRule("person", "organization", "works_for"))) },
             )
             for (call in calls) {
-                val failure = expectFailure(ErrorCode.BACKEND_STATUS, original, 503, call)
+                val failure = expectFailure("backend.status", original, 503, call)
                 check(failure.rows.single().id.toString().contains("failed-original"))
             }
             val questions = AnnotationQuestions(mapOf("refund" to DecideQuestion("Refund?")))
@@ -51,12 +51,12 @@ suspend fun main(args: Array<String>) {
             val asyncForm = coroutineScope { async { client.annotate(questions, original) }.await() }
             check(asyncForm.isAnswered && asyncForm.answer().entries.values.all { it.isFailed })
             val before = client.usage.attempts
-            expectFailure(ErrorCode.RECORD_EMPTY, "") { client.annotate(questions, "") }
-            expectFailure(ErrorCode.RECORD_EMPTY, "") { client.annotate(AnnotateQuestion(questions), "") }
+            expectFailure("record.empty", "") { client.annotate(questions, "") }
+            expectFailure("record.empty", "") { client.annotate(AnnotateQuestion(questions), "") }
             check(client.usage.attempts == before) { "Blank annotate must fail before transport" }
             val siblingStarted = CompletableDeferred<Unit>()
             val siblingStopped = CompletableDeferred<Unit>()
-            expectFailure(ErrorCode.BACKEND_STATUS, original, 503) {
+            expectFailure("backend.status", original, 503) {
                 coroutineScope {
                     launch {
                         try { siblingStarted.complete(Unit); awaitCancellation() }
@@ -84,7 +84,7 @@ suspend fun main(args: Array<String>) {
             check(row.throwIfFailed() === row)
         }
         if (row is Row.Failed) {
-            check(row.toString().startsWith("failed: ${row.error.code.wireName}:"))
+            check(row.toString().startsWith("failed: ${row.error.code}:"))
             try { row.answer(); error("Failure answered") } catch (failure: FailedException) { check(failure.rows.single() === row) }
         }
         if (!row.isFailed) {
@@ -93,11 +93,11 @@ suspend fun main(args: Array<String>) {
         }
         val before = client.usage.attempts
         for (empty in listOf("", "  ")) {
-            expectFailure(ErrorCode.RECORD_EMPTY, empty) { client.decide("Ready?", empty) }
+            expectFailure("record.empty", empty) { client.decide("Ready?", empty) }
         }
         val emptyMap = linkedMapOf<String, String>()
-        expectFailure(ErrorCode.RECORD_EMPTY, emptyMap) { client.decide("Ready?", emptyMap) }
-        expectFailure(ErrorCode.RECORD_MISSING, null) { client.decide("Ready?", null) }
+        expectFailure("record.empty", emptyMap) { client.decide("Ready?", emptyMap) }
+        expectFailure("record.missing", null) { client.decide("Ready?", null) }
         check(client.usage.attempts == before) { "Blank and null scalar inputs must fail before transport" }
         val missing = client.decideStream("Ready?", listOf<String?>(null)).single()
         check(missing.isFailed && missing.item == null && missing.probability == null)

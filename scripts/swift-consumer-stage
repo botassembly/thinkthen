@@ -8,6 +8,9 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
+
+from package_readme import package_readme
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -19,10 +22,14 @@ def generate(*arguments):
 if len(sys.argv) not in (2, 3):
     raise SystemExit('usage: swift-consumer-stage DIRECTORY [README]')
 consumer = Path(sys.argv[1])
-readme = sys.argv[2] if len(sys.argv) == 3 else ROOT / 'sdk/swift/README.md'
+readme = sys.argv[2] if len(sys.argv) == 3 else None
 consumer.mkdir(parents=True)
 for path in (ROOT / 'sdk/swift/tests').glob('*.swift'):
     shutil.copy2(path, consumer / path.name)
-generate(ROOT / 'sdk/swift/tests/readme.py', readme, consumer / 'Readme')
+with tempfile.TemporaryDirectory() as folder:
+    if readme is None:
+        readme = Path(folder) / 'README.md'
+        readme.write_text(package_readme('swift'), encoding='utf-8')
+    generate(ROOT / 'sdk/swift/tests/readme.py', readme, consumer / 'Readme')
 generate(ROOT / 'sdk/swift/tests/docs.py', ROOT / 'docs/surfaces/swift.md', consumer / 'Examples', consumer / 'Guide')
 generate(ROOT / 'sdk/swift/tests/ideal.py', 'stage', consumer)

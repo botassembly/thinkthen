@@ -104,13 +104,14 @@ def examples():
         23: [('yes', 'true billing\n')], 24: [('yes', 'true a1\n')],
         25: [('yes', 'billing\n')], 26: [('yes', 'true\n')],
         27: [('yes', None)], 28: [('yes', 'cancelled\n')],
+        29: [('yes', 'answered\n'), ('failed', 'failed\n')],
     }
     return cases
 
 
 def run_go(command=None, negative=None, start=0):
     fences = blocks(IDEAL / 'go.md')
-    assert len(fences) == 29 and all(language == 'go' for language, _, _ in fences)
+    assert len(fences) == 30 and all(language == 'go' for language, _, _ in fences)
     module = os.environ['THINKTHEN_GO_GUIDE_MODULE']
     go = str(ROOT / 'scripts/go-build')
     special = {

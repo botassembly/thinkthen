@@ -9,7 +9,9 @@ use serde_json::json;
 use thinkthen::{Decide, Engine, Key, Outcome, Record, Row, Settings, Threshold};
 
 fn engine(base: &str) -> Engine {
-    Settings::default()
+    // A 503 case checks its code, not resend waits.
+    Settings::from_json(r#"{"retry": {"max_retries": 0}}"#)
+        .unwrap()
         .url(base)
         .api_key(Key::new(KEY).unwrap())
         .engine(|_| None)
@@ -104,7 +106,7 @@ fn the_request_quotes_the_text_inside_its_question() {
             request.json().unwrap(),
             json!({
                 "state": "Each question quotes the text it asks about.",
-                "model": "jev-1.13.0",
+                "model": "jev-1.14.0",
                 "questions": {"q1": wire}
             })
         );
@@ -178,7 +180,7 @@ fn the_key_is_sent_without_surrounding_whitespace() {
 fn a_missing_key_is_refused_without_exposing_credential_input() {
     for key in [None, Some(""), Some(" \t\n")] {
         let error = Settings::default()
-            .engine(|name| {
+            .engine(move |name| {
                 (name == "THINKTHEN_API_KEY")
                     .then(|| key.map(str::to_owned))
                     .flatten()

@@ -48,16 +48,14 @@ else
   fi
   if [ "$mode" = refresh ]; then
     npm run examples
-    npm run reference
     npm run answers
-    git add -N src/content/docs/reference src/content/docs/answers
+    git add -N src/content/docs/answers
     git diff --binary -- . > "$output/site-refresh.patch"
   fi
   if [ "$mode" = generate ] || [ "$mode" = look-check ]; then
     if [ "$mode" = generate ]; then
-    npm run reference
     npm run answers
-    git add -N src/content/docs/reference src/content/docs/answers
+    git add -N src/content/docs/answers
     git diff --binary -- . > "$output/site-refresh.patch"
     fi
     node scripts/astro-build.mjs

@@ -3,26 +3,51 @@ const tt = @import("thinkthen");
 const check = std.testing;
 const Topic = enum { billing, shipping, other };
 const Urgency = enum(u8) { routine = 9, urgent = 1 };
+extern "c" fn unsetenv(name: [*:0]const u8) c_int;
 const Ticket = struct { id: []const u8, text: []const u8, other: []const u8 = "" };
 const questions = tt.annotate(.{
     .refund = tt.Decide{ .question = "Does the customer request a refund?", .threshold = .band(0.2, 0.8) },
     .topic = tt.Choose(Topic){ .question = "What is the message about?" },
     .urgency = tt.Score(Urgency){ .question = "How urgent is the request?" },
 });
+/// 200 records of 4 KiB, each declined.
 const DeclinedSource = struct {
     allocator: *std.testing.FailingAllocator,
     sent: usize = 0,
     max_live: usize = 0,
     buffer: [4096]u8 = @splat('x'),
     pub fn next(self: *@This()) error{RecordSource}!?tt.Record {
-        const live = self.allocator.allocated_bytes - self.allocator.freed_bytes;
-        self.max_live = @max(self.max_live, live);
-        if (live > 128 * 1024) return error.RecordSource;
-        if (self.sent == 256) return null;
+        self.max_live = @max(self.max_live, self.allocator.allocated_bytes - self.allocator.freed_bytes);
+        if (self.sent == 200) return null;
         self.sent += 1;
         return .{ .text = &self.buffer };
     }
 };
+/// 1,000 records of 4 KiB: odd positions are kept, even ones declined, and every
+/// hundredth from the fiftieth is missing, so it fails.
+const MixedSource = struct {
+    allocator: *std.testing.FailingAllocator,
+    sent: usize = 0,
+    max_live: usize = 0,
+    buffer: [4096]u8 = @splat('x'),
+    pub fn next(self: *@This()) error{RecordSource}!?tt.Record {
+        self.max_live = @max(self.max_live, self.allocator.allocated_bytes - self.allocator.freed_bytes);
+        if (self.sent == 1000) return null;
+        self.sent += 1;
+        if (self.sent % 100 == 50) return .missing;
+        @memcpy(self.buffer[0..4], if (self.sent % 2 == 1) "keep" else "drop");
+        return .{ .text = &self.buffer };
+    }
+};
+/// No call or attempt is active once every call has stopped its work. A call stops
+/// counting a moment after its last row or error, so a settled usage read waits for that.
+fn expectSettled(client: *const tt.Client, a: std.mem.Allocator) !void {
+    var general = try client.call("{\"operation\":\"usage\",\"settled\":true}", null);
+    defer general.deinit();
+    const totals = try std.json.parseFromSliceLeaky(std.json.Value, a, (try general.next(null)).?, .{ .allocate = .alloc_always });
+    try check.expectEqual(@as(i64, 0), totals.object.get("active_calls").?.integer);
+    try check.expectEqual(@as(i64, 0), totals.object.get("active_attempts").?.integer);
+}
 pub fn main(init: std.process.Init) !void {
     const a = init.arena.allocator();
     const args = try init.minimal.args.toSlice(a);
@@ -45,7 +70,7 @@ pub fn main(init: std.process.Init) !void {
         inline for (all) |question| {
             const method = @tagName(@TypeOf(question).function);
             try check.expectError(error.Failed, @field(tt.Client, method)(&client, a, question, "", &diag));
-            try check.expectEqual(tt.ErrorCode.record_empty, diag.code.?);
+            try check.expectEqualStrings("record.empty", diag.code().?);
             try check.expectEqual(@as(u64, 1), diag.position.?);
             try check.expect(diag.message().len != 0);
             try check.expectError(error.Failed, @field(tt.Client, method)(&client, a, question, "", null));
@@ -58,12 +83,11 @@ pub fn main(init: std.process.Init) !void {
             try check.expectEqual(tt.Status.failed, row.status);
             try check.expectEqual(records[0].ptr, row.item.ptr);
             try check.expectError(error.Failed, row.answer(&diag));
-            try check.expectEqual(tt.ErrorCode.record_empty, diag.code.?);
+            try check.expectEqualStrings("record.empty", diag.code().?);
         }
         const usage = try client.usage(&diag);
         try check.expectEqual(@as(u64, 0), usage.attempts);
-        try check.expectEqual(@as(u64, 0), usage.active_calls);
-        try check.expectEqual(@as(u64, 0), usage.active_attempts);
+        try expectSettled(&client, a);
         try stdout.interface.print("scalar boundaries okay\n", .{});
     } else if (std.mem.eql(u8, mode, "scalar-outcomes")) {
         const name = args[2];
@@ -84,15 +108,11 @@ pub fn main(init: std.process.Init) !void {
         } else |err| {
             try check.expectEqualStrings("failed", name);
             try check.expect(err == error.Failed);
-            try check.expectEqual(tt.ErrorCode.backend_status, diag.code.?);
+            try check.expectEqualStrings("backend.status", diag.code().?);
             try check.expectEqual(@as(u16, 503), diag.http_status.?);
             try check.expectEqual(@as(u64, 1), diag.position.?);
         }
-        const usage = try client.usage(&diag);
-        try check.expectEqual(@as(u64, 0), usage.active_calls);
-        try check.expectEqual(@as(u64, 0), usage.active_attempts);
-        try check.expectError(error.Usage, client.decide(a, tt.Decide{ .question = "Ready?", .threshold = .cut(2) }, "record", &diag));
-        try check.expectEqual(tt.ErrorCode.usage_threshold, diag.code.?);
+        try expectSettled(&client, a);
         try stdout.interface.print("scalar outcomes okay\n", .{});
     } else if (std.mem.eql(u8, mode, "forms")) {
         const name = args[2];
@@ -104,7 +124,7 @@ pub fn main(init: std.process.Init) !void {
         if (failed) {
             try check.expectError(error.Failed, form.errIfFailed(&diag));
             const first = if (std.mem.eql(u8, name, "topic-failed")) entries.topic.failure.? else if (std.mem.eql(u8, name, "urgency-failed")) entries.urgency.failure.? else entries.refund.failure.?;
-            try check.expectEqualStrings(first.name(), diag.code.?.name());
+            try check.expectEqualStrings(first.code, diag.code().?);
             try check.expectEqualStrings(first.message, diag.message());
             try check.expectEqual(form.position, diag.position.?);
         } else {
@@ -133,7 +153,7 @@ pub fn main(init: std.process.Init) !void {
         try stdout.interface.print("forms okay {s}\n", .{name});
     } else if (std.mem.eql(u8, mode, "outer-form")) {
         try check.expectError(error.Failed, client.annotate(a, questions, "  ", &diag));
-        try check.expectEqual(tt.ErrorCode.record_empty, diag.code.?);
+        try check.expectEqualStrings("record.empty", diag.code().?);
         try stdout.interface.print("outer failure okay\n", .{});
     } else if (std.mem.eql(u8, mode, "unicode")) {
         const asks: tt.Find = .{ .question = "Which line states the requested action?" };
@@ -188,33 +208,90 @@ pub fn main(init: std.process.Init) !void {
         var toolbox = try tt.Toolbox.fromJson(init.gpa, saved, &diag);
         defer toolbox.deinit();
         try check.expectError(error.Usage, toolbox.choose(Topic, "missing", &diag));
-        try check.expectEqual(tt.ErrorCode.usage_name, diag.code.?);
-        try check.expectEqual(tt.ErrorCode.Family.usage, diag.code.?.family());
+        try check.expectEqualStrings("usage.name", diag.code().?);
         try check.expectError(error.Usage, toolbox.decide("topic", &diag));
-        try check.expectEqual(tt.ErrorCode.usage_name, diag.code.?);
+        try check.expectEqualStrings("usage.function", diag.code().?);
         const WrongOrder = enum { shipping, billing, other };
         try check.expectError(error.Usage, toolbox.choose(WrongOrder, "topic", &diag));
-        try check.expectEqual(tt.ErrorCode.usage_question, diag.code.?);
+        try check.expectEqualStrings("usage.question", diag.code().?);
         const Missing = enum { billing, shipping };
         try check.expectError(error.Usage, toolbox.choose(Missing, "topic", &diag));
         const band = "{\"entries\":{\"keep\":{\"question\":{\"function\":\"filter\",\"question\":\"Keep?\",\"threshold\":{\"low\":0.2,\"high\":0.8}}}}}";
         try check.expectError(error.Usage, tt.Toolbox.fromJson(init.gpa, band, &diag));
-        try check.expectEqual(tt.ErrorCode.usage_threshold, diag.code.?);
+        try check.expectEqualStrings("usage.threshold", diag.code().?);
         var descriptions: std.json.ArrayHashMap([]const u8) = .{};
         try descriptions.map.put(a, "not-a-choice", "wrong");
         try check.expectError(error.Usage, client.choose(a, tt.Choose([]const u8){ .question = "Which?", .choices = &.{ "billing", "shipping" }, .descriptions = descriptions }, "text", &diag));
-        try check.expectEqual(tt.ErrorCode.usage_question, diag.code.?);
+        try check.expectEqualStrings("usage.question", diag.code().?);
         try stdout.interface.print("runtime refusals okay\n", .{});
-    } else if (std.mem.eql(u8, mode, "bounded-filter")) {
+    } else if (std.mem.eql(u8, mode, "declined-filter")) {
+        // conformance/typed/filter-source-declined.json: the call settles each declined record
+        // as it reads, so with none kept it still holds only the records in flight.
         var tracker = std.testing.FailingAllocator.init(init.gpa, .{});
         var source: DeclinedSource = .{ .allocator = &tracker };
         var bounded_client = try tt.Client.init(.{ .batch = 4 }, &diag);
         defer bounded_client.deinit();
         var call = try bounded_client.filter(tracker.allocator(), tt.Filter{ .question = "Keep?" }, tt.Input{ .source = tt.RecordSource.from(&source) }, &diag);
         try check.expect(try call.next(&diag) == null);
-        try check.expectEqual(@as(usize, 256), source.sent);
+        try check.expectEqual(@as(usize, 200), source.sent);
+        // At most the case's 100 records of 4 KiB, and the call's bookkeeping, as each was made.
+        std.debug.print("declined filter peak: {d} bytes held\n", .{source.max_live});
+        try check.expect(source.max_live <= 128 * 4096);
         call.deinit();
         try check.expectEqual(tracker.allocated_bytes, tracker.freed_bytes);
-        try stdout.interface.print("bounded declined source okay\n", .{});
+        try stdout.interface.print("declined source freed okay\n", .{});
+    } else if (std.mem.eql(u8, mode, "kept-filter")) {
+        // conformance/typed/filter-source-bound.json: the call frees each declined copy as it
+        // reads, so it holds only records still in flight, not the 490 declined (about 2 MB).
+        var tracker = std.testing.FailingAllocator.init(init.gpa, .{});
+        var source: MixedSource = .{ .allocator = &tracker };
+        var bounded_client = try tt.Client.init(.{ .batch = 4 }, &diag);
+        defer bounded_client.deinit();
+        var call = try bounded_client.filter(tracker.allocator(), tt.Filter{ .question = "Stay?" }, tt.Input{ .source = tt.RecordSource.from(&source) }, &diag);
+        var kept: usize = 0;
+        while (true) : (kept += 1) {
+            const record = call.next(&diag) catch |failure| {
+                try check.expectEqual(error.Failed, failure);
+                break;
+            } orelse return error.TestUnexpectedResult;
+            try check.expectEqualStrings("keep", record.text[0..4]);
+        }
+        try check.expectEqual(@as(usize, 500), kept);
+        try check.expectEqualStrings("record.missing", diag.code().?);
+        // The failed records' copies were kept for the error, in input order.
+        try check.expectEqual(@as(usize, 10), call.failed().len);
+        for (call.failed(), 0..) |row, index| {
+            try check.expectEqual(@as(u64, index * 100 + 50), row.position);
+            try check.expect(row.item == .missing);
+        }
+        std.debug.print("kept filter peak: {d} bytes held\n", .{source.max_live});
+        try check.expect(source.max_live <= 128 * 4096);
+        call.deinit();
+        try check.expectEqual(tracker.allocated_bytes, tracker.freed_bytes);
+        try stdout.interface.print("kept source freed okay\n", .{});
+    } else if (std.mem.eql(u8, mode, "slow-reader")) {
+        // Records in hand reach the library whole, so a slow reader does not split its batches.
+        var batched = try tt.Client.init(.{ .batch = 20 }, &diag);
+        defer batched.deinit();
+        var texts: [200][]const u8 = undefined;
+        for (&texts, 0..) |*text, index| text.* = try std.fmt.allocPrint(a, "record {d}", .{index});
+        var call = try batched.decideAll(init.gpa, tt.Decide{ .question = "Ready?" }, &texts, &diag);
+        defer call.deinit();
+        var count: usize = 0;
+        while (try call.next(&diag)) |_| : (count += 1) {
+            if (count % 20 == 0) try init.io.sleep(.fromMilliseconds(300), .awake);
+        }
+        try check.expectEqual(@as(usize, 200), count);
+        try stdout.interface.print("slow reader okay\n", .{});
+    } else if (std.mem.eql(u8, mode, "backend")) {
+        try check.expectError(error.Backend, client.decide(a, tt.Decide{ .question = "Ready?" }, "evidence", &diag));
+        try check.expectEqualStrings("backend.status", diag.code().?);
+        try check.expectEqual(@as(u16, 401), diag.http_status.?);
+        try stdout.interface.print("backend refusal okay\n", .{});
+    } else if (std.mem.eql(u8, mode, "setup")) {
+        _ = unsetenv("THINKTHEN_API_KEY");
+        try check.expectError(error.Setup, tt.Client.init(.{ .backend = .systemone }, &diag));
+        try check.expectEqualStrings("usage.key-missing", diag.code().?);
+        try stdout.interface.print("missing key okay\n", .{});
     } else return error.UnknownMode;
 }

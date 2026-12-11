@@ -1,36 +1,41 @@
 #!/usr/bin/env python3
 """Print or submit the release jobs for one candidate, from its saved evidence.
 
-  recipes dry-run CANDIDATE --ticket NNNN [JOB ...]   print each job's pm job run line
-  recipes submit  CANDIDATE --ticket NNNN JOB ...     submit the named jobs
+  recipes dry-run CANDIDATE --ticket NNNN [JOB ...]   print each job's relay-job run line
+  recipes submit  CANDIDATE --ticket NNNN JOB ...     start the named jobs
 
-CANDIDATE is the public short SHA. Use "new" with --previous, --control and
---landed-gate to project a new candidate. Run from the checkout pm serves; jobs run
-at the HEAD of the checkout holding this file, which origin must carry. Submit stops
-if that HEAD differs from the candidate's control revision outside sdlc/ and AGENTS.md.
+CANDIDATE is the public short SHA. Use "new" with --control, --landed-gate and
+--private-parent to project a new candidate onto the public repository's main. Jobs
+run through relay-job at the HEAD of the checkout holding this file, which origin
+must carry. Submit stops if that HEAD differs from the candidate's control revision
+outside sdlc/ and AGENTS.md.
 
 Evidence arrives in stages, so a value that is missing or wrong stops only the jobs
 that need it, and each stopped job names the value. The exit code is 1 if any job
 stopped. A retry takes --attempt JOB=N, which adds -rN to that job's output folder.
 Output is one line per job.
 
-Each job's machine role and booking live in jobs.json, and inputs that stay the same
-across candidates live in prepared.json. --override JOB.KEY=VALUE changes one of
-role, disk, memory, cores or timeout for this run.
+Each job's machine role, cores and time limit live in jobs.json, with the job
+runner's group for each role, and inputs that stay the same across candidates live
+in prepared.json. --override JOB.KEY=VALUE changes one of role, cores or timeout for
+this run.
 
 Settings live in $THINKTHEN_RELEASE_SETTINGS, or else release-settings.json in the
 thinkthen folder of the caller's config folder:
 
   {"roles": {"ROLE": {"machine": "NAME", "evidence_root": "/path", "tools_root": "/path"}, ...}}
 
-Copying folders between machines, pushing, tagging and starting workflows stay PM
-hand steps. A job that needs a staged folder stops and names it until it is there.
+NAME is the job runner's host, reached over SSH, or read in place when it is this
+machine's own name. Copying folders between machines, pushing, tagging and starting
+workflows stay PM hand steps. A job that needs a staged folder stops and names it
+until it is there.
 
 A product-changing candidate makes its own native pair: native-mac and native-linux
-build each half, the PM copies the Mac folder to the Linux machine's native_mac_staged
-folder, and native-register records the pair. Every surface's ordinary suite runs as
-scripts/interface-source-gate --shared-abi at the release revision. The hosted release run builds, qualifies
-and packages the release; the engine leak check runs as the pm job line in AGENTS.md.
+build each half with the Linux machine's floor image, which the Mac must also hold,
+the PM copies the Mac folder to the Linux machine's native_mac_staged folder, and
+native-register records the pair. Every surface's ordinary suite runs as
+scripts/interface-source-gate --release at the release revision. The hosted release run builds, qualifies
+and packages the release; the engine leak check runs as the relay-job line in AGENTS.md.
 """
 import argparse
 from dataclasses import dataclass
@@ -39,16 +44,20 @@ import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
+import socket
 import subprocess
 import sys
 
 HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parent))
+from release_images import TAGS  # noqa: E402
+
 TABLE = json.loads((HERE / 'jobs.json').read_text())
 PREPARED = json.loads((HERE / 'prepared.json').read_text())
-FOLDERS, JOBS = TABLE['folders'], TABLE['jobs']
+FOLDERS, JOBS, GROUPS = TABLE['folders'], TABLE['jobs'], TABLE['groups']
 TOKEN = re.compile(r'\{([^{}]+)\}')
-KINDS = {'sha40': '[0-9a-f]{40}', 'job': 'j[0-9]+'}
-BOOKING = ('role', 'disk', 'memory', 'cores', 'timeout')
+KINDS = {'sha40': '[0-9a-f]{40}', 'job': '[A-Za-z0-9_.-]+:[0-9]+( [A-Za-z0-9_.-]+:[0-9]+)*', 'image': 'sha256:[0-9a-f]{64}'}
+BOOKING = ('role', 'cores', 'timeout')
 
 
 class Stop(Exception):
@@ -103,9 +112,10 @@ class Machines:
         key = (role, script)
         if key not in self.cache:
             machine = self.role(role)['machine']
+            here = machine == socket.gethostname().split('.')[0]
+            command = ['sh', '-s'] if here else ['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', machine, 'sh', '-s']
             try:
-                self.cache[key] = subprocess.run(['ssh', '-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', machine, 'sh', '-s'],
-                                                 input=script, capture_output=True, text=True, timeout=120)
+                self.cache[key] = subprocess.run(command, input=script, capture_output=True, text=True, timeout=120)
             except subprocess.TimeoutExpired:
                 raise Stop('machine ' + machine + ' did not answer') from None
         return self.cache[key]
@@ -125,6 +135,12 @@ class Machines:
         except ValueError:
             raise Stop('evidence is not JSON: ' + path) from None
 
+    def image(self, role, reference):
+        result = self.shell(role, 'docker image inspect --format {{.Id}} ' + shlex.quote(reference) + '\n')
+        if result.returncode:
+            raise Stop('image ' + reference + ' is missing on ' + role)
+        return result.stdout.strip()
+
     def missing(self, role, paths):
         script = ''.join('[ -e ' + shlex.quote(path) + ' ] || echo ' + shlex.quote(path) + '\n' for path in paths)
         result = self.shell(role, script)
@@ -139,8 +155,9 @@ class Recipes:
         self.settings = settings
         self.machines = Machines(settings)
         self.ticket = options.ticket
+        self.repository = subprocess.check_output(['git', '-C', str(HERE), 'remote', 'get-url', 'origin'], text=True).strip()
         self.new = options.candidate == 'new'
-        self.short = options.previous if self.new else options.candidate
+        self.short = options.candidate
         self.values = {}
         self.attempts = dict(pair.split('=', 1) for pair in options.attempt)
 
@@ -173,18 +190,21 @@ class Recipes:
         return self.values[name]
 
     def read_value(self, name):
+        if name == 'floor_image':
+            return checked(name, 'image', self.machines.image('linux-build', TAGS['floor']))
         if self.new:
-            given = {'control': self.options.control, 'landed_gate': self.options.landed_gate}
-            previous = {'parent': 'revision', 'private_parent': 'source'}
+            given = {'control': self.options.control, 'landed_gate': self.options.landed_gate,
+                     'private_parent': self.options.private_parent}
             if name in given:
                 if not given[name]:
                     raise Stop('value ' + name + ' needs --' + name.replace('_', '-'))
                 return checked(name, VALUES[name][0], given[name])
-            if name in previous:
-                document = self.document('projection', 'projection.json')
-                if document is None:
-                    raise Stop('value ' + name + ' is missing: no projection evidence for candidate ' + self.short)
-                return checked(name, VALUES[name][0], document.get(previous[name]))
+            if name == 'parent':
+                public = subprocess.run(['git', 'ls-remote', PREPARED['public_repository']['value'], 'refs/heads/main'],
+                                        capture_output=True, text=True, timeout=120)
+                if public.returncode:
+                    raise Stop('value parent is missing: cannot read the public repository\'s main')
+                return checked(name, VALUES[name][0], public.stdout.split('\t')[0])
             raise Stop('value ' + name + ' does not exist until the projection passes')
         kind, sources = VALUES[name]
         for source in sources:
@@ -260,7 +280,7 @@ class Recipes:
         stops += ['prepared input ' + name + ' is missing: ' + path for name, path in rows.items() if path in missing]
 
     def recipe(self, job, revision):
-        """Return the pm command for one job, or the list of what stops it."""
+        """Return the relay-job command for one job, or the list of what stops it."""
         row = dict(JOBS[job])
         for pair in self.options.override:
             key, _, value = pair.partition('=')
@@ -276,9 +296,9 @@ class Recipes:
             stops.append(str(stop))
         if stops:
             return None, stops
-        return ['pm', 'job', 'run', '--machine', machine, self.ticket, revision, '--disk', str(row['disk']),
-                '--memory', str(row['memory']), '--cores', str(row['cores']), '--timeout', str(row['timeout']),
-                '--', *command], []
+        return ['relay-job', 'run', '--host', machine + ':' + GROUPS[row['role']], '--label', 'thinkthen-' + self.ticket + '-' + job,
+                '--timeout', str(row['timeout']), '--cores', str(row['cores']), '--repo', self.repository,
+                '--sha', revision, '--', *command], []
 
 
 def revision_problem(recipes, revision):
@@ -310,17 +330,15 @@ def parse(arguments):
     parser.add_argument('action', choices=('dry-run', 'submit'))
     parser.add_argument('candidate')
     parser.add_argument('jobs', nargs='*', metavar='JOB')
-    parser.add_argument('--ticket', required=True, help='the pm ticket the jobs run under, which also names their folders')
+    parser.add_argument('--ticket', required=True, help='the release ticket, which names the jobs and their folders')
     parser.add_argument('--attempt', action='append', default=[], metavar='JOB=N')
     parser.add_argument('--override', action='append', default=[], metavar='JOB.KEY=VALUE')
-    parser.add_argument('--previous', help='with candidate "new": the public parent candidate')
     parser.add_argument('--control', help='with candidate "new": the private revision to project')
+    parser.add_argument('--private-parent', help='with candidate "new": the private revision the public main was copied from')
     parser.add_argument('--landed-gate', help='with candidate "new": the job that gated that revision')
     options = parser.parse_intermixed_args(arguments)
     if options.action == 'submit' and not options.jobs:
         parser.error('submit needs at least one JOB')
-    if options.candidate == 'new' and not options.previous:
-        parser.error('candidate "new" needs --previous')
     for job in options.jobs + [pair.partition('=')[0] for pair in options.attempt] + [pair.partition('.')[0] for pair in options.override]:
         if job not in JOBS:
             parser.error('unknown job ' + job + '; jobs: ' + ' '.join(JOBS))

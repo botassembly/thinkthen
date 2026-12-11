@@ -32,7 +32,7 @@ ARRAY_CALLS = {
 
 def guide_sources():
     examples = blocks(ROOT / 'docs/surfaces/swift.md')
-    if len(examples) != 26 or any(language != 'swift' for language, _, _ in examples):
+    if len(examples) != 27 or any(language != 'swift' for language, _, _ in examples):
         raise AssertionError('Swift fences changed: classify every example')
     source = ['\n'.join(line for line in body.splitlines() if not line.startswith('import ')) for _, body, _ in examples]
     return source
@@ -41,9 +41,9 @@ def guide_sources():
 def runtime_cases():
     cases = {
         'annotation-json': ('_ = try AnnotationQuestions(json: "not-json")', r'UsageError', False),
-        'missing-toolbox-file': ('_ = try Toolbox(contentsOf: URL(filePath: "missing.json"))', r'InternalError', False),
-        'missing-annotation-file': ('_ = try AnnotationQuestions(contentsOf: URL(filePath: "missing.json"))', r'InternalError', False),
-        'toolbox-write-file': ('try Toolbox(["refund": DecideQuestion("Ready?")]).write(to: URL(filePath: "missing/box.json"))', r'InternalError', False),
+        'missing-toolbox-file': ('_ = try Toolbox(contentsOf: URL(filePath: "missing.json"))', r'SetupError', False),
+        'missing-annotation-file': ('_ = try AnnotationQuestions(contentsOf: URL(filePath: "missing.json"))', r'SetupError', False),
+        'toolbox-write-file': ('try Toolbox(["refund": DecideQuestion("Ready?")]).write(to: URL(filePath: "missing/box.json"))', r'SetupError', False),
         'bad-threshold': ('_ = try await client.decide("Ready?", record: "body", threshold: 2)', r'UsageError', False),
         'missing-toolbox': ('_ = try Toolbox(["refund": DecideQuestion("Ready?")]).choose("missing")', r'UsageError', False),
         'wrong-toolbox': ('_ = try Toolbox(["refund": DecideQuestion("Ready?")]).choose("refund")', r'UsageError', False),
@@ -192,6 +192,7 @@ def run_swift(consumer, negative=None):
     cases(23, dict(yes='', failed=noanswer))
     cases(24, dict(yes='1 0 0\n', failed=noanswer))
     cases(25, dict(yes='', failed=noanswer))
+    cases(26, dict(yes='attempts: 0\n'))
     # Compiler refusals share the already-built library. Only this small target changes.
     refusal = consumer / 'Refusal'
     invalid = {
@@ -224,7 +225,9 @@ def run_swift(consumer, negative=None):
         # The enum-exhaustiveness fence already declares its own Topic.
         if name == 'exhaustive-enum': text = 'import ThinkThen\n' + literal
         (refusal / 'main.swift').write_text(text)
-        result = subprocess.run([*command, '--target', 'Refusal'], capture_output=True, text=True, timeout=60)
+        # No limit of its own: a cold compile on four cores passed 60 seconds, and the
+        # swift-gate stage limit still fails a hung compile by name.
+        result = subprocess.run([*command, '--target', 'Refusal'], capture_output=True, text=True)
         try:
             check('swift/refusal/' + name, result, exit_code=1, refusal=diagnostic)
         except AssertionError as error:

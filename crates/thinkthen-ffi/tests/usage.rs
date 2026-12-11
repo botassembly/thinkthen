@@ -13,6 +13,96 @@ use std::{
 };
 use thinkthen_ffi::*;
 
+/// Open a client from settings JSON through the typed settings.
+unsafe fn client(settings: &str) -> *mut ClientHandle {
+    let mut opened = ptr::null_mut();
+    let mut client = ptr::null_mut();
+    // SAFETY: the counted settings and the exclusive outputs live until return.
+    unsafe {
+        assert_eq!(
+            thinkthen_settings_from_json(
+                settings.as_ptr(),
+                settings.len(),
+                &mut opened,
+                ptr::null_mut()
+            ),
+            0
+        );
+        assert_eq!(
+            thinkthen_client_open(opened, &mut client, ptr::null_mut()),
+            0
+        );
+        thinkthen_settings_free(opened);
+    }
+    client
+}
+
+/// Open a decide call on client, send it one record and end its input.
+unsafe fn ask(client: *mut ClientHandle) -> *mut CallHandle {
+    let mut question = ptr::null_mut();
+    let mut call = ptr::null_mut();
+    // SAFETY: the client is live; every output is exclusive and freed or returned.
+    unsafe {
+        assert_eq!(
+            thinkthen_question_new(1, b"Ready?".as_ptr(), 6, &mut question, ptr::null_mut()),
+            0
+        );
+        assert_eq!(
+            thinkthen_call_open_question(
+                client,
+                question,
+                ptr::null(),
+                2,
+                &mut call,
+                ptr::null_mut()
+            ),
+            0
+        );
+        thinkthen_question_free(question);
+        let mut row: HostRow = std::mem::zeroed();
+        row.struct_size = size_of::<HostRow>() as u32;
+        assert_eq!(
+            thinkthen_call_next(call, &mut row, ptr::null_mut()),
+            THINKTHEN_NEEDS_INPUT
+        );
+        assert_eq!(
+            thinkthen_call_send_text(call, b"evidence".as_ptr(), 8, ptr::null_mut()),
+            0
+        );
+        thinkthen_call_end_input(call);
+    }
+    call
+}
+
+/// Read the client's usage once its calls have settled, through the general call.
+unsafe fn settled(client: *mut ClientHandle) -> serde_json::Value {
+    let request = br#"{"operation":"usage","settled":true}"#;
+    let mut call = ptr::null_mut();
+    let mut result = Buffer::default();
+    // SAFETY: the client is live; the call and buffer are freed once.
+    unsafe {
+        assert_eq!(
+            thinkthen_general_open(
+                client,
+                request.as_ptr(),
+                request.len(),
+                &mut call,
+                ptr::null_mut()
+            ),
+            0
+        );
+        assert_eq!(
+            thinkthen_general_next(call, &mut result, ptr::null_mut()),
+            0
+        );
+        let usage =
+            serde_json::from_slice(std::slice::from_raw_parts(result.data, result.len)).unwrap();
+        thinkthen_buffer_free(&mut result);
+        thinkthen_general_free(call);
+        usage
+    }
+}
+
 #[test]
 fn copied_native_usage_survives_client_free_during_an_active_call() {
     let (arrived, observed) = mpsc::channel();
@@ -26,39 +116,11 @@ fn copied_native_usage_survives_client_free_during_an_active_call() {
     let settings =
         serde_json::json!({"backend":"systemone","url":server.base(),"api_key":loopback::KEY})
             .to_string();
-    let request =
-        br#"{"question":{"function":"decide","question":"Ready?"},"records":["evidence"]}"#;
     // SAFETY: handles remain live until their sole free; output buffers own their bytes.
     unsafe {
-        let mut client = ptr::null_mut();
-        assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
-        let mut call = ptr::null_mut();
-        assert_eq!(
-            thinkthen_call_open_json(
-                client,
-                request.as_ptr(),
-                request.len(),
-                2,
-                &mut call,
-                ptr::null_mut()
-            ),
-            0
-        );
-        thinkthen_call_end_input(call);
+        let client = client(&settings);
+        let call = ask(client);
         observed.recv().unwrap();
-        let mut snapshot = Buffer::default();
-        assert_eq!(
-            thinkthen_client_usage(client, &mut snapshot, ptr::null_mut()),
-            0
-        );
         let mut typed = HostUsage {
             struct_size: size_of::<HostUsage>() as u32,
             ..HostUsage::default()
@@ -79,13 +141,7 @@ fn copied_native_usage_survives_client_free_during_an_active_call() {
         assert_eq!(thinkthen_call_next(call, &mut row, ptr::null_mut()), 1);
         thinkthen_row_free(&mut row);
         thinkthen_call_free(call);
-        let copied: serde_json::Value =
-            serde_json::from_slice(std::slice::from_raw_parts(snapshot.data, snapshot.len))
-                .unwrap();
-        assert_eq!(copied["attempts"], 1);
-        assert_eq!(copied["active_calls"], 1);
-        assert_eq!(copied["active_attempts"], 1);
-        thinkthen_buffer_free(&mut snapshot);
+        assert_eq!(typed.attempts, 1, "the copy outlives its client");
     }
 }
 
@@ -103,48 +159,18 @@ fn cancelled_dropped_calls_settle_without_waiting_for_server_reply() {
     let settings =
         serde_json::json!({"backend":"systemone","url":server.base(),"api_key":loopback::KEY})
             .to_string();
-    let request =
-        br#"{"question":{"function":"decide","question":"Ready?"},"records":["evidence"]}"#;
     // SAFETY: exclusive live handles and sized output; no dead handle is queried.
     unsafe {
-        let mut client = ptr::null_mut();
-        assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
-            0
-        );
-        let mut call = ptr::null_mut();
-        assert_eq!(
-            thinkthen_call_open_json(
-                client,
-                request.as_ptr(),
-                request.len(),
-                2,
-                &mut call,
-                ptr::null_mut()
-            ),
-            0
-        );
-        thinkthen_call_end_input(call);
+        let client = client(&settings);
+        let call = ask(client);
         observed.recv().unwrap();
         thinkthen_call_free(call);
-        let mut snapshot = HostUsage {
-            struct_size: size_of::<HostUsage>() as u32,
-            ..HostUsage::default()
-        };
-        assert_eq!(
-            thinkthen_client_usage_values_settled(client, &mut snapshot, ptr::null_mut()),
-            0
-        );
-        assert_eq!(snapshot.active_calls, 0);
-        assert_eq!(snapshot.active_attempts, 0);
-        assert_eq!(snapshot.attempts, 1);
-        assert_eq!(snapshot.input_tokens.unknown_attempts, 1);
-        assert!(snapshot.input_tokens.reported_known);
+        let usage = settled(client);
+        assert_eq!(usage["active_calls"], 0);
+        assert_eq!(usage["active_attempts"], 0);
+        assert_eq!(usage["attempts"], 1);
+        assert_eq!(usage["input_tokens"]["unknown_attempts"], 1);
+        assert_eq!(usage["input_tokens"]["reported"], 0);
         thinkthen_client_free(client);
         release.send(()).unwrap();
     }

@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-	"time"
 )
 
 type failedEncoding struct{ message string }
@@ -25,20 +24,12 @@ func TestHostConversionErrorsAreRedacted(t *testing.T) {
 	if err == nil {
 		t.Fatal("conversion failure did not fail the scalar call")
 	}
-	if !errors.Is(err, tt.CodeRecordInvalid) || errors.Is(err, tt.ErrUsage) || strings.Contains(err.Error(), secret) {
+	if !errors.Is(err, tt.Code("record.invalid")) || errors.Is(err, tt.ErrUsage) || strings.Contains(err.Error(), secret) {
 		t.Fatal("host conversion exposed its message")
 	}
 	var cause *json.MarshalerError
 	if !errors.As(err, &cause) || cause.Err.Error() != secret {
 		t.Fatal("record conversion lost the JSON cause")
-	}
-	for _, retry := range []tt.Retry{
-		{MaxRetries: -1}, {InitialBackoff: time.Nanosecond}, {AttemptTimeout: -time.Millisecond},
-	} {
-		_, err := tt.New(tt.Config{Backend: tt.Stub, APIKey: tt.APIKey(secret), Retry: &retry})
-		if !errors.Is(err, tt.CodeUsageSettings) || strings.Contains(err.Error(), secret) {
-			t.Fatal("retry conversion did not preserve redacted engine error")
-		}
 	}
 }
 

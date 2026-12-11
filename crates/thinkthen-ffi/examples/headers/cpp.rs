@@ -1,8 +1,10 @@
 //! C++ error values bind directly to the generated C registry.
 use std::{fmt::Write as _, path::Path};
 pub(super) fn emit(root: &Path, check: bool) -> Result<(), Box<dyn std::error::Error>> {
-    let mut text = String::from(
-        "// Generated from the engine code registry. Do not edit.\n#ifndef THINKTHEN_CPP_CODES_HPP\n#define THINKTHEN_CPP_CODES_HPP\n#include <thinkthen.h>\n#include <cstdint>\nnamespace thinkthen { inline namespace v0_2 {\n/// Stable error codes from the engine registry.\nenum class errc : std::int32_t {\n",
+    let mut text = format!(
+        "// Generated from the engine code registry. Do not edit.\n#ifndef THINKTHEN_CPP_CODES_HPP\n#define THINKTHEN_CPP_CODES_HPP\n#include <thinkthen.h>\n#include <cstdint>\nnamespace thinkthen {{ inline namespace v{}_{} {{\n/// Stable error codes from the engine registry.\nenum class errc : std::int32_t {{\n",
+        env!("CARGO_PKG_VERSION_MAJOR"),
+        env!("CARGO_PKG_VERSION_MINOR")
     );
     for code in thinkthen::Code::ALL {
         let name = code.as_str().replace(['.', '-'], "_");

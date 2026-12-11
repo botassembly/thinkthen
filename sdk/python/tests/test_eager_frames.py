@@ -279,7 +279,7 @@ def test_polars_series_nan_becomes_null_inside_json_records() -> None:
         ]
 
 
-def test_conversion_failure_keeps_its_cause_on_the_failed_row() -> None:
+def test_conversion_failure_gives_the_core_message_on_the_failed_row() -> None:
     with tt.Client(backend="stub") as selected:
         source = pd.DataFrame({"evidence": [object(), "valid"]})
         result = ThinkThenFrameAccessor(source).decide(
@@ -287,5 +287,6 @@ def test_conversion_failure_keeps_its_cause_on_the_failed_row() -> None:
         )
         assert result["status"].tolist() == ["failed", "answered"]
         assert result["error_code"].iloc[0] == "record.invalid"
-        assert "TypeError" in result["error_message"].iloc[0]
-        assert "not JSON serializable" in result["error_message"].iloc[0]
+        assert result["error_message"].iloc[0] == (
+            "the record cannot be converted without loss"
+        )

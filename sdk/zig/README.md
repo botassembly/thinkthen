@@ -1,6 +1,6 @@
 # ThinkThen for Zig
 
-Use Zig 0.17.0, the version in `build.zig.zon`. The package bundles the native engine. Add the package with `zig fetch --save=thinkthen` using the archive for your platform, import its module in your build, and call `thinkthen.installNative` to install the engine beside your executable. The [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/zig.md) includes the complete build file.
+Use Zig 0.17.0, the version in `build.zig.zon`. The package bundles the native engine. Add the package with `zig fetch --save=thinkthen` using the archive for your platform, import its module in your build, and call `thinkthen.installNative` to install the engine beside your executable. The [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/zig.md) includes the complete build file.
 
 ```zig
 const std = @import("std");
@@ -61,7 +61,7 @@ Plain `zig build` works on Windows, with no `-Dtarget` flag and no Visual Studio
 
 ```powershell
 $release = "https://github.com/botassembly/thinkthen/releases/download"
-$archive = "v0.2.0/thinkthen-zig-0.2.0-windows-x86_64.zip"
+$archive = "v0.3.0/thinkthen-zig-0.3.0-windows-x86_64.zip"
 zig fetch --save=thinkthen "$release/$archive"
 zig build
 .\zig-out\bin\example.exe

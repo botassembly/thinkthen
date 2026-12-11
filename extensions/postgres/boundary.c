@@ -3,8 +3,6 @@
 #include "utils/builtins.h"
 #include "utils/guc.h"
 #include <errno.h>
-#include "lib/stringinfo.h"
-#include "utils/json.h"
 #include <limits.h>
 
 static char *model;
@@ -32,36 +30,30 @@ int tt_sqlstate(int code)
     return ERRCODE_SYSTEM_ERROR;
 }
 
-/* The fix for errors whose remedy is a PostgreSQL setting or the server. */
-static const char *hint(int code)
-{
-    switch (code) {
-    case THINKTHEN_CODE_USAGE_SQL_SELECTION:
-        return "An administrator allows a backend and model with thinkthen.allowed_backends, for example SET thinkthen.allowed_backends = 'stub:*'.";
-    case THINKTHEN_CODE_USAGE_SQL_POLICY:
-        return "List backend:model entries separated by commas, for example 'systemone:*,stub:*'.";
-    case THINKTHEN_CODE_USAGE_KEY_MISSING:
-        return "Set the backend's key in the database server's environment, then restart the server.";
-    case THINKTHEN_CODE_BACKEND_TRANSPORT:
-        return "Check that the database server can reach the backend.";
-    default:
-        return NULL;
-    }
-}
-
 /* Raise an engine error; the message is already in the server encoding. */
-void tt_raise(int code, const char *message, const char *extra_hint)
+void tt_raise(int code, const char *message)
 {
     const char *name = thinkthen_code_name(code);
-    const char *fix = extra_hint != NULL ? extra_hint : hint(code);
     ereport(ERROR, (errcode(tt_sqlstate(code)), errmsg_internal("%s", message),
-        errdetail_internal("%s", name == NULL ? THINKTHEN_ABI_ERROR_CODE : name),
-        fix == NULL ? 0 : errhint("%s", fix)));
+        errdetail_internal("%s", name == NULL ? THINKTHEN_ABI_ERROR_CODE : name)));
+}
+
+/* One setting as the library's settings builder reads it. */
+static thinkthen_sql_argument setting(const char *name, uint32 kind, int64 number, const char *text)
+{
+    thinkthen_sql_argument argument = {{name, strlen(name)}, {.kind = kind, .integer = number}};
+    size_t length = 0;
+    if (text != NULL) {
+        argument.value.text.data = tt_utf8(text, strlen(text), &length);
+        argument.value.text.len = length;
+    }
+    return argument;
 }
 
 static bool tt_check_batch(int *value, void **extra, GucSource source)
 {
-    thinkthen_settings *settings = NULL;
+    thinkthen_sql_argument argument = setting("batch", THINKTHEN_SQL_INTEGER, *value, NULL);
+    thinkthen_buffer settings = {0};
     thinkthen_error error = {.struct_size = sizeof(error)};
     int code;
     const char *name;
@@ -71,10 +63,8 @@ static bool tt_check_batch(int *value, void **extra, GucSource source)
     if (*value == 0)
         return true;
     TT_BRIDGE({
-        code = thinkthen_settings_new(&settings, &error);
-        if (code == THINKTHEN_OK)
-            code = thinkthen_settings_set_batch(settings, (uint64_t)*value, &error);
-        thinkthen_settings_free(settings);
+        code = thinkthen_sql_settings_from_arguments(&argument, 1, &settings, &error);
+        thinkthen_buffer_free(&settings);
     });
     if (code == THINKTHEN_OK)
         return true;
@@ -114,7 +104,6 @@ static bool tt_check_policy(char **value, void **extra, GucSource source)
     GUC_check_errcode(tt_sqlstate(error.code));
     GUC_check_errmsg("%.*s", (int)error.message.len, (const char *)error.message.data);
     GUC_check_errdetail("%s", thinkthen_code_name(error.code));
-    GUC_check_errhint("%s", hint(error.code));
     TT_BRIDGE(thinkthen_error_free(&error));
     return false;
 }
@@ -162,7 +151,7 @@ void tt_release(void *context)
         thinkthen_client_free(owner->temporary_client);
         owner->temporary_client = NULL;
         thinkthen_row_free(&owner->row);
-        thinkthen_buffer_free(&owner->projection);
+        thinkthen_buffer_free(&owner->result);
         thinkthen_error_free(&owner->error);
     });
 }
@@ -189,44 +178,44 @@ void tt_check(TtOwner *owner, int result)
     if (thinkthen_code_name(owner->error.code) == NULL)
         ereport(ERROR, (errcode(tt_sqlstate(THINKTHEN_CODE_USAGE_ABI)), errmsg("%s", THINKTHEN_ABI_ERROR_MESSAGE), errdetail_internal("%s", THINKTHEN_ABI_ERROR_CODE)));
     tt_raise(owner->error.code, text_to_cstring(tt_server_text((const char *)owner->error.message.data,
-        owner->error.message.len)),
-        owner->function == THINKTHEN_FUNCTION_FILTER && owner->error.code == THINKTHEN_CODE_USAGE_THRESHOLD
-            ? "Use thinkthen.decide for not-sure results" : NULL);
+        owner->error.message.len)));
 }
 
 thinkthen_client *tt_client(TtOwner *owner)
 {
-    StringInfoData settings_json;
+    thinkthen_sql_argument arguments[6];
+    thinkthen_buffer built = {0};
+    int count = 0;
     char *settings;
-    char *encoded;
     char *snapshot;
     char *policy;
     char *policy_snapshot;
     size_t policy_length = 0;
-    size_t length;
     int result;
-    initStringInfo(&settings_json);
-    appendStringInfo(&settings_json, "{\"retry\":{\"max_retries\":%d,\"initial_backoff_ms\":%d,\"attempt_timeout_ms\":%d}", retries, backoff, timeout);
-    if (backend) {
-        appendStringInfoString(&settings_json, ",\"backend\":");
-        escape_json(&settings_json, GetConfigOption("thinkthen.backend", false, false));
-    }
-    if (model[0]) {appendStringInfoString(&settings_json, ",\"model\":"); escape_json(&settings_json, model);}
-    if (batch) appendStringInfo(&settings_json, ",\"batch\":%d", batch);
-    appendStringInfoChar(&settings_json, '}');
-    settings = settings_json.data;
+    if (backend)
+        arguments[count++] = setting("backend", THINKTHEN_SQL_TEXT, 0, GetConfigOption("thinkthen.backend", false, false));
+    if (model[0])
+        arguments[count++] = setting("model", THINKTHEN_SQL_TEXT, 0, model);
+    if (batch)
+        arguments[count++] = setting("batch", THINKTHEN_SQL_INTEGER, batch, NULL);
+    arguments[count++] = setting("max_retries", THINKTHEN_SQL_INTEGER, retries, NULL);
+    arguments[count++] = setting("initial_backoff_ms", THINKTHEN_SQL_INTEGER, backoff, NULL);
+    arguments[count++] = setting("attempt_timeout_ms", THINKTHEN_SQL_INTEGER, timeout, NULL);
+    TT_BRIDGE(result = thinkthen_sql_settings_from_arguments(arguments, count, &built, &owner->error));
+    tt_check(owner, result);
+    settings = pnstrdup((const char *)built.data, built.len);
+    TT_BRIDGE(thinkthen_buffer_free(&built));
     if (connection_client != NULL && strcmp(client_settings, settings) == 0
         && ((client_policy == NULL && allowed_backends == NULL)
             || (client_policy != NULL && allowed_backends != NULL
                 && strcmp(client_policy, allowed_backends) == 0)))
         return connection_client;
-    encoded = tt_utf8(settings, strlen(settings), &length);
     policy = allowed_backends == NULL ? NULL
         : tt_utf8(allowed_backends, strlen(allowed_backends), &policy_length);
     snapshot = MemoryContextStrdup(TopMemoryContext, settings);
     policy_snapshot = allowed_backends == NULL ? NULL
         : MemoryContextStrdup(TopMemoryContext, allowed_backends);
-    TT_BRIDGE(result = thinkthen_sql_client_open_with_policy((const char *)encoded, length,
+    TT_BRIDGE(result = thinkthen_sql_client_open_with_policy(settings, strlen(settings),
         (const char *)policy, policy_length,
         &owner->temporary_client, &owner->error));
     if (result < 0) {
@@ -235,8 +224,6 @@ thinkthen_client *tt_client(TtOwner *owner)
             pfree(policy_snapshot);
         tt_check(owner, result);
     }
-    if (encoded != settings)
-        pfree(encoded);
     if (policy != allowed_backends)
         pfree(policy);
     TT_BRIDGE({

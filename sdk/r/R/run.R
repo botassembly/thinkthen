@@ -1,70 +1,92 @@
+.tt_restore <- function(original, selected) {
+  attrs <- attributes(original)
+  for (name in union(setdiff(names(attributes(selected)), "class"),
+                     intersect(names(attrs), c("names", "row.names", "dim", "dimnames")))) {
+    attrs[name] <- list(attr(selected, name))
+  }
+  attributes(selected) <- attrs
+  selected
+}
+
+.tt_subset <- function(x, positions) {
+  if (is.data.frame(x)) {
+    selected <- x[positions, , drop = FALSE]
+    for (column in seq_along(selected)) {
+      selected[[column]] <- .tt_restore(x[[column]], selected[[column]])
+    }
+  } else {
+    selected <- x[positions]
+  }
+  selected <- .tt_restore(x, selected)
+  attr(selected, ".thinkthen_function") <- NULL
+  # An index restored from the input describes the input's rows, not this subset's.
+  if (inherits(selected, "data.table")) {
+    attr(selected, "index") <- NULL
+    selected <- data.table::setalloccol(selected)
+  }
+  selected
+}
+
 .tt_run <- function(x, function_name, question, options, client, name, .progress) {
-  call <- NULL
   progress <- NULL
-  on.exit({
-    if (!is.null(call)) .Call("wrap__r_close", call, PACKAGE = "thinkthen")
-    if (!is.null(progress)) cli::cli_progress_done(id = progress)
+  on.exit(if (!is.null(progress)) cli::cli_progress_done(id = progress))
+  force(question); force(options); force(name); force(.progress)
+  if (is.null(client)) client <- .tt_state$client
+  # Admit the question, and the columns a table of its results holds, before any record.
+  admitted <- .tt_admit(list(operation = "question",
+    question = .tt_definition(function_name, question, options),
+    columns = names(.tt_metadata(list())), suffixes = .tt_entry_suffixes), client)
+  definition <- jsonlite::fromJSON(admitted, simplifyVector = FALSE)
+  size <- if (is.data.frame(x)) nrow(x) else length(x)
+  # A filter asks for its kept and failed rows only; its declined records give no row.
+  ask <- function(records) paste0('{"operation":"ask","question":', admitted,
+    if (function_name == "filter") ',"kept_and_failed":true',
+    if (!is.null(name)) paste0(',"name":', .tt_context_json(name, "usage.argument")),
+    if (!is.null(records)) paste0(',"records":', records), "}")
+  if (size == 0L) {
+    # The library still judges the request, such as its name; with no client there is
+    # nothing to send and no key to need.
+    if (!is.null(client)) .tt_general(ask("[]"), .tt_pointer(client))
+    result <- .tt_frame(list(), function_name, definition)
+    if (function_name == "rank") attr(result, ".thinkthen_input_size") <- 0L
+    result$item <- .tt_subset(x, integer())
+    return(result)
+  }
+  if (is.null(client)) {
+    .tt_state$client <- tt_client()
+    client <- .tt_state$client
+  }
+  pointer <- .tt_pointer(client)
+  records <- .tt_records(x)
+  request <- ask(records$array)
+  if (isTRUE(getOption("thinkthen.verbose"))) message("ThinkThen ", function_name, " started")
+  if (isTRUE(.progress) && interactive()) progress <- cli::cli_progress_bar(total = size)
+  rows <- vector("list", size)
+  count <- 0L
+  run <- function() .tt_general(request, pointer, records$each, function(json) {
+    row <- jsonlite::fromJSON(json, simplifyVector = FALSE, bigint_as_char = TRUE)
+    # The caller's own id value, which JSON numbers cannot always carry exactly.
+    row["id"] <- list(if (is.null(row$id)) NULL else records$ids[[row$position]])
+    # The row as the library gave it travels with its source, for printing and saving.
+    attr(row$source, "json") <- json
+    count <<- count + 1L
+    rows[[count]] <<- row
+    if (isTRUE(getOption("thinkthen.verbose")) && row$status == "failed") {
+      message("ThinkThen failed at position ", row$position)
+    }
+    if (!is.null(progress)) cli::cli_progress_update(id = progress, inc = 1L)
   })
-  tryCatch({
-    force(question); force(options); force(name); force(.progress)
-    definition <- .tt_definition(function_name, question, options)
-    request <- .tt_native("r_prepare_request",
-      .tt_context_json(.tt_options(question = definition, name = name), "r_question_conversion_error"),
-      names(.tt_metadata(list())), .tt_entry_suffixes)
-    definition <- jsonlite::fromJSON(request$definition, simplifyVector = FALSE)
-    request <- request$value
-    size <- if (is.data.frame(x)) nrow(x) else length(x)
-    if (size == 0L) {
-      result <- .tt_frame(list(), function_name, definition)
-      if (function_name == "rank") attr(result, ".thinkthen_input_size") <- 0L
-      result$item <- .tt_subset(x, integer())
-      if (function_name == "filter") attr(result, ".thinkthen_kept") <- logical()
-      return(result)
-    }
-    if (is.null(client)) {
-      if (is.null(.tt_state$client)) .tt_state$client <- tt_client()
-      client <- .tt_state$client
-    }
-    if (!inherits(client, "tt_client")) .tt_r_error("`client` must be a tt_client.", "argument")
-    if (size > 2^53 - 1) .tt_native("r_question_conversion_error")
-    if (isTRUE(getOption("thinkthen.verbose"))) message("ThinkThen ", function_name, " started")
-    if (isTRUE(.progress) && interactive()) progress <- cli::cli_progress_bar(total = size)
-    prepared <- if (is.data.frame(x)) .tt_prepare_frame(x) else {
-      lapply(seq_len(size), function(position) .tt_prepare(x, position))
-    }
-    call <- .tt_native("r_open_finite", client, request, prepared)$value
-    rows <- vector("list", size)
-    kept <- logical(size)
-    count <- 0L
-    repeat {
-      event <- .tt_native("r_poll", call)
-      # Service pending interrupts after Rust has returned, before the next poll.
-      Sys.sleep(0)
-      if (event$event == "row") {
-        row <- jsonlite::fromJSON(event$json, simplifyVector = FALSE, bigint_as_char = TRUE)
-        row["id"] <- list(switch(event$id$kind, absent = NULL, string = event$id$text,
-                         signed = .tt_id_value(event$id$decimal, "signed"),
-                         unsigned = .tt_id_value(event$id$decimal, "unsigned")))
-        count <- count + 1L
-        rows[[count]] <- row
-        if (function_name == "filter") kept[[count]] <- event$kept
-        if (isTRUE(getOption("thinkthen.verbose")) && row$status == "failed") {
-          message("ThinkThen failed at position ", row$position)
-        }
-        if (!is.null(progress)) cli::cli_progress_update(id = progress, inc = 1L)
-      } else if (event$event == "finished") break
-    }
-    result <- .tt_frame(rows[seq_len(count)], function_name, definition)
-    if (function_name == "rank") attr(result, ".thinkthen_input_size") <- size
-    result$item <- .tt_subset(x, result$position)
-    if (function_name == "filter") attr(result, ".thinkthen_kept") <- kept[seq_len(count)]
-    result
-  }, interrupt = function(interrupt) .tt_native("r_cancel_release", call))
+  # A filter's failed records end it with one error, after their rows, which R reports itself.
+  if (function_name == "filter") tryCatch(run(), thinkthen_failed = function(error) NULL) else run()
+  result <- .tt_frame(rows[seq_len(count)], function_name, definition)
+  if (function_name == "rank") attr(result, ".thinkthen_input_size") <- size
+  result$item <- .tt_subset(x, result$position)
+  result
 }
 
 .tt_domain <- function(value, supplied, question) {
   typed <- inherits(question, "tt_question")
-  if (supplied && typed) .tt_native("r_question_conversion_error")
+  if (supplied && typed) .tt_layer_error("usage.argument")
   if (supplied) value else NULL
 }
 
@@ -72,21 +94,10 @@
 .tt_call <- function(x, verb, question, options, client, name, .progress, details, errors) {
   errors <- .tt_errors(errors)
   if (!is.logical(details) || length(details) != 1L || is.na(details)) {
-    .tt_r_error("`details` must be TRUE or FALSE.", "argument")
+    .tt_layer_error("usage.argument")
   }
   rows <- .tt_run(x, verb, question, options, client, name, .progress)
   if (details) rows else tt_answer(rows, errors = errors)
-}
-
-# Append host syntax after the shared engine's threshold refusal.
-.tt_filter_context <- function(code) {
-  tryCatch(force(code), thinkthen_usage_error = function(failure) {
-    if (identical(failure$code, "usage.threshold")) {
-      failure$message <- paste0(conditionMessage(failure),
-        " For not-sure results, use tt_decide(..., details = TRUE).")
-    }
-    stop(failure)
-  })
 }
 
 #' Return logical answers, or a details table carrying every state.
@@ -139,12 +150,13 @@ tt_score <- function(x, question, levels, ..., descriptions = NULL, field = NULL
 #' @export
 tt_filter <- function(x, question, ..., threshold = NULL, yes_means = NULL, no_means = NULL,
                       field = NULL, client = NULL, .progress = TRUE, name = NULL) {
-  rows <- .tt_filter_context(.tt_run(x, "filter", question,
+  rows <- .tt_run(x, "filter", question,
     .tt_options(threshold = threshold, yes_means = yes_means, no_means = no_means,
-      field = field, .dots = .tt_dots(...)), client, name, .progress))
-  kept <- .tt_subset(x, rows$position[attr(rows, ".thinkthen_kept", exact = TRUE)])
-  attr(rows, ".thinkthen_kept") <- NULL
-  .tt_report(rows, "error", kept, kept = kept)
+      field = field, .dots = .tt_dots(...)), client, name, .progress)
+  kept <- .tt_subset(x, rows$position[rows$status != "failed"])
+  failures <- .tt_failure_table(rows)
+  if (nrow(failures)) .tt_failed(failures, rows, "error", kept, rlang::current_env(), kept = kept)
+  kept
 }
 
 #' Return input-aligned ranks, or rank-ordered details with the caller's records.

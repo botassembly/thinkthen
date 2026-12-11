@@ -39,7 +39,7 @@ fn contextual(error: &str) -> bool {
                 })
     })
 }
-fn preview_name(value: &str) -> String {
+pub(crate) fn preview_name(value: &str) -> String {
     let mut preview: String = value.chars().take(48).collect();
     if value.chars().count() > 48 {
         preview.push('…');

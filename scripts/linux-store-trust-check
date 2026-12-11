@@ -15,7 +15,7 @@ NAME = 'container_system_store_is_used_and_extra_roots_preserve_it'
 if sys.platform != 'linux':
     sys.exit('system-store qualification requires native Linux')
 command = ['scripts/runtime-floor-build', 'cargo', 'test', '--offline', '--locked', '-p',
-           'thinkthen', '--no-default-features', '--features', 'native', '--test',
+           'thinkthen', '--no-default-features', '--features', 'layer', '--test',
            'transport_trust', '--no-run', '--message-format=json']
 result = subprocess.run(command, cwd=ROOT, text=True, encoding='utf-8',
                         stdout=subprocess.PIPE, check=True)

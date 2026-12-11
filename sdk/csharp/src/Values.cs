@@ -46,20 +46,6 @@ public enum Status
     /// <summary>Failed rowstatus value.</summary>
     Failed,
 }
-/// <summary>Groups shared engine errors by their cause.</summary>
-public enum ErrorFamily
-{
-    /// <summary>Usage errorfamily value.</summary>
-    Usage,
-    /// <summary>Record errorfamily value.</summary>
-    Record,
-    /// <summary>Backend errorfamily value.</summary>
-    Backend,
-    /// <summary>Local errorfamily value.</summary>
-    Local,
-    /// <summary>Internal errorfamily value.</summary>
-    Internal,
-}
 /// <summary>Identifies a token boundary within a recognized name.</summary>
 public enum BoundaryTag
 {
@@ -91,7 +77,7 @@ public sealed class ApiKey
 [JsonConverter(typeof(ThinkThenOptionsConverter))]
 public sealed class ThinkThenOptions
 {
-    /// <summary>Selects an explicit backend; null uses THINKTHEN_BACKEND or the engine default.</summary>
+    /// <summary>Selects an explicit backend; null lets the library choose.</summary>
     public Backend? Backend { get; set; }
     /// <summary>Selects the backend model; null uses its default.</summary>
     public string? Model { get; set; }
@@ -109,6 +95,8 @@ public sealed class ThinkThenOptions
     /// <summary>Gets the json value.</summary>
     [JsonIgnore]
     public JsonSerializerOptions Json { get; set; } = new();
+    // The settings as read from JSON, sent as read unless a property replaces a member.
+    internal System.Text.Json.Nodes.JsonObject? Read { get; init; }
     /// <inheritdoc/>
     public override string ToString() => nameof(ThinkThenOptions);
 }
@@ -268,33 +256,30 @@ public sealed class NoDetail { private NoDetail() { } }
 public abstract record Detail;
 /// <summary>Identifies the question, backend and model that produced a row.</summary>
 public sealed record Source(string QuestionIdentity, Backend Backend, string Model, string? Name = null);
-/// <summary>An engine error with its stable code, message and optional HTTP status.</summary>
-public sealed record RowError(ErrorCode ErrorCode, string Message, int? HttpStatus = null)
+/// <summary>An error the library reported: its stable code, its message and optional HTTP status.</summary>
+public sealed record RowError(string Code, string Message, int? HttpStatus = null)
 {
-    /// <summary>Gets the canonical string error code from the shared engine registry.</summary>
-    [JsonIgnore]
-    public string Code => Contract.CodeName((int)ErrorCode) ?? throw Json.Abi();
     /// <summary>Gets the host exception that caused conversion to fail.</summary>
     [JsonIgnore]
     public Exception? Cause { get; init; }
 }
-/// <summary>Signals a shared engine or record failure.</summary>
+/// <summary>An error from ThinkThen. Its type is one of the library's error classes; <see cref="Code"/> is the library's stable code.</summary>
 public class ThinkThenException : Exception
 {
-    /// <summary>Provides ErrorCode.</summary>
-    public ErrorCode ErrorCode { get; }
-    /// <summary>Provides Code.</summary>
-    public string Code => Contract.CodeName((int)ErrorCode) ?? throw Json.Abi();
-    /// <summary>Provides HttpStatus.</summary>
+    /// <summary>The library's stable error code, such as "usage.question"; empty when the library could not be loaded.</summary>
+    public string Code { get; }
+    /// <summary>The backend's HTTP status, when it sent one.</summary>
     public int? HttpStatus { get; }
     internal ThinkThenException(RowError error, Exception? cause = null) : base(error.Message,cause)
-    { ErrorCode=error.ErrorCode; HttpStatus=error.HttpStatus; }
+    { Code=error.Code; HttpStatus=error.HttpStatus; }
 }
-/// <summary>A mistake in a call.</summary>
+/// <summary>The caller's mistake: fix the question, the arguments or the input.</summary>
 public sealed class UsageException : ThinkThenException { internal UsageException(RowError error, Exception? cause=null) : base(error,cause) {} }
-/// <summary>The client could not start.</summary>
+/// <summary>A set-up problem: the key, the library or the local machine.</summary>
 public sealed class SetupException : ThinkThenException { internal SetupException(RowError error, Exception? cause=null) : base(error,cause) {} }
-/// <summary>An internal execution failure.</summary>
+/// <summary>The backend failed, refused or answered badly.</summary>
+public sealed class BackendException : ThinkThenException { internal BackendException(RowError error, Exception? cause=null) : base(error,cause) {} }
+/// <summary>A fault in ThinkThen.</summary>
 public sealed class InternalException : ThinkThenException { internal InternalException(RowError error, Exception? cause=null) : base(error,cause) {} }
 /// <summary>An optional string or exact integer record identifier.</summary>
 public abstract record RecordId

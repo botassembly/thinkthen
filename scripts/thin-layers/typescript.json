@@ -1,0 +1,25 @@
+{
+  "about": "TypeScript's thin-layer rules, for scripts/thin-layer-check. TypeScript's own Rust crate calls the core directly, so its native names are what that crate registers with Node, not C functions. Its tests are outside the rules.",
+  "sources": ["sdk/typescript/*.js", "sdk/typescript/native/src/**/*.rs"],
+  "registry": {
+    "file": "sdk/typescript/native/src/lib.rs",
+    "pattern": "(?m)^#\\[napi[^\\]]*\\]\\n(?:#\\[[^\\]]*\\]\\n)*pub (?:fn|struct) (\\w+)"
+  },
+  "native": {
+    "call": "the general call for an operation that needs no client",
+    "layer_error": "the error a layer raises itself, worded by the core",
+    "row_text": "a row's text, printed by the core from the row's JSON",
+    "NativeClient": "a client, with the general call on it",
+    "NativeCall": "an open general call: read the next result, send a record, end input, cancel, close"
+  },
+  "layer_error_codes": {
+    "usage.closed": "asked of layerError for a call on a closed client",
+    "usage.settings": "asked of layerError for options JavaScript cannot write as JSON",
+    "usage.question": "asked of layerError for a question JavaScript cannot write as JSON",
+    "usage.argument": "asked of layerError for a general call's request JavaScript cannot write as JSON",
+    "usage.record-kind": "asked of layerError for a collection given to a one-record call, or a string given as records",
+    "usage.abi": "asked of layerError for a native module built for another interface major version",
+    "local.cancelled": "asked of layerError when an AbortSignal stops a call",
+    "local.io": "raised by the layer itself when the native module cannot load, before there is a core to ask"
+  }
+}

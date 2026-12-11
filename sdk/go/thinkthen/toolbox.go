@@ -2,310 +2,303 @@
 
 package thinkthen
 
-import "sort"
+import (
+	"bytes"
+	"encoding/json"
+	"sort"
+)
 
-// Toolbox holds named saved questions.
-type Toolbox struct{ entries map[string]question }
+// Toolbox holds named saved questions, each as the library's question JSON.
+type Toolbox struct{ entries map[string]json.RawMessage }
 
+// NewToolbox keeps a copy of the named questions.
 func NewToolbox(entries map[string]Question) Toolbox {
-	out := make(map[string]question, len(entries))
-	for k, v := range entries {
-		out[k] = snapshot(v)
+	out := make(map[string]json.RawMessage, len(entries))
+	for name, q := range entries {
+		fields, err := snapshot(q).questionJSON()
+		if err == nil {
+			out[name], err = json.Marshal(fields)
+		}
+		if err != nil {
+			out[name] = nil
+		}
 	}
 	return Toolbox{out}
 }
-func sortedQuestions(q map[string]question) []string {
-	names := make([]string, 0, len(q))
-	for n := range q {
-		names = append(names, n)
+
+// selectQuestion asks the library for the named question of function, so a
+// missing name or another function is refused in the library's own words.
+func selectQuestion[Q Question](t Toolbox, name string, function Function) (Q, error) {
+	var zero Q
+	saved, err := t.selected(name, function)
+	if err != nil {
+		return zero, err
 	}
-	sort.Strings(names)
-	return names
-}
-func (t Toolbox) selectQuestion(name string, function Function) (question, error) {
-	q, ok := t.entries[name]
+	var question savedQuestion
+	if json.Unmarshal(saved, &question) != nil {
+		return zero, layerError("usage.question", "")
+	}
+	typed, ok := question.typed().(Q)
 	if !ok {
-		return question{}, &Error{code: CodeUsageName, message: "toolbox entry not found: " + name}
+		return zero, layerError("usage.question", "")
 	}
-	if q.function != function {
-		return question{}, &Error{code: CodeUsageFunction, message: "toolbox entry has a different function: " + name}
-	}
-	return q, nil
+	return typed, nil
 }
+
+// selected runs the toolbox operation's select on the questions Go can write as JSON;
+// an empty function selects the question of any function.
+func (t Toolbox) selected(name string, function Function) (json.RawMessage, error) {
+	if raw, ok := t.entries[name]; ok && raw == nil {
+		return nil, layerError("usage.question", "")
+	}
+	entries := make(map[string]json.RawMessage, len(t.entries))
+	for entry, raw := range t.entries {
+		if raw != nil {
+			entries[entry] = raw
+		}
+	}
+	selection := map[string]any{"name": name}
+	if function != "" {
+		selection["function"] = function
+	}
+	saved, err := toolboxOperation(map[string]any{"questions": entries, "save": false, "select": selection})
+	if err != nil {
+		return nil, err
+	}
+	return saved.Questions[name], nil
+}
+
+// Decide selects a saved decide question.
 func (t Toolbox) Decide(name string) (DecideQuestion, error) {
-	q, err := t.selectQuestion(name, FunctionDecide)
-	if err != nil {
-		return DecideQuestion{}, err
-	}
-	v := DecideQuestion{}
-	v.Question = q.text
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	if q.yesMeans != nil {
-		v.YesMeans = *q.yesMeans
-	}
-	if q.noMeans != nil {
-		v.NoMeans = *q.noMeans
-	}
-	if q.threshold.kind == 1 {
-		v.Threshold = Cutoff(q.threshold.low)
-	} else if q.threshold.kind == 2 {
-		v.Threshold = Band(q.threshold.low, q.threshold.high)
-	}
-	return v, nil
+	return selectQuestion[DecideQuestion](t, name, FunctionDecide)
 }
+
+// Choose selects a saved choose question with its choices as C.
 func (t Toolbox) Choose[C ~string](name string) (ChooseQuestion[C], error) {
-	q, err := t.selectQuestion(name, FunctionChoose)
-	if err != nil {
-		return ChooseQuestion[C]{}, err
-	}
-	v := ChooseQuestion[C]{}
-	v.Question = q.text
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	if q.threshold.kind == 1 {
-		v.Threshold = Cutoff(q.threshold.low)
-	}
-	v.Choices = make([]C, len(q.domain))
-	for i, value := range q.domain {
-		v.Choices[i] = C(value)
-	}
-	if q.descriptions != nil {
-		v.Descriptions = make(map[C]string, len(q.descriptions))
-		for key, value := range q.descriptions {
-			v.Descriptions[C(key)] = value
-		}
-	}
-	return v, nil
+	q, err := selectQuestion[ChooseQuestion[string]](t, name, FunctionChoose)
+	return ChooseQuestion[C]{q.Question, q.Field, q.Name, q.Threshold, retype[C](q.Choices), retypeKeys[C](q.Descriptions)}, err
 }
+
+// Tag selects a saved tag question with its labels as C.
 func (t Toolbox) Tag[C ~string](name string) (TagQuestion[C], error) {
-	q, err := t.selectQuestion(name, FunctionTag)
-	if err != nil {
-		return TagQuestion[C]{}, err
-	}
-	v := TagQuestion[C]{}
-	v.Question = q.text
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	if q.threshold.kind == 1 {
-		v.Threshold = Cutoff(q.threshold.low)
-	}
-	v.Labels = make([]C, len(q.domain))
-	for i, value := range q.domain {
-		v.Labels[i] = C(value)
-	}
-	if q.descriptions != nil {
-		v.Descriptions = make(map[C]string, len(q.descriptions))
-		for key, value := range q.descriptions {
-			v.Descriptions[C(key)] = value
-		}
-	}
-	return v, nil
+	q, err := selectQuestion[TagQuestion[string]](t, name, FunctionTag)
+	return TagQuestion[C]{q.Question, q.Field, q.Name, q.Threshold, retype[C](q.Labels), retypeKeys[C](q.Descriptions)}, err
 }
+
+// Score selects a saved score question with its levels as C.
 func (t Toolbox) Score[C ~string](name string) (ScoreQuestion[C], error) {
-	q, err := t.selectQuestion(name, FunctionScore)
-	if err != nil {
-		return ScoreQuestion[C]{}, err
-	}
-	v := ScoreQuestion[C]{}
-	v.Question = q.text
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	v.Levels = make([]C, len(q.domain))
-	for i, value := range q.domain {
-		v.Levels[i] = C(value)
-	}
-	if q.descriptions != nil {
-		v.Descriptions = make(map[C]string, len(q.descriptions))
-		for key, value := range q.descriptions {
-			v.Descriptions[C(key)] = value
-		}
-	}
-	return v, nil
+	q, err := selectQuestion[ScoreQuestion[string]](t, name, FunctionScore)
+	return ScoreQuestion[C]{q.Question, q.Field, q.Name, retype[C](q.Levels), retypeKeys[C](q.Descriptions)}, err
 }
+
+// Filter selects a saved filter question.
 func (t Toolbox) Filter(name string) (FilterQuestion, error) {
-	q, err := t.selectQuestion(name, FunctionFilter)
-	if err != nil {
-		return FilterQuestion{}, err
-	}
-	v := FilterQuestion{}
-	v.Question = q.text
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	if q.yesMeans != nil {
-		v.YesMeans = *q.yesMeans
-	}
-	if q.noMeans != nil {
-		v.NoMeans = *q.noMeans
-	}
-	if q.threshold.kind == 1 {
-		v.Threshold = Cutoff(q.threshold.low)
-	}
-	return v, nil
+	return selectQuestion[FilterQuestion](t, name, FunctionFilter)
 }
+
+// Rank selects a saved rank question with its levels as C.
 func (t Toolbox) Rank[C ~string](name string) (RankQuestion[C], error) {
-	q, err := t.selectQuestion(name, FunctionRank)
-	if err != nil {
-		return RankQuestion[C]{}, err
-	}
-	v := RankQuestion[C]{}
-	v.Question = q.text
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	v.Levels = make([]C, len(q.domain))
-	for i, value := range q.domain {
-		v.Levels[i] = C(value)
-	}
-	if q.descriptions != nil {
-		v.Descriptions = make(map[C]string, len(q.descriptions))
-		for key, value := range q.descriptions {
-			v.Descriptions[C(key)] = value
-		}
-	}
-	if q.top != nil {
-		v.Top = *q.top
-	}
-	return v, nil
+	q, err := selectQuestion[RankQuestion[string]](t, name, FunctionRank)
+	return RankQuestion[C]{q.Question, q.Field, q.Name, retype[C](q.Levels), retypeKeys[C](q.Descriptions), q.Top}, err
 }
+
+// Find selects a saved find question.
 func (t Toolbox) Find(name string) (FindQuestion, error) {
-	q, err := t.selectQuestion(name, FunctionFind)
-	if err != nil {
-		return FindQuestion{}, err
-	}
-	v := FindQuestion{}
-	v.Question = q.text
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	if q.threshold.kind == 1 {
-		v.Threshold = Cutoff(q.threshold.low)
-	}
-	return v, nil
+	return selectQuestion[FindQuestion](t, name, FunctionFind)
 }
+
+// Recognize selects a saved recognize question.
 func (t Toolbox) Recognize(name string) (RecognizeQuestion, error) {
-	q, err := t.selectQuestion(name, FunctionRecognize)
-	if err != nil {
-		return RecognizeQuestion{}, err
-	}
-	v := RecognizeQuestion{}
-	if q.field != nil {
-		v.Field = *q.field
-	}
-	if q.name != nil {
-		v.Name = *q.name
-	}
-	v.Kinds = make([]string, len(q.domain))
-	for i, value := range q.domain {
-		v.Kinds[i] = string(value)
-	}
-	if q.threshold.kind == 1 {
-		v.Threshold = Cutoff(q.threshold.low)
-	}
-	return v, nil
+	return selectQuestion[RecognizeQuestion](t, name, FunctionRecognize)
 }
+
+// Relate selects a saved relate question.
 func (t Toolbox) Relate(name string) (RelateQuestion, error) {
-	q, err := t.selectQuestion(name, FunctionRelate)
-	if err != nil {
-		return RelateQuestion{}, err
+	return selectQuestion[RelateQuestion](t, name, FunctionRelate)
+}
+
+func retype[C ~string](values []string) []C {
+	if values == nil {
+		return nil
 	}
-	v := RelateQuestion{}
-	if q.field != nil {
-		v.Field = *q.field
+	out := make([]C, len(values))
+	for i, value := range values {
+		out[i] = C(value)
 	}
-	if q.name != nil {
-		v.Name = *q.name
+	return out
+}
+
+func retypeKeys[C ~string](values map[string]string) map[C]string {
+	if values == nil {
+		return nil
 	}
-	v.Rules = copyRules(q.rules)
-	if q.threshold.kind == 1 {
-		v.Threshold = Cutoff(q.threshold.low)
+	out := make(map[C]string, len(values))
+	for key, value := range values {
+		out[C(key)] = value
 	}
-	return v, nil
+	return out
 }
 
 // Questions returns an independent map of toolbox definitions.
 func (t Toolbox) Questions() map[string]Question {
 	out := make(map[string]Question, len(t.entries))
-	for name, q := range t.entries {
-		switch q.function {
-		case FunctionDecide:
-			v, _ := t.Decide(name)
-			out[name] = v
-		case FunctionChoose:
-			v, _ := t.Choose[string](name)
-			out[name] = v
-		case FunctionTag:
-			v, _ := t.Tag[string](name)
-			out[name] = v
-		case FunctionScore:
-			v, _ := t.Score[string](name)
-			out[name] = v
-		case FunctionRank:
-			v, _ := t.Rank[string](name)
-			out[name] = v
-		case FunctionFilter:
-			v, _ := t.Filter(name)
-			out[name] = v
-		case FunctionFind:
-			v, _ := t.Find(name)
-			out[name] = v
-		case FunctionRecognize:
-			v, _ := t.Recognize(name)
-			out[name] = v
-		case FunctionRelate:
-			v, _ := t.Relate(name)
-			out[name] = v
+	for name, raw := range t.entries {
+		var saved savedQuestion
+		if json.Unmarshal(raw, &saved) == nil {
+			out[name] = saved.typed()
 		}
 	}
 	return out
 }
 
-type annotationDefinition struct{ value question }
+// annotationEntry is a saved question inside an annotation form, sent as it was saved.
+type annotationEntry struct{ raw json.RawMessage }
 
-func (v annotationDefinition) annotationQuestion()  {}
-func (v annotationDefinition) definition() question { return v.value }
+func (v annotationEntry) annotationQuestion() {}
+func (v annotationEntry) definition() question {
+	decoder := json.NewDecoder(bytes.NewReader(v.raw))
+	decoder.UseNumber()
+	var fields map[string]any
+	if decoder.Decode(&fields) != nil {
+		return question{invalid: true}
+	}
+	return question{fields: fields}
+}
 
-// Annotate selects saved questions as one annotation form.
+// Annotate selects saved questions, every one when no names are given, as one annotation form.
 func (t Toolbox) Annotate(names ...string) (AnnotateQuestion, error) {
 	if len(names) == 0 {
-		names = sortedQuestions(t.entries)
+		for name := range t.entries {
+			names = append(names, name)
+		}
+		sort.Strings(names)
 	}
 	children := make(map[string]AnnotationQuestion, len(names))
 	for _, name := range names {
-		q, ok := t.entries[name]
+		raw, ok := t.entries[name]
 		if !ok {
-			return AnnotateQuestion{}, &Error{code: CodeUsageName, message: "toolbox entry not found: " + name}
+			// Selecting by name alone, the library refuses the missing name.
+			_, err := t.selected(name, "")
+			return AnnotateQuestion{}, err
 		}
-		if q.function == FunctionRank || q.function == FunctionFilter {
-			return AnnotateQuestion{}, &Error{code: CodeUsageQuestion, message: "collection question cannot be an annotation entry: " + name}
-		}
-		children[name] = annotationDefinition{q}
+		children[name] = annotationEntry{raw}
 	}
 	return AnnotateQuestion{Questions: children}, nil
+}
+
+// ParseToolbox admits saved question entries through the library.
+func ParseToolbox(data []byte) (Toolbox, error) {
+	saved, err := toolboxOperation(map[string]any{"saved": string(data)})
+	if err != nil {
+		return Toolbox{}, err
+	}
+	return Toolbox{saved.Questions}, nil
+}
+
+// MarshalJSON saves named questions as the library saves them.
+func (t Toolbox) MarshalJSON() ([]byte, error) {
+	for _, raw := range t.entries {
+		if raw == nil {
+			return nil, layerError("usage.question", "")
+		}
+	}
+	entries := t.entries
+	if entries == nil {
+		// The zero Toolbox holds no questions, written as an empty object, not null.
+		entries = map[string]json.RawMessage{}
+	}
+	saved, err := toolboxOperation(map[string]any{"questions": entries})
+	if err != nil {
+		return nil, err
+	}
+	return []byte(saved.Saved), nil
+}
+
+// UnmarshalJSON replaces the toolbox only after the library admits it.
+func (t *Toolbox) UnmarshalJSON(data []byte) error {
+	value, err := ParseToolbox(data)
+	if err == nil {
+		*t = value
+	}
+	return err
+}
+
+// savedQuestion reads one question the library admitted and saved.
+type savedQuestion struct {
+	Function  Function
+	Question  string
+	Choices   []answerOption
+	Labels    []answerOption
+	Levels    []answerOption
+	Kinds     []string
+	Rules     []RelationRule
+	Threshold json.RawMessage
+	Field     string
+	Top       int
+	YesMeans  string `json:"yes_means"`
+	NoMeans   string `json:"no_means"`
+}
+
+func (s savedQuestion) typed() Question {
+	var cut Cut
+	var threshold Threshold
+	var band struct{ Low, High float64 }
+	if json.Unmarshal(s.Threshold, &cut.value) == nil {
+		cut.set = true
+		threshold = cut
+	} else if json.Unmarshal(s.Threshold, &band) == nil && len(s.Threshold) > 0 {
+		threshold = Band(band.Low, band.High)
+	}
+	switch s.Function {
+	case FunctionDecide:
+		return DecideQuestion{s.Question, s.Field, "", s.YesMeans, s.NoMeans, threshold}
+	case FunctionChoose:
+		choices, descriptions := optionDomain(s.Choices)
+		return ChooseQuestion[string]{s.Question, s.Field, "", cut, choices, descriptions}
+	case FunctionTag:
+		labels, descriptions := optionDomain(s.Labels)
+		return TagQuestion[string]{s.Question, s.Field, "", cut, labels, descriptions}
+	case FunctionScore:
+		levels, descriptions := optionDomain(s.Levels)
+		return ScoreQuestion[string]{s.Question, s.Field, "", levels, descriptions}
+	case FunctionFilter:
+		return FilterQuestion{s.Question, s.Field, "", s.YesMeans, s.NoMeans, cut}
+	case FunctionRank:
+		levels, descriptions := optionDomain(s.Levels)
+		return RankQuestion[string]{s.Question, s.Field, "", levels, descriptions, s.Top}
+	case FunctionFind:
+		return FindQuestion{s.Question, s.Field, "", cut}
+	case FunctionRecognize:
+		return RecognizeQuestion{cut, s.Field, "", s.Kinds}
+	}
+	return RelateQuestion{cut, s.Field, "", s.Rules}
+}
+
+// answerOption is a saved answer name, alone or with its description.
+type answerOption struct {
+	Name        string
+	Description *string
+}
+
+func (v *answerOption) UnmarshalJSON(data []byte) error {
+	if err := json.Unmarshal(data, &v.Name); err == nil {
+		return nil
+	}
+	type option answerOption
+	return json.Unmarshal(data, (*option)(v))
+}
+
+func optionDomain(values []answerOption) ([]string, map[string]string) {
+	names := make([]string, len(values))
+	var descriptions map[string]string
+	for i, value := range values {
+		names[i] = value.Name
+		if value.Description != nil {
+			if descriptions == nil {
+				descriptions = make(map[string]string)
+			}
+			descriptions[value.Name] = *value.Description
+		}
+	}
+	return names, descriptions
 }

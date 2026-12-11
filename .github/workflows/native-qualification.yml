@@ -18,7 +18,7 @@ jobs:
     timeout-minutes: 180
     permissions: {contents: read}
     env:
-      PM_JOB: release-${{ github.run_id }}
+      RELAY_JOB_ID: release-${{ github.run_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         id: checkout
@@ -54,56 +54,14 @@ jobs:
           export THINKTHEN_FLOOR_IMAGE
           echo "floor_image=$THINKTHEN_FLOOR_IMAGE" >> "$GITHUB_OUTPUT"
           echo "THINKTHEN_FLOOR_IMAGE=$THINKTHEN_FLOOR_IMAGE" >> "$GITHUB_ENV"
-      - name: Prepare Linux gate native inputs
-        if: always() && steps.floor.outcome == 'success'
+      # scripts/postgres-gate links its production package against this archive
+      # (scripts/postgres-package reads it from the path native-prepare prints).
+      - name: Build the Linux native archive
         id: native
+        if: always() && steps.floor.outcome == 'success'
         run: |
           . scripts/native-tools-env
-          native=$(scripts/native-prepare)
-          test ! -L gate-assets
-          mkdir -p gate-assets
-          test -O gate-assets
-          pair=$(mktemp)
-          trap 'rm -f "$pair"' EXIT
-          scripts/native-pair export "$pair"
-          python3 - "$native" "$pair" <<'PYTHON'
-          import hashlib
-          import json
-          import os
-          from pathlib import Path
-          import shutil
-          import sys
-          source, pair = map(Path, sys.argv[1:])
-          manifest = json.loads(pair.read_text())
-          root = Path('gate-assets')
-          files = {root / 'pair.json': pair,
-                   **{root / 'assets' / name: source / name for name in manifest['assets']}}
-          # Check every reserved path before touching caller-owned contents.
-          for destination, origin in files.items():
-              for parent in destination.parents:
-                  if parent == Path('.'):
-                      break
-                  if parent.is_symlink() or (parent.exists() and
-                          (not parent.is_dir() or parent.stat().st_uid != os.geteuid())):
-                      sys.exit('unsafe native gate asset directory: ' + str(parent))
-              if destination.is_symlink() or (destination.exists() and
-                      (not destination.is_file() or destination.stat().st_uid != os.geteuid())):
-                  sys.exit('unsafe native gate asset file: ' + str(destination))
-              if destination.exists():
-                  matches = (json.loads(destination.read_text()) == manifest if destination.name == 'pair.json'
-                             else destination.read_bytes() == origin.read_bytes())
-                  if not matches:
-                      sys.exit('native gate asset conflicts with prepared pair: ' + str(destination))
-          for name, checksum in manifest['assets'].items():
-              if hashlib.sha256((source / name).read_bytes()).hexdigest() != checksum:
-                  sys.exit('native gate asset hash differs: ' + name)
-          for destination, origin in files.items():
-              destination.parent.mkdir(parents=True, exist_ok=True)
-              if not destination.exists():
-                  shutil.copy2(origin, destination)
-          with open(os.environ['GITHUB_OUTPUT'], 'a') as output:
-              output.write('asset_paths<<ASSET_PATHS\n' + '\n'.join(map(str, files)) + '\nASSET_PATHS\n')
-          PYTHON
+          scripts/native-prepare
       - name: Prepare PostgreSQL inputs
         id: prepare-postgresql-inputs
         if: always()
@@ -138,15 +96,6 @@ jobs:
         run: |
           . scripts/native-tools-env
           scripts/runtime-floor-build python3 scripts/linux-binding-gate --cli
-      # Workflow artifacts transport gate inputs; they are never release assets.
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        id: upload-artifact-gate-linux-x86-64
-        with:
-          name: gate-linux-x86_64
-          path: ${{ steps.native.outputs.asset_paths }}
-          if-no-files-found: error
-          retention-days: 7
-
       - name: Report every qualification failure
         if: always()
         env:
@@ -158,7 +107,7 @@ jobs:
     timeout-minutes: 180
     permissions: {contents: read}
     env:
-      PM_JOB: release-${{ github.run_id }}
+      RELAY_JOB_ID: release-${{ github.run_id }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
         id: checkout
@@ -195,7 +144,7 @@ jobs:
         # The previous preparation took 22m22 of this job's 180m budget.
         # The gate bounds each stage at one hour; landing gates on a local Mac took 630 to 1690 s.
         timeout-minutes: 150
-        run: scripts/interface-source-gate --shared-abi
+        run: scripts/interface-source-gate --release
 
       - name: Report every qualification failure
         if: always()
@@ -210,7 +159,7 @@ jobs:
     permissions: {contents: read}
     env:
       PYTHONUTF8: '1'
-      PM_JOB: release-${{ github.run_id }}
+      RELAY_JOB_ID: release-${{ github.run_id }}
     defaults: {run: {shell: bash}}
     steps:
       - name: Preserve source bytes on Windows
@@ -381,7 +330,7 @@ jobs:
         id: prepare-runtime-only-linux-qualification-images
         if: always() && startsWith(matrix.target, 'linux-')
         env:
-          PM_JOB: release-${{ github.run_id }}
+          RELAY_JOB_ID: release-${{ github.run_id }}
         run: scripts/qualification-linux --prepare
       - name: Build and check installed packages against the stub
         id: build-and-check-installed-packages-against-the-stub
@@ -479,7 +428,7 @@ jobs:
         id: prepare-runtime-only-linux-qualification-images
         if: always() && startsWith(matrix.target, 'linux-')
         env:
-          PM_JOB: release-${{ github.run_id }}
+          RELAY_JOB_ID: release-${{ github.run_id }}
         run: scripts/qualification-linux --prepare
       - name: Build and check installed packages against the stub
         id: build-and-check-installed-packages-against-the-stub
@@ -633,7 +582,7 @@ jobs:
           Remove-Item Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
           cargo fetch --locked --target x86_64-pc-windows-msvc
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cargo test --offline --locked --target x86_64-pc-windows-msvc -p thinkthen --no-default-features --features native --test transport_trust -- --nocapture
+          cargo test --offline --locked --target x86_64-pc-windows-msvc -p thinkthen --no-default-features --features layer --test transport_trust -- --nocapture
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Prove Windows command cancellation and file cleanup
         id: windows-cli

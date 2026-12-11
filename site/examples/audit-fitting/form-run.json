@@ -1,0 +1,86 @@
+{
+  "version": 1,
+  "question": {
+    "function": "annotate",
+    "questions": {
+      "main": {
+        "function": "decide",
+        "question": "Does this message concern an ATM, an attempted or completed cash withdrawal, or cash dispensed by a machine? Include ATM availability and swallowed cards. Exclude transfers, card purchases, and cash deposits."
+      },
+      "cash_withdrawal": {
+        "function": "decide",
+        "question": "Does the customer mention withdrawing cash, trying to withdraw cash, or an unexplained cash withdrawal?"
+      },
+      "atm_machine": {
+        "function": "decide",
+        "question": "Does the customer mention an ATM or cash machine?"
+      },
+      "retained_card": {
+        "function": "decide",
+        "question": "Does the message say a machine kept or swallowed a card?"
+      },
+      "cash_amount": {
+        "function": "decide",
+        "question": "Is missing cash or an incorrect amount of dispensed cash the issue?"
+      },
+      "withdrawal_status": {
+        "function": "decide",
+        "question": "Is a cash withdrawal described as pending, refused, or not recognized?"
+      },
+      "withdrawal_fee": {
+        "function": "decide",
+        "question": "Is the question about a fee or exchange rate on a cash withdrawal?"
+      },
+      "atm_support": {
+        "function": "decide",
+        "question": "Does the customer ask where, whether, or how to use an ATM or cash machine?"
+      },
+      "other_transaction": {
+        "function": "decide",
+        "question": "Is the transaction described only as a merchant purchase, transfer, top-up, or cash deposit?"
+      }
+    },
+    "field": "/text"
+  },
+  "name": null,
+  "question_identity": "efa4a8402cc43d92309472afd0ebd09fb3c7ae039529814683c6bd147c0b44a4",
+  "backend": "systemone",
+  "model": "audit-fixture-1.0.0",
+  "function": "annotate",
+  "input_representation": "jsonl/text",
+  "offset_unit": "code_points",
+  "expected_cases": [
+    "train/8343",
+    "train/5025",
+    "train/758",
+    "train/2479",
+    "train/9366",
+    "train/9427",
+    "train/9491",
+    "train/8317",
+    "train/8706",
+    "train/2329",
+    "train/1754",
+    "train/8491",
+    "train/9098",
+    "train/4301",
+    "train/627",
+    "train/254",
+    "test/211",
+    "test/238",
+    "test/789",
+    "test/207",
+    "test/205",
+    "test/201",
+    "test/219",
+    "test/770",
+    "test/2138",
+    "test/1242",
+    "test/1266",
+    "test/530",
+    "test/1277",
+    "test/382",
+    "test/526",
+    "test/1262"
+  ]
+}

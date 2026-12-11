@@ -11,7 +11,7 @@ import threading
 import time
 
 consumer, loopback = sys.argv[1:]
-names = ('PATH', 'HOME', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP')
+names = ('PATH', 'HOME', 'XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME', 'SYSTEMROOT', 'TMPDIR', 'TEMP', 'TMP')
 env = {name: os.environ[name] for name in names if name in os.environ}
 
 def line(stream, timeout=30):
@@ -42,7 +42,37 @@ def command(server, text, timeout=30):
 with tempfile.TemporaryDirectory(prefix='thinkthen-cpp-network-') as temporary:
     case = Path(temporary) / 'choose.json'
     case.write_text(json.dumps({'replies':[{'distribution':{'billing':0.7000000000000001,'shipping':0.29999999999999993}}]}))
+    cases = {}
+    for name, replies in (('decide', [{'probability': 0.9}]),
+                          ('refused', [{'status': 401, 'body': {'message': 'rejected key'}}]),
+                          ('keep', [{'contains': 'keep', 'probability': 0.9}, {'probability': 0.1}]),
+                          ('unavailable', [{'status': 503, 'body': {'message': 'unavailable'}}])):
+        cases[name] = Path(temporary) / (name + '.json')
+        cases[name].write_text(json.dumps({'replies': replies}))
     for backend in ('systemone', 'openai'):
+        for mode in ('slow-reader', 'slow-source'):
+            with fixture(cases['decide']) as (server, url):
+                subprocess.run([consumer, mode, backend, url], env=env, check=True, timeout=60)
+                assert command(server, 'count') == '10', (mode, backend)
+        with fixture(cases['refused']) as (server, url):
+            subprocess.run([consumer, 'classes', backend, url], env=env, check=True, timeout=30)
+        with fixture(cases['keep']) as (server, url):
+            subprocess.run([consumer, 'declined', backend, url], env=env, check=True, timeout=30)
+        with fixture('--held', 'headers') as (server, url):
+            subprocess.run([consumer, 'other-work', backend, url], env=env, check=True, timeout=30)
+        with fixture(cases['unavailable']) as (server, url):
+            subprocess.run([consumer, 'filter-failure', backend, url], env=env, check=True, timeout=30)
+        with fixture('--held', 'headers') as (server, url):
+            with subprocess.Popen([consumer, 'close-waiting', backend, url], stdin=subprocess.PIPE, text=True, env=env) as child:
+                try:
+                    assert command(server, 'arrived') == 'arrived'
+                    child.stdin.write('c')
+                    child.stdin.flush()
+                    assert child.wait(timeout=30) == 0
+                finally:
+                    if child.poll() is None:
+                        child.kill()
+                        child.wait(timeout=30)
         with fixture(case) as (server, url):
             subprocess.run([consumer, 'projection', backend, url], env=env, check=True, timeout=30)
             assert command(server, 'count') == '1'
@@ -77,4 +107,4 @@ with tempfile.TemporaryDirectory(prefix='thinkthen-cpp-network-') as temporary:
                         if child.poll() is None:
                             child.kill()
                             child.wait(timeout=30)
-print('installed C++: projection, failed streams and bounded cancellation pass on both wires')
+print('installed C++: projection, failed streams, slow readers, error classes, held records, filter failures, other work, closing while waiting and bounded cancellation pass on both wires')

@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
+#[cfg(not(target_os = "macos"))]
 use socket2::{Domain, Protocol, Socket, Type};
 
 /// The API key tests send. Output must never show it.
@@ -25,19 +26,29 @@ pub fn listener() -> std::io::Result<TcpListener> {
     TcpListener::bind("127.0.0.1:0")
 }
 
-/// An unavailable backend whose TCP port stays reserved until it is dropped.
+/// An unavailable backend: every connection to it fails at once.
+///
+/// Linux refuses a connection to a bound port that does not listen, so the
+/// port stays reserved until this is dropped. Darwin keeps such a port silent
+/// until the client's attempt times out, so there a server resets each
+/// connection as soon as its request arrives.
 #[derive(Debug)]
 pub struct UnavailableBackend {
+    #[cfg(not(target_os = "macos"))]
     _reservation: Socket,
+    #[cfg(target_os = "macos")]
+    _resetting: Loopback,
     base: String,
 }
 
 impl UnavailableBackend {
-    /// Reserve a loopback TCP port without listening for connections.
+    /// Reserve a loopback TCP port without listening for connections, or on
+    /// Darwin start a server that resets each connection.
     ///
     /// # Errors
     ///
     /// When the socket cannot be created, bound or inspected.
+    #[cfg(not(target_os = "macos"))]
     pub fn new() -> std::io::Result<Self> {
         let socket = Socket::new(Domain::IPV4, Type::STREAM, Some(Protocol::TCP))?;
         let address = std::net::SocketAddrV4::new(std::net::Ipv4Addr::LOCALHOST, 0);
@@ -51,7 +62,22 @@ impl UnavailableBackend {
         })
     }
 
-    /// The base URL that refuses connections while this fixture is held.
+    /// Reserve a loopback TCP port without listening for connections, or on
+    /// Darwin start a server that resets each connection.
+    ///
+    /// # Errors
+    ///
+    /// When no loopback port can be bound.
+    #[cfg(target_os = "macos")]
+    pub fn new() -> std::io::Result<Self> {
+        let (server, _, _) = Loopback::holding(HeldReply::Reset)?;
+        Ok(Self {
+            base: server.base().to_owned(),
+            _resetting: server,
+        })
+    }
+
+    /// The base URL whose connections fail while this fixture is held.
     #[must_use]
     pub fn base(&self) -> &str {
         &self.base

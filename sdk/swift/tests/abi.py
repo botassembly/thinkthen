@@ -13,6 +13,11 @@ def check_abi(consumer, env):
     # fresh process, so refused fixtures abort if layout access precedes the handshake.
     fixture_path = os.environ["THINKTHEN_NATIVE_FIXTURES"]
     cases = json.loads((Path(fixture_path) / "manifest.json").read_text())["cases"]
+    # Swift binds only the general functions; a copy missing another one is not Swift's to judge.
+    root = Path(__file__).resolve().parents[3]
+    binds = json.loads((root / "scripts/thin-layers/swift.json").read_text())["native"]
+    # The header's THINKTHEN_ABI_ERROR_MESSAGE, which every layer gives.
+    refusal = json.loads((root / "schemas/abi.json").read_text())["error"]["message"]
     filename = "libthinkthen_ffi.dylib" if sys.platform == "darwin" else "thinkthen_ffi.dll" if sys.platform == "win32" else "libthinkthen_ffi.so"
     resources = list(Path(consumer).parent.rglob(filename))
     assert len(resources) == 1, resources
@@ -32,6 +37,10 @@ def check_abi(consumer, env):
         shutil.copy2(library, original)
         try:
             for case in cases:
+                if "missing" in case and case["missing"] not in binds:
+                    # The copy loads, rightly, and the core's other paths may abort for the lack.
+                    print("Swift binds no " + case["missing"] + "; skip the copy missing it", flush=True)
+                    continue
                 replace_library(case["library"])
                 result = subprocess.run([consumer, "abi"], env=env, capture_output=True, text=True, check=True)
                 if case["accept"]:
@@ -42,7 +51,7 @@ def check_abi(consumer, env):
                     if case.get("missing"):
                         assert case["missing"] in message, (case["name"], message)
                     else:
-                        assert "Native ABI" in message and "required ABI" in message, (case["name"], message)
+                        assert message == refusal, (case["name"], message)
         finally:
             replace_library(original)
 

@@ -1,5 +1,0 @@
-{
-  "anchor": "    const topic = try client.choose(arena, asks_topic, \"Please refund my order.\", &diag);",
-  "before": 0,
-  "after": 2
-}

@@ -612,21 +612,5 @@ Two types let you handle by meaning:
 
 `thinkthen::Error` carries `code()`, `message()` and `http_status()`, and `code().family()` groups the codes into usage, record, backend, local and internal. `FilterError` carries `rows()`, the failed results. `NoAnswer::Unsure` carries `probability`.
 
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 crate](https://static.crates.io/crates/thinkthen/thinkthen-0.1.2.crate). A call now returns a result, not an `Answer`. Use the single `thinkthen` crate for the command and library. Its default `command` feature replaces `cli`; `polars`, `bundled-sqlite` and `host-sqlite` are removed. Library callers use `--no-default-features`.
-
-| 0.1 | Now |
-| --- | --- |
-| `Question::decide("...")?.cut()` | `Decide::new("...")?` |
-| `tt.decide(&question, text)?.value()` | `engine.run(&question, text)?` gives a result, and `.answer()?` is the `bool` |
-| `match` on `Answer::Yes`, `No`, `Unsure` | A failed single judgement is `Err(Error)` from `engine.run`; on a returned row match `answer()`. The shared static type still requires the `NoAnswer::Failed` arm, which remains reachable for bulk rows and entries |
-| `tt.filter(&question, items)` | `engine.filter(&question, items)?.collect::<Result<Vec<_>, _>>()?` |
-| a `choices!` enum | Still a `choices!` enum, named on the question: `Choose::<Topic>::new(question)?` |
-| `QuestionSet::load("form.json")` and `tt.annotate` | `Annotate::new([(name, question), ...])?` and `engine.rows` |
-| `--features bundled-sqlite` | `--no-default-features` |
-
-`Engine::from_env()` keeps its name. One `Engine` runs every question.
-
 ---
 

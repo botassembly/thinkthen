@@ -25,8 +25,9 @@ def consumer(source):
         env = dict(os.environ)
         target = Path(env.get('CARGO_TARGET_DIR', ROOT / 'target')).resolve() / 'guide-consumer'
         env['CARGO_TARGET_DIR'] = str(target)
+        # A first compile's time depends on the machine; the gate stage's limit bounds it.
         result = subprocess.run(['cargo', 'build', '--offline', '--manifest-path', str(folder / 'Cargo.toml')],
-                                cwd=ROOT, env=env, capture_output=True, text=True, timeout=180)
+                                cwd=ROOT, env=env, capture_output=True, text=True)
         if result.returncode:
             raise AssertionError('Rust guide consumer did not compile:\n' + result.stderr[-12000:])
         yield folder, env, target / 'debug/ideal-guide-consumer'
@@ -35,7 +36,7 @@ def consumer(source):
 def compile_refusal(folder, env, source):
     (folder / 'src/main.rs').write_text(source)
     return subprocess.run(['cargo', 'check', '--offline', '--manifest-path', str(folder / 'Cargo.toml')],
-                          cwd=ROOT, env=env, capture_output=True, text=True, timeout=90)
+                          cwd=ROOT, env=env, capture_output=True, text=True)
 
 
 def rank_fixture():

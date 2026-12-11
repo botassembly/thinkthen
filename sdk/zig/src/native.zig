@@ -102,24 +102,41 @@ fn Pointer(comptime name: []const u8) type {
     return *const @TypeOf(@field(c, name));
 }
 
+/// The only functions this layer binds: the general call, its row text and settled count,
+/// and its interface version.
+const Functions = struct {
+    thinkthen_abi_version: Pointer("thinkthen_abi_version"),
+    thinkthen_abi_compatible: Pointer("thinkthen_abi_compatible"),
+    thinkthen_general_client_open: Pointer("thinkthen_general_client_open"),
+    thinkthen_client_free: Pointer("thinkthen_client_free"),
+    thinkthen_general_open: Pointer("thinkthen_general_open"),
+    thinkthen_general_send: Pointer("thinkthen_general_send"),
+    thinkthen_general_end_input: Pointer("thinkthen_general_end_input"),
+    thinkthen_general_next: Pointer("thinkthen_general_next"),
+    thinkthen_general_cancel: Pointer("thinkthen_general_cancel"),
+    thinkthen_general_free: Pointer("thinkthen_general_free"),
+    thinkthen_general_error: Pointer("thinkthen_general_error"),
+    thinkthen_general_settled: Pointer("thinkthen_general_settled"),
+    thinkthen_general_row_string: Pointer("thinkthen_general_row_string"),
+    thinkthen_buffer_free: Pointer("thinkthen_buffer_free"),
+};
+var functions: Functions = undefined;
+
 /// The engine stays loaded for the lifetime of its allocations and workers.
-/// Resolve the generated interface before any engine operation or layout access.
+/// Resolve the general functions before any engine operation.
 pub fn ready() error{ LoadFailure, EngineVersion }!void {
-    @setEvalBranchQuota(100000);
     while (!lock.tryLock()) std.atomic.spinLoopHint();
     defer lock.unlock();
     if (library != null) return;
     var candidate = try openLibrary();
     var accepted = false;
     defer if (!accepted) candidate.close();
-    inline for (comptime std.meta.declarations(c)) |decl| {
-        if (comptime std.mem.startsWith(u8, decl, "thinkthen_") and @typeInfo(@TypeOf(@field(c, decl))) == .@"fn") {
-            if (candidate.lookup(Pointer(decl), decl ++ "\x00") == null) return error.EngineVersion;
-        }
+    var found: Functions = undefined;
+    inline for (@typeInfo(Functions).@"struct".field_names) |name| {
+        @field(found, name) = candidate.lookup(Pointer(name), name ++ "\x00") orelse return error.EngineVersion;
     }
-    const version = candidate.lookup(Pointer("thinkthen_abi_version"), "thinkthen_abi_version").?;
-    const compatible = candidate.lookup(Pointer("thinkthen_abi_compatible"), "thinkthen_abi_compatible").?;
-    if (compatible(c.THINKTHEN_ABI_VERSION, version()) == 0) return error.EngineVersion;
+    if (found.thinkthen_abi_compatible(c.THINKTHEN_ABI_VERSION, found.thinkthen_abi_version()) == 0) return error.EngineVersion;
+    functions = found;
     library = candidate;
     accepted = true;
 }
@@ -133,8 +150,5 @@ pub fn failure() []const u8 {
 
 /// Called only after ready has admitted and retained this library.
 pub fn function(comptime name: []const u8) Pointer(name) {
-    // Serialize lookup as DynLib.lookup takes a mutable handle on POSIX.
-    while (!lock.tryLock()) std.atomic.spinLoopHint();
-    defer lock.unlock();
-    return library.?.lookup(Pointer(name), name ++ "\x00").?;
+    return @field(functions, name);
 }

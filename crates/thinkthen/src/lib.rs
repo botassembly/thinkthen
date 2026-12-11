@@ -134,11 +134,22 @@
 //! `futures_core::Stream` that is only a stream, so `StreamExt` helpers apply
 //! without clashing with `Iterator`. No async runtime comes with the crate.
 //!
+//! # The general call
+//!
+//! [`call`] runs one request written as JSON. The request names an operation,
+//! such as `ask`, `route` or `describe`, and [`OperationCall::next_step`]
+//! gives each result as JSON. `describe` lists every operation with its
+//! schemas. The `thinkthen call` command and the libraries for other languages
+//! run the same requests.
+//!
 //! # Features
 //!
 //! - `command` (default) builds the `thinkthen` command. Library users turn it
 //!   off with `default-features = false`.
 //! - `stream` adds async streams.
+//! - `layer` exposes what the shared C library and the other language libraries
+//!   share beside the general call. It is hidden from these pages and is not a
+//!   stable API.
 #![cfg_attr(docsrs, feature(doc_cfg))]
 extern crate self as thinkthen;
 /// The engine package version, shared with its command and bindings.
@@ -146,14 +157,17 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 #[cfg(feature = "command")]
 mod access;
 /// Offline evaluation of saved typed answers against caller labels.
-pub mod analysis;
+mod analysis;
 mod backend;
 mod batch;
+mod config;
 mod contract_driver;
 mod contract_request;
 mod core;
 mod descriptions;
 mod engine;
+mod experiment;
+mod operation;
 mod retry;
 mod settings;
 mod traits;
@@ -162,23 +176,33 @@ mod usage;
 pub(crate) use backend::BackendTable;
 pub use backend::Key;
 pub use batch::Batch;
-#[cfg(feature = "native")]
+pub use config::BackendPrice;
+#[cfg(feature = "layer")]
 #[doc(hidden)]
-pub use contract_driver::native;
+pub use contract_driver::layer;
 pub use contract_driver::{
-    AnyCall, AnyRows, Call, FilterError, Items, Kept, Ranked, RecordRows, RecordSender, Rows,
+    AnyCall, AnyRows, Call, FilterError, Items, Kept, KeptRows, Ranked, RecordRows, RecordSender,
+    Rows,
 };
 #[cfg(feature = "stream")]
 pub use contract_driver::{AnyRowStream, ItemStream, KeptStream, RecordRowStream, RowStream};
 pub use contract_request::Request;
+pub use core::image::Image;
 #[doc(hidden)]
 pub use core::{ABI_VERSION, OffsetUnit};
-pub use core::{Code, Cut, Error, Family, Pointer, Probability, Threshold};
-pub(crate) use core::{ErrorKind, Limits};
+pub use core::{Class, Code, Cut, Error, Family, Language, Pointer, Probability, Threshold};
+pub(crate) use core::{ErrorKind, Hint, Limits};
 #[cfg(feature = "command")]
 pub(crate) use core::{TOOLBOX_LIMIT, escape_diagnostic};
 pub use core::{questions, records, results};
 pub use engine::Engine;
+#[cfg(feature = "layer")]
+#[doc(hidden)]
+pub use operation::RowEvent;
+pub use operation::{
+    Allowed, ErrorReport, LayerSite, OperationCall, Step, call, error_json, layer_error, printed,
+    row_text, saved_row_schema,
+};
 pub use questions::{
     AnnotatableQuestion, Annotate, Choose, Decide, Filter, Find, FunctionName, Question, Rank,
     Recognize, Relate, RelationRule, Score, SimpleQuestion, Tag, Toolbox,
@@ -192,9 +216,8 @@ pub use usage::{TokenUsage, Usage};
 #[cfg(feature = "command")]
 #[path = "cli/main.rs"]
 mod command;
-#[cfg(feature = "command")]
 pub(crate) mod files;
-#[cfg(feature = "command")]
+mod routing;
 pub(crate) mod runs;
 /// Entrypoint for the crate's executable, compiled only with command support.
 #[cfg(feature = "command")]

@@ -78,16 +78,6 @@ fn both_wires_translate_annotation_answers_and_detail_without_surface_arithmetic
             assert_eq!((other[0].start(), other[0].end()), (other_start, other_end));
             let detached_other = entries.get("other_names").unwrap().clone();
 
-            #[cfg(feature = "native")]
-            {
-                let (host, coordinates) = thinkthen::native::host_row_json(&rows[0]).unwrap();
-                let mut decoded: AnyRow = serde_json::from_value(host).unwrap();
-                thinkthen::native::restore_row_coordinates(&mut decoded, &coordinates).unwrap();
-                assert_eq!(
-                    serde_json::to_value(decoded).unwrap(),
-                    serde_json::to_value(&rows[0]).unwrap()
-                );
-            }
             let row = serde_json::to_value(&rows[0]).unwrap();
             let (start, end, line_start, piece_start, piece_end) = (5, 11, 4, 1, 2);
             assert_eq!(row["answer"]["names"]["answer"][0]["start"], start);

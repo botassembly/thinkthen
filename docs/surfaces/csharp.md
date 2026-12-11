@@ -14,7 +14,7 @@ Three rules hold for every function on this page.
 
 1. **Reading the answer throws when there is none.** On a successfully returned one-record result, `result.Answer` can throw `UnsureException`. On a many-record result, form entry or saved row, it can also throw `FailedException`. A missing answer never reads as "no" or as an empty value.
 2. **Checking the state never throws.** `result.IsAnswered`, `result.IsUnsure`, `result.IsFailed` and `result.Probability` are always safe to read.
-3. **Printing never throws.** `Console.WriteLine(result)` shows the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints. `Console.WriteLine(result.Answer)` prints the bare answer C#'s own way, `True`.
+3. **Printing a result a call returned never throws.** `Console.WriteLine(result)` shows the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints. `Console.WriteLine(result.Answer)` prints the bare answer C#'s own way, `True`. The core prints each row, so printing a row you built yourself that the core refuses, such as one with no source, or a choose or find row with no probability, throws `UsageException`.
 
 ## decide
 
@@ -303,6 +303,8 @@ filter takes one bar, so every record is a yes or a no and none is left out for 
 
 If a record fails, you still get every kept record first. Then filter throws one `FailedException`, and its `Rows` holds every failed result with its `Item`.
 
+A filter lets go of each record as soon as the call has settled it, kept or declined, so over an `IAsyncEnumerable` it holds only the records still in flight and the failed ones, which come back on the error.
+
 ```csharp
 try
 {
@@ -534,11 +536,11 @@ A record is a `string`, or any value System.Text.Json can write, such as a dicti
 
 Give your records an `id`. Each result carries it back as `Id`.
 
-A one-record call given an array, a list or other collection throws `ArgumentException` and names the `Stream` form. A blank scalar record (an empty string, only spaces, or an empty object) fails the awaited call with `FailedException` and code `record.empty` before any service request. A `null` scalar record does the same with `record.missing`. A many-record call retains those failures as rows, including when its input collection has one element.
+A one-record call given an array, a list or other collection throws `UsageException` and names the `Stream` form. A blank scalar record (an empty string, only spaces, or an empty object) fails the awaited call with `FailedException` and code `record.empty` before any service request. A `null` scalar record does the same with `record.missing`. A many-record call retains those failures as rows, including when its input collection has one element.
 
 ## Async
 
-Every call on this page is already async. A one-record call gives a `Task` of the result, and a many-record call gives an `IAsyncEnumerable` of results. There is no second client and no second set of names, and there is no blocking form. A failed scalar parent faults its task, and `await` throws `FailedException`; unsure completes the task successfully. Stream startup or cancellation errors may fail iteration, while per-record failures stay in stream rows.
+Every call on this page is already async. A one-record call gives a `Task` of the result, and a many-record call gives an `IAsyncEnumerable` of results. There is no second client and no second set of names. While the library works, a call holds no thread of yours: it borrows a thread from .NET's thread pool only while a result is not ready, and a stream that waits for you to read on holds no thread at all. A failed scalar parent faults its task, and `await` throws `FailedException`; unsure completes the task successfully. Stream startup or cancellation errors may fail iteration, while per-record failures stay in stream rows.
 
 ```csharp
 using ThinkThen;
@@ -551,7 +553,7 @@ Console.WriteLine(isRefund ? "refund queue" : "inbox");
 
 Cancelling the token you pass stops the call, as the Cancel section shows.
 
-To judge many records, pass them to one `Stream` call instead of starting one task per record.
+To judge many records, pass them to one `Stream` call instead of starting one task per record. An array or other collection goes to the library whole, so it is sent to the backend in full batches however slowly you read the results. When you pass an `IAsyncEnumerable` or a lazy `IEnumerable`, records go one at a time, and a batch that waits more than a tenth of a second for your next record is sent part-filled. When you pass an `IAsyncEnumerable`, the call asks for your next record when it is ready for one, and a result that finishes while it waits for that record arrives when the record does or your records end.
 
 ## Saved questions
 
@@ -577,7 +579,7 @@ var topic = await client.ChooseAsync(
     new { id = "a1", text = "Where is my parcel?" });
 ```
 
-`Toolbox.Load` throws .NET's own file exceptions, such as `FileNotFoundException`, when the file can't be read. `toolbox.Choose(name)` throws `UsageException` when the toolbox has no choose question of that name.
+`Toolbox.Load` throws .NET's own file exceptions, such as `FileNotFoundException`, when the file can't be read. `toolbox.Choose(name)` throws `UsageException` with the code `usage.name` when the toolbox has no question of that name, and `usage.function` when that question asks another function. `toolbox.Choose<Topic>(name)` also throws it, with `usage.question`, when the saved choices are not exactly `Topic`'s words, in declaration order. `TagQuestion.Create`, `ScoreQuestion.Create` and `RankQuestion.Create` keep the members you list, which may be some of an enum's members or in another order, so a question made from such a subset cannot be selected back as that enum.
 
 ## Settings
 
@@ -593,7 +595,7 @@ await using var client = new ThinkThenClient(new ThinkThenOptions
 var isRefund = await client.DecideAsync("Does the customer request a refund?", "Please refund my order.");
 ```
 
-The options are `Backend`, `Url`, `Model`, `ApiKey`, `Batch`, `Retry` and `Json`. Times in `RetryPolicy` are `TimeSpan` values. Keep the key in the environment, not in your code.
+The options are `Backend`, `Url`, `Model`, `ApiKey`, `Batch`, `Retry` and `Json`. Times in `RetryPolicy` are `TimeSpan` values of whole milliseconds. The library checks the settings when the client is created, and `new ThinkThenClient` throws `UsageException` for one it refuses. Keep the key in the environment, not in your code.
 
 One client is safe to share between threads. Disposing it stops its running calls.
 
@@ -619,38 +621,28 @@ var isRefund = await client.DecideAsync(
     cancellationToken: stop.Token);
 ```
 
-Calling `stop.Cancel()` from anywhere stops the call, which throws `OperationCanceledException`. Leaving an `await foreach` early stops a many-record call without throwing.
+Calling `stop.Cancel()` from anywhere stops the call at once, which throws `OperationCanceledException`. Leaving an `await foreach` early stops a many-record call without throwing. Disposing a client stops its calls, waits for each to finish, then frees it; disposing it from one thread never stops your other threads. Calling a disposed client throws `UsageException` with the code `usage.closed`. A stream you drop without finishing or disposing keeps its call running until .NET collects it, then stops it; a request already sent may still be paid for, so dispose what you do not finish.
+
+## Any operation
+
+`client.Call(request)` runs any operation the library offers, including those with no function on this page, and gives each result as a `JsonElement`. The request is a `JsonObject`, such as `new JsonObject { ["operation"] = "describe" }`, which lists every operation with what it takes and gives. Records go in the request's `"records"`. `Call` waits on your thread, so use it outside async code; `client.CallAsync(request)` gives the same results as an `IAsyncEnumerable` and waits as the calls above do. Both take a `CancellationToken`, and their errors are those below.
 
 ## Errors
 
-| What happened | When it throws | What is thrown |
-| --- | --- | --- |
-| A mistake in the call, such as a bad threshold or a list given to a one-record call | At the call | `UsageException`, `ArgumentException` |
-| The client could not start, such as no API key | When the client is created | `SetupException` |
-| The call was cancelled | At the call | `OperationCanceledException` |
-| A scalar judgement failed, including blank input or service failure on its row | When you await the call | `FailedException` |
-| A many-record result or form entry failed | At `Answer`, the decide `if` shortcut, or `ThrowIfFailed()` | `FailedException` |
-| A scalar annotate parent failed | When you await the call; streams retain a failed form | `FailedException` at the scalar call or later bulk read/check |
-| An answered annotate parent contains failed entries | The call returns it; failed-entry reads or explicit form checks throw | `FailedException` |
-| Not sure | When you read the answer or put a decide result in an `if` | `UnsureException` |
-| You print a result, store it, or ask about its state | Never | |
+Every error the library reports has a stable `Code`, such as `record.empty`, and one of six classes. An error that names failed records is a `FailedException`, whatever its class; otherwise each class is one .NET type:
 
-Two catches let you catch by meaning:
+| Class | What happened | What is thrown |
+| --- | --- | --- |
+| usage | A mistake in the call, such as a bad threshold or a list given to a one-record call | `UsageException` |
+| setup | The client could not start, such as no API key, or the library could not be loaded | `SetupException` |
+| backend | The service failed, refused or answered badly, and the whole call ended | `BackendException` |
+| record | A record failed | `FailedException`, with the failed results in `Rows` |
+| cancelled | The call was cancelled | `OperationCanceledException` |
+| internal | A fault in ThinkThen | `InternalException` |
+
+A record that fails does not end a many-record call: its result is a failed row, and reading its `Answer` throws `FailedException`. Awaiting a one-record call throws `FailedException` when its record failed, including blank input or a service failure on its row. Filter throws one `FailedException` after every kept record when any record failed. A scalar annotate call throws for a failed parent; failed entries of an answered form throw when you read them or call `ThrowIfFailed()`. Not sure is a result, not an error: reading its `Answer`, or putting a decide result in an `if`, throws `UnsureException`, which carries `Probability` and `Row`. Printing a result a call returned, storing it, or asking about its state never throws.
+
+Two catches sort errors by meaning:
 
 - `catch (NoAnswerException)` catches `UnsureException` and `FailedException`: there was no answer to read.
-- `catch (Exception e) when (e is FailedException or ThinkThenException)` catches failed judgements and engine call errors. `ThinkThenException` is the parent of `UsageException`, `SetupException` and `InternalException`. A C# class has one parent, and `FailedException` has `NoAnswerException`, so this catch names both. It does not catch `UnsureException`, because not sure is a result and not an error. Standard `ArgumentException` and `OperationCanceledException` remain separate; handle those separately when needed.
-
-`FailedException` replaces the concrete pre-release `RecordException` name and preserves `Code`, `HttpStatus` and `Rows`, the failed results. It remains separate from the sealed `Failed<TAnswer,TRecord>` result case. Wire codes such as `record.empty` and other call-error classifications do not change. `UnsureException` carries `Probability` and `Row`.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://api.nuget.org/v3-flatcontainer/botassembly.thinkthen/0.1.2/botassembly.thinkthen.0.1.2.nupkg). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `Engine.Open` and a separately installed C library | `ThinkThenClient` and packaged native assets |
-| `TypedResult<T>.Value`, `Answer.OutcomeKind` | Await the shared result, then read `Answer`. Scalar failed judgements throw at the call; unsure throws at the answer read. Bulk results retain all three states |
-| `AnnotatedField.Read` | Form `Answer` and typed entry reads |
-| Per-call `Facts` | Client usage |
-
-Replace the pre-release `RecordException` spelling with `FailedException`. Keep the sealed `Failed` result case for bulk results and entries; no wire code is renamed.
+- `catch (ThinkThenException)` catches `UsageException`, `SetupException`, `BackendException` and `InternalException`, each with `Code` and `HttpStatus`. `FailedException` has `NoAnswerException` as its parent instead, so catch both when you handle every failure. Standard `ArgumentException` and `OperationCanceledException` stay separate.

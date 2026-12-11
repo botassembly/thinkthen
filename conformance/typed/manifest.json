@@ -30,6 +30,8 @@
     "annotate-columns.json",
     "backend-isolation.json",
     "record-admission.json",
+    "record-empty.json",
+    "record-selected-empty.json",
     "exact-identifiers.json",
     "usage-canonical-labels.json",
     "decide-cancel-before-call.json",
@@ -66,6 +68,7 @@
     "find-no-answer.json",
     "rank-top-zero.json",
     "record-nul-text.json",
+    "record-text-field.json",
     "tag-backend-reply.json",
     "find-numeric-threshold.json",
     "recognize-numeric-threshold.json",
@@ -85,5 +88,20 @@
     "settings-retry-bound.json",
     "usage-annotation-rank.json"
   ],
-  "shapes": "shapes.json"
+  "call_cases": [
+    "filter-kept-failed.json",
+    "filter-kept-and-failed.json"
+  ],
+  "source_cases": [
+    "filter-source-bound.json",
+    "filter-source-declined.json"
+  ],
+  "operation_cases": [
+    "operation-describe.json",
+    "operation-admit.json",
+    "operation-usage.json",
+    "operation-toolbox.json",
+    "operation-question.json",
+    "operation-audit.json"
+  ]
 }

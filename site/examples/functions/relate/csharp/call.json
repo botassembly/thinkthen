@@ -1,5 +1,0 @@
-{
-  "anchor": "var relations = await client.RelateAsync(message, [worksFor]);",
-  "before": 0,
-  "after": 2
-}

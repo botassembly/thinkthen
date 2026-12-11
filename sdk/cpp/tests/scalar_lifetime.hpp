@@ -38,8 +38,15 @@ inline void finish() {
     thinkthen_usage usage{}; usage.struct_size = sizeof usage;
     assert(thinkthen_client_usage_values(client, &usage, nullptr) == THINKTHEN_OK);
     std::cerr << operation << ": after free, active workers " << usage.active_calls << '\n';
-    // Free and ordinary usage are nonblocking. Only this native event waits for workers.
-    assert(thinkthen_client_usage_values_settled(client, &usage, nullptr) == THINKTHEN_OK);
+    // Free is nonblocking; the settled usage read waits for the freed call's workers to finish.
+    static constexpr char request[] = R"({"operation":"usage","settled":true})";
+    thinkthen_general* settle = nullptr;
+    assert(thinkthen_general_open(client, request, sizeof request - 1, &settle, nullptr) == THINKTHEN_OK);
+    thinkthen_buffer settled{};
+    assert(thinkthen_general_next(settle, &settled, nullptr) == THINKTHEN_OK);
+    thinkthen_buffer_free(&settled);
+    thinkthen_general_free(settle);
+    assert(thinkthen_client_usage_values(client, &usage, nullptr) == THINKTHEN_OK);
     assert(usage.active_calls == 0 && usage.active_attempts == 0);
     operation = nullptr;
 }

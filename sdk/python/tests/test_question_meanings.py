@@ -15,8 +15,6 @@ from api_support import (
 )
 
 import thinkthen as tt
-from thinkthen import _native
-from thinkthen._runtime import binding
 
 pytestmark = pytest.mark.usefixtures("isolated_environment")
 
@@ -91,17 +89,14 @@ def test_a_description_for_an_unknown_choice_is_refused() -> None:
         tt.Toolbox({"route": tt.ChooseQuestion("Which team?", choices=Team)}).to_json()
     )
     saved["entries"]["route"]["question"]["descriptions"] = {"sales": "selling things"}
-    with pytest.raises(tt.UsageError) as shared:
-        binding(
-            lambda: _native.NativeQuestion(
-                json.dumps(saved["entries"]["route"]["question"])
-            )
-        )
+    question = saved["entries"]["route"]["question"]
+    with tt.Client(backend="stub") as client, pytest.raises(tt.UsageError) as shared:
+        list(client.call({"operation": "question", "question": question}))
     with pytest.raises(tt.UsageError) as raised:
         tt.ChooseQuestion(
             "Which team?", choices=Team, descriptions={"sales": "selling things"}
         )
-    assert raised.value.code is tt.ErrorCode.USAGE_QUESTION
+    assert raised.value.code == "usage.question"
     assert str(raised.value) == str(shared.value)
 
 

@@ -9,7 +9,7 @@ from enum import Enum
 from types import MappingProxyType
 from typing import Any
 
-from . import _types as t
+from . import _native, _types as t
 
 _ROWS = {
     value.value: getattr(t, value.value.capitalize() + "Row") for value in t.Function
@@ -77,7 +77,6 @@ def result(
     *,
     child: bool = False,
     item: object = None,
-    available: bool = True,
     members: Mapping[str, Enum] | None = None,
     children: Mapping[str, Mapping[str, Enum]] | None = None,
 ) -> Any:
@@ -109,12 +108,11 @@ def result(
         "status": t.Status(value["status"]),
         "_answer": answer,
         "probability": value.get("probability"),
-        "error": t.RowError(
-            t.ErrorCode(error["code"]), error["message"], error.get("http_status")
-        )
+        "error": t.RowError(error["code"], error["message"], error.get("http_status"))
         if error
         else None,
         "detail": detail(function, value.get("detail")),
+        "_text": _native.row_text(json.dumps(value)),
     }
     if not child:
         source = value["source"]
@@ -129,33 +127,10 @@ def result(
             ),
         )
         kwargs["item"] = item
+        if function == "filter":
+            # The library says whether it kept the record; a failed row has no kept.
+            kwargs["_kept"] = value.get("kept", False)
     return (_OUTCOMES if child else _ROWS)[function](**kwargs)
-
-
-def row_from_json(
-    text: str,
-    raw_detail: str | None = None,
-    item: object = None,
-    members: Mapping[str, Enum] | None = None,
-    children: Mapping[str, Mapping[str, Enum]] | None = None,
-    available: bool = True,
-) -> Any:
-    try:
-        value = json.loads(text)
-        if raw_detail is not None:
-            value["detail"] = json.loads(raw_detail)
-        return result(
-            value,
-            item=item,
-            available=available,
-            members=members,
-            children=children,
-        )
-    except (KeyError, TypeError, ValueError):
-        from ._contract import ABI_MESSAGE
-        from ._types import ErrorCode, SetupError
-
-        raise SetupError(ErrorCode.USAGE_ABI, ABI_MESSAGE) from None
 
 
 def plain(value: Any) -> Any:

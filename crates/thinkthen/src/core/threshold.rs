@@ -92,7 +92,7 @@ enum Rule {
 }
 
 impl Threshold {
-    #[cfg(feature = "native")]
+    #[cfg(feature = "layer")]
     pub(crate) fn as_cut(self) -> Result<Cut, Error> {
         match self.0 {
             Rule::Cut(value) => Ok(Cut(value)),
@@ -100,16 +100,12 @@ impl Threshold {
         }
     }
     pub(crate) fn filter_cut(self) -> Result<Cut, Error> {
-        self.filter_cut_for("decide")
-    }
-    pub(crate) fn filter_cut_for(self, alternative: &str) -> Result<Cut, Error> {
         match self.0 {
             Rule::Cut(value) => Ok(Cut(value)),
-            Rule::Band(..) => Err(Error::new(
-                ErrorKind::Threshold,
-                format!(
-                    "filter takes one numeric cut; use {alternative} over the records with a low/high band"
-                ),
+            Rule::Band(..) => Err(Error::hinted(
+                super::Code::UsageThreshold,
+                super::Hint::Band,
+                None,
             )),
         }
     }

@@ -3,7 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
-from admission import check as check_admission
+from admission import check as check_admission, check_saved, check_selection
 
 consumer, root, *others = sys.argv[1:]
 sys.path.insert(0, str(Path(root) / "databases"))
@@ -25,4 +25,6 @@ for executable in consumers:
         assert result.splitlines()[0] == "usage.question", (executable, result)
     surface = subprocess.check_output([executable, "admission-surface"], text=True, env=env).strip()
     check_admission(executable, root, surface, env)
-print("saved toolbox: JSON exchange, native lookup, owned results and shared errors pass")
+    check_saved(executable, root, surface, env)
+    check_selection(executable, root, surface, env)
+print("saved toolbox: JSON exchange, native lookup, selection refusals, owned results and shared errors pass")

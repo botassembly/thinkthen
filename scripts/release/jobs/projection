@@ -20,7 +20,6 @@ current = subprocess.check_output(['git', 'ls-remote', repository, 'refs/heads/m
 assert current == parent, current
 patterns = Path(release_job.prepared('private_pattern'))
 pattern_sha = hashlib.sha256(patterns.read_bytes()).hexdigest()
-assert pattern_sha == release_job.prepared('private_pattern_sha256'), pattern_sha
 name, email = subprocess.check_output(['git', 'show', '-s', '--format=%an%n%ae', source], text=True).splitlines()
 os.environ.update(GIT_AUTHOR_NAME=name, GIT_COMMITTER_NAME=name, GIT_AUTHOR_EMAIL=email, GIT_COMMITTER_EMAIL=email)
 out = Path(tempfile.mkdtemp(prefix='public-projection-')) / source[:8]

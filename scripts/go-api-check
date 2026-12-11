@@ -2,6 +2,14 @@
 # Exercise the typed Go API with one isolated debug engine and a staged consumer.
 set -eu
 cd "$(dirname "$0")/.."
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+trap 'gate_status=$?; trap - EXIT; set +e; step; exit "$gate_status"' EXIT
+step toolchain
 . scripts/native-tools-env
 examples_only=0
 cache_only=0
@@ -27,9 +35,10 @@ test -z "$(gofmt -l sdk/go/thinkthen/*.go sdk/go/tests/*.go)"
 export GOPROXY=off GOSUMDB=off GOTOOLCHAIN=local CGO_ENABLED=1
 export CARGO_TARGET_DIR="${THINKTHEN_GO_TARGET:-$PWD/target-go-api}"
 scratch=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$scratch"; exit "$gate_status"' EXIT
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$scratch"; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
 case "$(uname -s)" in Darwin) suffix=dylib ;; *) suffix=so ;; esac
+step build
 if [ -n "${THINKTHEN_GO_ENGINE:-}" ]; then
     # The caller owns preparation and validates unchanged native inputs.
     test -f "$THINKTHEN_GO_ENGINE"
@@ -55,23 +64,18 @@ if [ "${1:-}" != --readme-only ] && [ "$cache_only" = 0 ]; then
     if [ -n "${THINKTHEN_NATIVE_FIXTURES:-}" ]; then
         test -d "$THINKTHEN_NATIVE_FIXTURES"
     else
+        step native-fixtures
         scripts/native-fixtures --engine "$THINKTHEN_GO_ENGINE" --output "$scratch/native"
         THINKTHEN_NATIVE_FIXTURES="$scratch/native"
     fi
 fi
-if [ "${1:-}" != --readme-only ] && [ "$cache_only" = 0 ] && [ -z "${THINKTHEN_MALFORMED_ROW_FIXTURES:-}" ]; then
-    THINKTHEN_MALFORMED_ROW_FIXTURES="$scratch/malformed"
-    for kind in invalid-json unanswered-answer unknown-function; do
-        scripts/abi-minor-check --native "$THINKTHEN_GO_ENGINE" --malformed-row "$kind" \
-            --output "$THINKTHEN_MALFORMED_ROW_FIXTURES/$kind"
-    done
-    export THINKTHEN_MALFORMED_ROW_FIXTURES
-fi
 mkdir -p "$scratch/consumer" "$scratch/home" "$scratch/tmp"
 cp sdk/go/tests/*.go sdk/go/tests/go.mod "$scratch/consumer/"
 export THINKTHEN_CONTRACT="$root/schemas/contract.json" THINKTHEN_BOUNDARY_SOURCE="$root/crates/thinkthen/src/core/function/recognize.rs"
-export THINKTHEN_LOOPBACK THINKTHEN_CASES="$root/conformance" THINKTHEN_NATIVE_FIXTURES THINKTHEN_HEADER="$scratch/module/thinkthen.h" THINKTHEN_GO_CODES="$scratch/module/codes_generated.go"
+export THINKTHEN_LOOPBACK THINKTHEN_CASES="$root/conformance" THINKTHEN_NATIVE_FIXTURES
 unset THINKTHEN_BACKEND THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BASE_URL THINKTHEN_BATCH THINKTHEN_LIBRARY
+# The staticcheck pin check reads the prepared tools under the real home.
+real_home=$HOME
 export HOME="$scratch/home" TMPDIR="$scratch/tmp"
 # os.UserCacheDir uses XDG_CACHE_HOME on Linux. Own the actual cache root,
 # including its permissions, instead of inheriting a runner's cache or umask.
@@ -93,6 +97,7 @@ system_readme() {
     (unset LD_LIBRARY_PATH DYLD_LIBRARY_PATH CGO_LDFLAGS
         python3 "$root/scripts/readme-example" "$scratch/module/README.md" go "$scratch/system-readme/main.go")
 }
+step system-readme
 if [ "$code_only" = 0 ] && [ "$cache_only" = 0 ]; then (export THINKTHEN_BACKEND=stub; system_readme); fi
 
 if [ "${1:-}" = --readme-only ]; then
@@ -116,12 +121,14 @@ if [ "$cache_only" = 1 ]; then
     loader_cache_check
     exit 0
 fi
-# check-examples runs every complete program; surface-example owns the collection example.
+# check-examples runs every complete program.
 if [ "$code_only" = 0 ]; then
+step examples
 python3 "$root/sdk/go/check-examples"
 go test -c -o "$scratch/guide-contract"
 THINKTHEN_GO_GUIDE_TEST_COMMAND="$scratch/guide-contract" THINKTHEN_GO_GUIDE_MODULE="$scratch/module" python3 "$root/scripts/guide-examples" --surface go
 fi
+step vet
 go version
 staticcheck -version
 staticcheck_pin=$(python3 - "$root/scripts/release-tools.json" <<'PYTHON'
@@ -130,7 +137,7 @@ import sys
 print(json.load(open(sys.argv[1]))['staticcheck'])
 PYTHON
 )
-python3 - "$root/scripts" "$(command -v staticcheck)" <<'PYTHON'
+HOME=$real_home python3 - "$root/scripts" "$(command -v staticcheck)" <<'PYTHON'
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
@@ -142,8 +149,11 @@ go vet github.com/botassembly/thinkthen/sdk/go/thinkthen ./...
 # filters diagnostics after execution. Every other inherited analyzer runs.
 staticcheck github.com/botassembly/thinkthen/sdk/go/thinkthen ./...
 mkdir -p "$CARGO_TARGET_DIR"
+step package-tests
 go test -race -count=1 github.com/botassembly/thinkthen/sdk/go/thinkthen
+step tests
 go test -race -count=1 -coverpkg=github.com/botassembly/thinkthen/sdk/go/thinkthen -coverprofile="$CARGO_TARGET_DIR/go-coverage.out" "$@" ./...
+step loader-cache
 loader_cache_check
 python3 "$root/scripts/native-lookup-check" --embedded "$THINKTHEN_GO_ENGINE" -- "$scratch/loader-consumer" -test.run='^TestSharedStub$'
 # darwin/amd64 has no bundled engine, but remains a compilable public module.
@@ -165,6 +175,7 @@ GO
     (GOARCH=amd64 go build -o "$scratch/unsupported-consumer" ./unsupported)
     "$scratch/unsupported-consumer"
 fi
+step windows-refusal
 # Cross-compile the public system mode and require its explicit Windows refusal.
 if command -v zig >/dev/null 2>&1; then
     if GOOS=windows GOARCH=amd64 CC='zig cc -target x86_64-windows-gnu' ZIG_GLOBAL_CACHE_DIR="$scratch/zig-cache" "$THINKTHEN_GO_HOME/bin/go" build -tags thinkthen_system github.com/botassembly/thinkthen/sdk/go/thinkthen > "$scratch/windows-system.log" 2>&1; then
@@ -179,4 +190,5 @@ else
     echo 'Windows system refusal needs a Windows or Zig compiler' >&2
     exit 1
 fi
+step no-cgo
 python3 "$root/scripts/go-no-cgo-check"

@@ -237,7 +237,10 @@ def inventory():
 
 def command():
     installed = unpack(only('thinkthen-*.tar.gz'), SCRATCH / 'command')
-    assert '.TH' in (installed / 'thinkthen.1').read_text()
+    # A release names its plain version; only a source build adds a commit.
+    assert f'"thinkthen {VERSION}"' in (installed / 'thinkthen.1').read_text()
+    banner = run(installed / 'thinkthen', '--version', capture_output=True).stdout
+    assert banner == f'thinkthen {VERSION}\n'.encode(), banner
     for case in CASES:
         request = case['request']
         function = request['question']['function']

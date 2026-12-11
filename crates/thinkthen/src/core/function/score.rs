@@ -39,7 +39,7 @@ impl Score {
         Ok(Self { text, levels })
     }
 
-    fn ask(&self, field: &str) -> Ask {
+    fn ask(&self, record: &crate::core::AdmittedRecord) -> Ask {
         let mut text = self.text.clone();
         for level in &self.levels {
             if let Some(description) = level.description_text() {
@@ -51,7 +51,7 @@ impl Score {
             }
         }
         Ask::Scale {
-            instructions: super::quoted(field, &text),
+            instructions: super::evidence(record, &text),
             levels: self
                 .levels
                 .iter()
@@ -67,8 +67,7 @@ impl super::Function for Score {
         record: &crate::core::AdmittedRecord,
         _limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
-        let field = record.field();
-        Ok(vec![self.ask(field)])
+        Ok(vec![self.ask(record)])
     }
 
     fn read_record(

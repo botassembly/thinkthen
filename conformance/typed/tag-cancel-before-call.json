@@ -19,6 +19,7 @@
   "expected": {
     "error": "local.cancelled"
   },
+  "expected_class": "cancelled",
   "requests": 0,
   "client": {
     "batch": 2

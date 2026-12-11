@@ -17,8 +17,8 @@ import tt "github.com/botassembly/thinkthen/sdk/go/thinkthen"
 func main() { _, _ = tt.New(tt.Config{}) }
 '''
 
-if REFUSAL.removeprefix('undefined: ') not in (ROOT / 'site/src/content/docs/sdks/go.mdx').read_text():
-    raise SystemExit('The Go page does not name the cgo refusal')
+if REFUSAL.removeprefix('undefined: ') not in (ROOT / 'docs/surfaces/go.md').read_text():
+    raise SystemExit('The Go guide does not name the cgo refusal')
 with tempfile.TemporaryDirectory(prefix='go-no-cgo-') as directory:
     scratch = Path(directory)
     module, consumer = scratch / 'module', scratch / 'consumer'

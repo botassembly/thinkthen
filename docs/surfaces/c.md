@@ -828,7 +828,7 @@ thinkthen_question_free(asks_topic);
 thinkthen_toolbox_free(toolbox);
 ```
 
-`thinkthen_toolbox_select_as` returns `-THINKTHEN_CODE_USAGE_NAME` when the toolbox has no entry of that name, or the entry asks another function. `thinkthen_question_expect_choices` returns `-THINKTHEN_CODE_USAGE_QUESTION` when the saved choices are not exactly `topic_words`, in the same order. The question you select is your own copy: free it yourself, before or after the toolbox.
+`thinkthen_toolbox_select_as` returns `-THINKTHEN_CODE_USAGE_NAME` when the toolbox has no entry of that name, and `-THINKTHEN_CODE_USAGE_FUNCTION` when the entry asks another function. `thinkthen_question_expect_choices` returns `-THINKTHEN_CODE_USAGE_QUESTION` when the saved choices are not exactly `topic_words`, in the same order. The question you select is your own copy: free it yourself, before or after the toolbox.
 
 ## Settings
 
@@ -903,17 +903,433 @@ thinkthen_cancel_free(stop);
 
 Calling `thinkthen_cancel_request(stop)` from another thread stops every call on that client, and each returns `-THINKTHEN_CODE_LOCAL_CANCELLED`. A many-record call also has `thinkthen_call_cancel(call)`, which stops that one call from any thread. Free `stop` with `thinkthen_cancel_free` once no thread will use it again. The client keeps its own hold on it, so the order of the two frees does not matter.
 
+## Send records one at a time
+
+When the records are not all in memory, such as lines read from a socket, open the call with `thinkthen_call_open_question` and send each record when `thinkthen_call_next` asks for one with `THINKTHEN_NEEDS_INPUT`.
+
+```c
+thinkthen_call *checks = NULL;
+thinkthen_row checked = THINKTHEN_ROW_INIT;
+bool yes = false;
+int sent = 0;
+
+rc = thinkthen_call_open_question(client, asks_refund, NULL, THINKTHEN_OFFSET_UTF8,
+                                  &checks, &error);
+while (rc >= THINKTHEN_OK && rc != THINKTHEN_END) {
+    rc = thinkthen_call_next(checks, &checked, &error);
+    if (rc == THINKTHEN_NEEDS_INPUT) {
+        switch (sent++) {
+        case 0:
+            rc = thinkthen_call_send_text(checks, "Please refund my order.",
+                                          THINKTHEN_NUL_TERMINATED, &error);
+            break;
+        case 1:
+            rc = thinkthen_call_send_json(checks, "\"I was charged twice.\"",
+                                          THINKTHEN_NUL_TERMINATED, &error);
+            break;
+        case 2:
+            rc = thinkthen_call_send_missing(checks, &error);
+            break;
+        case 3:
+            rc = thinkthen_call_send_invalid(checks, &error);
+            break;
+        default:
+            thinkthen_call_end_input(checks);
+        }
+    } else if (rc == THINKTHEN_OK && checked.status == THINKTHEN_STATUS_FAILED) {
+        printf("%" PRIu64 " %s\n", checked.position, thinkthen_code_name(checked.error_code));
+    } else if (rc == THINKTHEN_OK) {
+        rc = thinkthen_row_answer_bool(&checked, &yes, &error);
+        if (rc == THINKTHEN_OK)
+            printf("%" PRIu64 " %s\n", checked.position, yes ? "refund" : "other");
+    }
+}
+
+thinkthen_row_free(&checked);
+thinkthen_call_free(checks);
+```
+
+`thinkthen_call_send_text` sends text and `thinkthen_call_send_json` a JSON value. `thinkthen_call_send_missing` sends a missing value, such as a database NULL, and `thinkthen_call_send_invalid` a value your program could not turn into text or JSON; each fails in its own result without reaching the service. Send only right after `THINKTHEN_NEEDS_INPUT`, and call `thinkthen_call_end_input` when you have no more. Results still come in your order, numbered from 1 in `position`. The call holds each record you send until you read its result, which carries it for `thinkthen_row_original`; a filter read with `thinkthen_call_next_kept` reads the records it drops too, so they go as it passes them. Records you already hold belong in `thinkthen_call_open` instead, which is faster. A call fed one at a time sends a part-filled batch only when your program takes over a tenth of a second to send the record the call asked for, never because you take time over a result.
+
+## Name a run
+
+A name goes into each result's source, so a saved run says which job made it. `thinkthen_call_open_records_question` takes the name and every record at once.
+
+```c
+static const thinkthen_record_input inbox[] = {
+    THINKTHEN_TEXT_RECORD("Please refund my order."),
+};
+const thinkthen_text run_name = {"morning-inbox", 13};
+thinkthen_call *named = NULL;
+thinkthen_row first = THINKTHEN_ROW_INIT;
+thinkthen_text name = {0};
+
+rc = thinkthen_call_open_records_question(client, asks_refund, &run_name, inbox, 1,
+                                          sizeof inbox[0], THINKTHEN_OFFSET_UTF8,
+                                          &named, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_call_next(named, &first, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_source_name(&first, &name, &error);
+if (rc == THINKTHEN_OK)
+    printf("%.*s\n", (int)name.len, name.data);
+
+thinkthen_row_free(&first);
+thinkthen_call_free(named);
+```
+
+`thinkthen_row_source_name` gives the name, borrowed from the row until it is freed or filled again; its `data` is NULL when the run has none. An empty name is refused; leave the name NULL for none.
+
+## Where an answer came from
+
+```c
+thinkthen_source source;
+thinkthen_text name = {0};
+
+rc = thinkthen_run_one(client, asks_refund, "Please refund my order.",
+                       THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT,
+                       &is_refund, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_source(&is_refund, &source, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_source_name(&is_refund, &name, &error);
+if (rc == THINKTHEN_OK)
+    printf("%s %s %s\n",
+           source.backend == THINKTHEN_BACKEND_SYSTEMONE ? "systemone" : "another backend",
+           source.question_identity.len > 0 ? "identified" : "unknown",
+           name.data ? "named" : "unnamed");
+```
+
+`thinkthen_row_source` gives the question's stable identity, the backend and the model that answered. The identity is the same each time you ask the same question, so you can tell saved results of one question from another's. The texts borrow from the row and end when it is freed or filled again.
+
+## Settings from your program
+
+```c
+thinkthen_settings *settings = NULL;
+thinkthen_client *limited = NULL;
+const char *url = getenv("THINKTHEN_BASE_URL");
+const char *key = getenv("THINKTHEN_API_KEY");
+
+rc = thinkthen_settings_new(&settings, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_settings_set_backend(settings, THINKTHEN_BACKEND_SYSTEMONE, &error);
+if (rc == THINKTHEN_OK && url)
+    rc = thinkthen_settings_set_url(settings, url, THINKTHEN_NUL_TERMINATED, &error);
+if (rc == THINKTHEN_OK && key)
+    rc = thinkthen_settings_set_api_key(settings, key, THINKTHEN_NUL_TERMINATED, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_settings_set_max_requests(settings, 1, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_client_open(settings, &limited, &error);
+thinkthen_settings_free(settings);
+
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(limited, asks_refund, "Please refund my order.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT,
+                           &is_refund, &error);
+if (rc == THINKTHEN_OK) {
+    rc = thinkthen_run_one(limited, asks_refund, "Where is my parcel?",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT,
+                           &is_refund, &error);
+    if (rc < 0) {
+        printf("%s %s\n", thinkthen_code_name(rc), thinkthen_code_class(rc));
+        rc = THINKTHEN_OK;
+    }
+}
+
+thinkthen_client_free(limited);
+```
+
+`thinkthen_settings_set_url` points the client at another address for the backend, such as a gateway. `thinkthen_settings_set_api_key` sets the key when your program holds it, such as from a secret store; never write it in your code. `thinkthen_settings_set_max_requests` caps how many requests the client may send in all; the one after the cap fails with `local.request-limit`, a `setup` error, as the second call above does.
+
+## Copy a question
+
+```c
+thinkthen_question *banded = NULL;
+thinkthen_function function = THINKTHEN_FUNCTION_CHOOSE;
+
+rc = thinkthen_question_clone(asks_refund, &banded, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_set_band(banded, 0.2, 0.8, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_function(banded, &function, &error);
+if (rc == THINKTHEN_OK)
+    puts(function == THINKTHEN_FUNCTION_DECIDE ? "decide" : "another function");
+
+thinkthen_question_free(banded);
+```
+
+`thinkthen_question_clone` gives a copy you can change without changing the original, here to add two bars. `thinkthen_question_function` says which function a question asks, such as a question selected from a saved set.
+
+## Build and save a question set
+
+```c
+thinkthen_toolbox *questions = NULL;
+thinkthen_question *picked = NULL;
+thinkthen_buffer saved = {0};
+FILE *file = NULL;
+
+rc = thinkthen_toolbox_new(&questions, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_toolbox_insert(questions, "refund", 6, asks_refund, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_toolbox_to_json(questions, &saved, &error);
+if (rc == THINKTHEN_OK && (file = fopen("questions.json", "w")) != NULL) {
+    fwrite(saved.data, 1, saved.len, file);
+    fclose(file);
+}
+thinkthen_buffer_free(&saved);
+
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_toolbox_select(questions, "refund", 6, &picked, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(client, picked, "Please refund my order.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT,
+                           &is_refund, &error);
+if (rc == THINKTHEN_OK)
+    puts(thinkthen_row_string(&is_refund));
+
+thinkthen_question_free(picked);
+thinkthen_toolbox_free(questions);
+```
+
+`thinkthen_toolbox_insert` copies a question into the set under a name, and `thinkthen_toolbox_to_json` writes the set as JSON, the same file `thinkthen_toolbox_from_json` reads back. `thinkthen_toolbox_select` copies a question out by name, whatever its function; `thinkthen_toolbox_select_as` also checks the function.
+
+## Any other operation
+
+Every typed function on this page runs on one general call, which takes a request as JSON and gives each result as JSON. An operation with no typed function here, such as `describe`, `route` or `experiment`, is open to C through that call. `{"operation": "describe"}` lists them all with the requests they take, and the backend names a client can use. `{"operation": "admit", "request": {...}}` checks a request as opening it would and runs nothing, so it needs no client: its one result names the request's operation, or the call fails with the request's refusal. A request opened with no client may name a `"language"`, as a client's options do, so hints name that language's functions.
+
+```c
+thinkthen_general *described = NULL;
+thinkthen_buffer result = {0};
+thinkthen_buffer failure = {0};
+
+rc = thinkthen_general_open(client, "{\"operation\": \"describe\"}",
+                            THINKTHEN_NUL_TERMINATED, &described, &failure);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_general_next(described, &result, &failure);
+if (rc == THINKTHEN_OK)
+    puts(result.len > 0 ? "described" : "empty");
+else if (failure.len > 0)
+    fprintf(stderr, "%.*s\n", (int)failure.len, failure.data);
+
+thinkthen_buffer_free(&result);
+thinkthen_buffer_free(&failure);
+thinkthen_general_free(described);
+```
+
+A request with records takes them in `"records"`, or one at a time with `thinkthen_general_send` after `thinkthen_general_next` returns `THINKTHEN_NEEDS_INPUT`, then `thinkthen_general_end_input`. `thinkthen_general_cancel` stops a call from any thread. An error comes back as JSON in `failure`, with its `code`, `class` and `message`. Reading the JSON is up to you; a program that uses only the typed functions never parses JSON.
+
+## The probabilities behind an answer
+
+choose, tag, score and rank also give the probability of every word, and recognize and relate every piece and candidate pair they weighed. They belong to the row, like the answer.
+
+```c
+thinkthen_question *asks_topic = NULL;
+thinkthen_question *asks_urgency = NULL;
+thinkthen_row topic = THINKTHEN_ROW_INIT;
+thinkthen_row urgency = THINKTHEN_ROW_INIT;
+const thinkthen_probability *labels = NULL;
+const double *levels = NULL;
+size_t label_count = 0, level_count = 0;
+
+rc = thinkthen_question_new(THINKTHEN_FUNCTION_CHOOSE, "What is the message about?",
+                            THINKTHEN_NUL_TERMINATED, &asks_topic, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_set_choices(asks_topic, topic_words, 3, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(client, asks_topic, "Please refund my order.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT, &topic, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_detail_labels(&topic, &labels, &label_count, &error);
+size_t likeliest = 0;
+for (size_t i = 1; rc == THINKTHEN_OK && i < label_count; i++)
+    if (labels[i].probability > labels[likeliest].probability)
+        likeliest = i;
+if (rc == THINKTHEN_OK && label_count > 0)
+    printf("%zu labels, likeliest %.*s\n", label_count,
+           (int)labels[likeliest].label.len, labels[likeliest].label.data);
+
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_new(THINKTHEN_FUNCTION_SCORE, "How urgent is the request?",
+                                THINKTHEN_NUL_TERMINATED, &asks_urgency, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_set_levels(asks_urgency, urgency_words, 2, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(client, asks_urgency, "Please refund my order.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT, &urgency, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_detail_levels(&urgency, &levels, &level_count, &error);
+if (rc == THINKTHEN_OK)
+    printf("%zu levels\n", level_count);
+
+thinkthen_row_free(&topic);
+thinkthen_row_free(&urgency);
+thinkthen_question_free(asks_topic);
+thinkthen_question_free(asks_urgency);
+```
+
+`thinkthen_row_detail_labels` gives each word with its probability, and `thinkthen_row_detail_levels` one probability per level, in your order. A row with no detail gives a count of 0.
+
+```c
+const thinkthen_rule rule = {
+    .source = {"person", THINKTHEN_NUL_TERMINATED},
+    .target = {"organization", THINKTHEN_NUL_TERMINATED},
+    .relation = {"works_for", THINKTHEN_NUL_TERMINATED},
+};
+thinkthen_question *finds_names = NULL;
+thinkthen_question *finds_relations = NULL;
+thinkthen_row names = THINKTHEN_ROW_INIT;
+thinkthen_row relations = THINKTHEN_ROW_INIT;
+thinkthen_recognition_detail weighed = {0};
+const thinkthen_relation *pairs = NULL;
+size_t pair_count = 0;
+
+rc = thinkthen_question_new(THINKTHEN_FUNCTION_RECOGNIZE, NULL, 0, &finds_names, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_add_kind(finds_names, "person", THINKTHEN_NUL_TERMINATED, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_add_kind(finds_names, "organization",
+                                     THINKTHEN_NUL_TERMINATED, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(client, finds_names, "Morgan works for Example Group.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT, &names, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_detail_pieces(&names, &weighed, &error);
+if (rc == THINKTHEN_OK)
+    printf("%s\n", weighed.piece_count > 0 && weighed.name_count > 0 ? "weighed" : "none");
+
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_new(THINKTHEN_FUNCTION_RELATE, NULL, 0, &finds_relations, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_add_rule(finds_relations, &rule, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(client, finds_relations, "Morgan works for Example Group.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT, &relations, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_detail_pairs(&relations, &pairs, &pair_count, &error);
+if (rc == THINKTHEN_OK)
+    printf("%s\n", pair_count > 0 ? "paired" : "none");
+
+thinkthen_row_free(&names);
+thinkthen_row_free(&relations);
+thinkthen_question_free(finds_names);
+thinkthen_question_free(finds_relations);
+```
+
+`thinkthen_row_detail_pieces` gives recognize's pieces of text with the probability of each boundary tag, and each candidate name with the probability of each kind. `thinkthen_row_detail_pairs` gives every pair relate weighed, kept or not.
+
+## Answers as words
+
+`thinkthen_row_answer_choice` gives a choice as its number in your list. When you hold the words and not the list, such as for a question selected from a saved set, read the answer as words from the row's values.
+
+```c
+thinkthen_question *asks_topic = NULL;
+thinkthen_question *asks_topics = NULL;
+thinkthen_row topic = THINKTHEN_ROW_INIT;
+thinkthen_row topics = THINKTHEN_ROW_INIT;
+thinkthen_text word = {0};
+const thinkthen_text *words = NULL;
+size_t count = 0;
+uint8_t weighed = 0;
+
+rc = thinkthen_question_new(THINKTHEN_FUNCTION_CHOOSE, "What is the message about?",
+                            THINKTHEN_NUL_TERMINATED, &asks_topic, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_set_choices(asks_topic, topic_words, 3, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(client, asks_topic, "Please refund my order.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT, &topic, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_answer_choice_text(&topic, &word, &error);
+if (rc == THINKTHEN_OK)
+    printf("%.*s\n", (int)word.len, word.data);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_has_detail(&topic, &weighed, &error);
+if (rc == THINKTHEN_OK)
+    puts(weighed ? "with probabilities" : "without probabilities");
+
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_new(THINKTHEN_FUNCTION_TAG, "Which topics appear?",
+                                THINKTHEN_NUL_TERMINATED, &asks_topics, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_question_set_labels(asks_topics, topic_words, 2, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(client, asks_topics,
+                           "I was charged twice and my parcel is late again.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT, &topics, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_row_answer_tag_labels(&topics, &words, &count, &error);
+for (size_t i = 0; rc == THINKTHEN_OK && i < count; i++)
+    printf("%.*s\n", (int)words[i].len, words[i].data);
+
+thinkthen_row_free(&topic);
+thinkthen_row_free(&topics);
+thinkthen_question_free(asks_topic);
+thinkthen_question_free(asks_topics);
+```
+
+`thinkthen_row_answer_choice_text` gives the chosen word, and `thinkthen_row_answer_tag_labels` each word that applies, in your order. The words borrow from the row and end when it is freed or filled again. `thinkthen_row_has_detail` tells a row that came with no probabilities from one whose list of them is empty, which the row's detail readers both give as a count of 0.
+
+## Settings as JSON, and a key kept in one place
+
+```c
+static const char retry[] = "{\"retry\": {\"max_retries\": 2, \"initial_backoff_ms\": 250}}";
+thinkthen_settings *with_key = NULL;
+thinkthen_settings *tuned = NULL;
+thinkthen_client *retrying = NULL;
+const char *key = getenv("THINKTHEN_API_KEY");
+const char *url = getenv("THINKTHEN_BASE_URL");
+
+rc = thinkthen_settings_new(&with_key, &error);
+if (rc == THINKTHEN_OK && key)
+    rc = thinkthen_settings_set_api_key(with_key, key, THINKTHEN_NUL_TERMINATED, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_settings_from_json(retry, sizeof retry - 1, &tuned, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_settings_set_backend(tuned, THINKTHEN_BACKEND_SYSTEMONE, &error);
+if (rc == THINKTHEN_OK && url)
+    rc = thinkthen_settings_set_url(tuned, url, THINKTHEN_NUL_TERMINATED, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_settings_copy_api_key(tuned, with_key, &error);
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_client_open(tuned, &retrying, &error);
+thinkthen_settings_free(tuned);
+thinkthen_settings_free(with_key);
+
+if (rc == THINKTHEN_OK)
+    rc = thinkthen_run_one(retrying, asks_refund, "Please refund my order.",
+                           THINKTHEN_NUL_TERMINATED, THINKTHEN_RECORD_TEXT,
+                           &is_refund, &error);
+if (rc == THINKTHEN_OK)
+    puts(thinkthen_row_string(&is_refund));
+
+thinkthen_client_free(retrying);
+```
+
+`thinkthen_settings_from_json` reads settings written as JSON, the same fields the configuration file takes; fields you leave out keep their defaults, and you may change the result with the setters. `thinkthen_settings_copy_api_key` copies only the key from one settings value to another, so a program that holds its key in one place never copies it into its own strings.
+
 ## Errors
+
+Every failure is a negative status, and `thinkthen_code_class(rc)` says what to do about it. Every code has exactly one of six classes:
+
+| Class | What happened | What to do |
+| --- | --- | --- |
+| `usage` | A mistake in the call, such as a bad threshold, two bars given to filter, or a filter or rank question given to `thinkthen_run_one` | Fix the question, the arguments or the input |
+| `setup` | The client could not start or reach its backend, such as no API key at `thinkthen_client_open` | Fix the key, the settings or the machine |
+| `backend` | The service failed, refused or answered badly | Try again later |
+| `record` | One record failed, such as blank text; the others still have results | Look at that record |
+| `cancelled` | The call was cancelled | Nothing; you asked for it |
+| `internal` | A fault in ThinkThen | Report it |
+
+Where each failure shows:
 
 | What happened | Where it shows | What you get |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold | When you build the question or make the call | A negative status with a `usage.` code, such as `-THINKTHEN_CODE_USAGE_THRESHOLD`. Two bars given to filter, and a filter or rank question given to `thinkthen_run_one`, are refused this way |
-| The client could not start, such as no API key | At `thinkthen_client_open` | `-THINKTHEN_CODE_USAGE_KEY_MISSING` |
-| The call was cancelled | At the call | `-THINKTHEN_CODE_LOCAL_CANCELLED` |
-| A one-record judgement failed, including blank input or a service failure on its row | At `thinkthen_run_one` | The unchanged negative code and `thinkthen_error` payload |
+| A one-record judgement failed, including blank input or a service failure on its row | At `thinkthen_run_one` | The row's negative code and its `thinkthen_error` |
 | A many-record row or form entry failed | At its answer read or explicit `thinkthen_row_err_if_failed` | The row's negative code, with its message in `error` |
-| An annotate parent failed | At the scalar call; retained as a failed row in a many-record call | The parent's negative code from the scalar call; failed row in bulk |
-| An answered annotate parent contains failed entries | The scalar call returns `THINKTHEN_OK`; a failed entry read or explicit form check reports failure | The entry's negative code and error payload |
+| An annotate parent failed | At the scalar call; kept as a failed row in a many-record call | The parent's negative code from the scalar call; a failed row in bulk |
+| An answered annotate parent contains failed entries | The scalar call returns `THINKTHEN_OK`; a failed entry read or explicit form check reports failure | The entry's negative code and error |
 | Not sure | The scalar call succeeds; the answer read reports it | `THINKTHEN_OK` from `thinkthen_run_one`, then `THINKTHEN_UNSURE` from the read |
 | You print a result, store it, or read its `status`, `probability` or `error_code` | Never | |
 
@@ -924,19 +1340,9 @@ For valid answer reads on shared many-record rows, form entries or saved rows, t
 
 A mistake in the read itself, such as `thinkthen_row_answer_bool` on a choose result, is also a negative status, with the code `usage.function`.
 
-A `thinkthen_error` carries `code` and `http_status`, and `thinkthen_error_string(&error)` gives the code's name and the message as one NUL-terminated string. `thinkthen_code_name(rc)` gives the name alone, and `thinkthen_code_family(rc)` groups the codes into `usage`, `record`, `backend`, `local` and `internal`. After a filter fails, `thinkthen_call_next_failed` reads the failed results. A not-sure result carries its `probability`.
+A `thinkthen_error` carries `code` and `http_status`, and `thinkthen_error_string(&error)` gives the code's name and the message as one NUL-terminated string. `thinkthen_code_name(rc)` gives the name alone, such as `record.empty`, `thinkthen_code_class(rc)` its class, and `thinkthen_code_family(rc)` the first word of its name: `usage`, `record`, `backend`, `local` or `internal`. After a filter fails, `thinkthen_call_next_failed` reads the failed results. A not-sure result carries its `probability`.
 
 Start every error as `THINKTHEN_ERROR_INIT`. You may pass NULL where you don't want the message.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `thinkthen_engine_new`, `thinkthen_decide` and output `thinkthen_answer` | Typed client/question/row API |
-| Generic `thinkthen_call` JSON envelope | Typed result and explicit answer readers. Failed scalar judgements return a negative status at `thinkthen_run_one`; bulk calls retain failed rows |
-| Engine-local error reads | The diagnostic and result errors shown above |
 
 ## Ownership and freeing
 
@@ -946,18 +1352,19 @@ Everything ThinkThen makes for you has one free function, and each free function
 | --- | --- | --- |
 | `thinkthen_client *` | `thinkthen_client_open` | You, with `thinkthen_client_free`, after your last call on it. Many-record calls already open keep running |
 | `thinkthen_settings *` | `thinkthen_settings_new` | You, with `thinkthen_settings_free`, as soon as the client is open |
-| `thinkthen_question *` | `thinkthen_question_new`, `thinkthen_toolbox_select_as` | You, with `thinkthen_question_free`. Calls, forms and toolboxes keep their own copies |
-| `thinkthen_toolbox *` | `thinkthen_toolbox_from_json` | You, with `thinkthen_toolbox_free` |
-| `thinkthen_call *` | `thinkthen_call_open` | You, with `thinkthen_call_free`, which also stops it. Rows already read stay valid |
+| `thinkthen_question *` | `thinkthen_question_new`, `thinkthen_question_clone`, `thinkthen_toolbox_select` and `thinkthen_toolbox_select_as` | You, with `thinkthen_question_free`. Calls, forms and toolboxes keep their own copies |
+| `thinkthen_toolbox *` | `thinkthen_toolbox_new`, `thinkthen_toolbox_from_json` | You, with `thinkthen_toolbox_free` |
+| `thinkthen_call *` | `thinkthen_call_open`, `thinkthen_call_open_question`, `thinkthen_call_open_records_question` | You, with `thinkthen_call_free`, which also stops it. Rows already read stay valid |
 | `thinkthen_cancel *` | `thinkthen_cancel_new` | You, with `thinkthen_cancel_free` |
 | `thinkthen_row` | You declare it as `THINKTHEN_ROW_INIT`. `thinkthen_run_one`, the `thinkthen_call_next` family and `thinkthen_row_answer_entry` fill it | You, with `thinkthen_row_free`, after its last use. Filling it again frees what it held |
 | `thinkthen_error` | You declare it as `THINKTHEN_ERROR_INIT`. A failing function fills it | You, with `thinkthen_error_free`, after its last use. Passing it again frees what it held |
-| `thinkthen_buffer` | `thinkthen_row_to_json` | You, with `thinkthen_buffer_free`, before you fill it again. It is not freed for you |
+| `thinkthen_general *` | `thinkthen_general_open` | You, with `thinkthen_general_free`, which also stops it |
+| `thinkthen_buffer` | `thinkthen_row_to_json`, `thinkthen_toolbox_to_json`, `thinkthen_general_next` | You, with `thinkthen_buffer_free`, before you fill it again. It is not freed for you |
 | The string from `thinkthen_row_string` | A row | The row. Never free it. It ends when the row is freed or filled again |
 | The string from `thinkthen_error_string` | An error | The error. Never free it. It ends when the error is freed or filled again |
-| `thinkthen_record_view`, `thinkthen_span`, `thinkthen_id`, and the arrays of `thinkthen_name` and `thinkthen_relation` | An answer read, `thinkthen_row_original`, `thinkthen_row_id`, `thinkthen_row_detail_names` | The row they came from. Never free them. They end when that row is freed or filled again |
+| `thinkthen_record_view`, `thinkthen_span`, `thinkthen_id`, `thinkthen_source`, the words of choose and tag, and the arrays of `thinkthen_name` and `thinkthen_relation` | An answer read, `thinkthen_row_original`, `thinkthen_row_id`, `thinkthen_row_source`, `thinkthen_row_detail_names` | The row they came from. Never free them. They end when that row is freed or filled again |
 | `bool`, `int`, `double`, `uint64_t` answers, the `bool` array of tag, and `thinkthen_usage` | An answer read, or `thinkthen_client_usage_values`, writes into your variable | Nobody. They are plain values of yours |
-| The strings from `thinkthen_code_name` and `thinkthen_code_family` | Any code | Nobody. They last for the whole program |
+| The strings from `thinkthen_code_name`, `thinkthen_code_class` and `thinkthen_code_family` | Any code | Nobody. They last for the whole program |
 | Text, records, word arrays and rules you pass in | You | You, whenever you like. ThinkThen copies them before the function returns |
 
 A row or an error owns memory, so assigning one to another variable moves it and does not copy it. Free only one of the two.

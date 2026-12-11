@@ -47,6 +47,16 @@ impl Ask {
         }
     }
 
+    /// The question's own words, unless it already carries a shared field.
+    pub(crate) fn instructions_mut(&mut self) -> Option<&mut String> {
+        match self {
+            Self::WithState { .. } => None,
+            Self::Choice { instructions, .. }
+            | Self::YesNo { instructions, .. }
+            | Self::Scale { instructions, .. } => Some(instructions),
+        }
+    }
+
     pub(crate) fn option_count(&self) -> Option<usize> {
         match self {
             Self::WithState { question, .. } => question.option_count(),

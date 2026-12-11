@@ -1,41 +1,93 @@
 //! Offline grading of saved rows. No engine, credentials or transport is created.
 mod admission;
+#[cfg(feature = "command")]
+pub(crate) mod capture;
+mod choice;
+mod choice_rule;
 mod diff;
-pub use diff::{
-    CaseDiff, DiffCounts, DiffReport, QuestionMapping, SavedRun, compare, compare_threshold,
-};
+pub(crate) use diff::SavedRun;
+#[cfg(feature = "command")]
+pub(crate) use diff::{QuestionMapping, compare, compare_threshold};
+mod fit;
+pub(crate) mod labels;
+mod operation;
+pub(crate) use operation::AuditRequest;
+#[cfg(feature = "command")]
+pub(crate) use operation::{Candidate as WordingCandidate, Fit as AuditFit, saved_row};
+#[cfg(all(test, feature = "command"))]
+mod diff_tests;
+mod paired;
 mod report;
+#[cfg(feature = "command")]
+pub(crate) mod review;
+mod side;
+mod side_rule;
+mod split;
+mod wording;
 use crate::{AnyRow, Code, Error, Outcome, RecordId, Status};
-pub use admission::{CandidateSpan, Gold, GoldCase, Manifest, decode_row};
-pub use report::{AuditReport, Bin, Counts, Metric};
+pub(crate) use admission::meaning_identity;
+pub(crate) use admission::question_meaning;
+pub(crate) use admission::{Gold, GoldCase, Manifest, decode_row};
+pub(crate) use choice::{ChoiceScore, fit_choice_rule};
+pub(crate) use choice_rule::Rule;
+pub(crate) use fit::{BandTarget, Scores, ThresholdReport, ThresholdShape, fit_threshold};
+pub(crate) use paired::{MIN_GROUPS, PairedGain};
+pub(crate) use report::{AuditReport, Metric};
+pub(crate) use side::fit_side_rule;
+pub(crate) use side::{Parts, parts};
+pub(crate) use side::{SidePart, SideReport, SideScore, fit_side_questions};
+pub(crate) use side_rule::SideRule;
+#[cfg(feature = "command")]
+pub(crate) use side_rule::apply_side_rule;
+pub(crate) use split::Split;
 use std::collections::BTreeMap;
+pub(crate) use wording::{WordingReport, compare_wordings};
 
+/// The default case limit: the most expected cases, saved rows and key
+/// entries an audit joins, and the most answers `labels` keys.
+pub(crate) const MAX_CASES: usize = 100_000;
 /// Resource bounds for an offline audit's in-memory case join.
 #[derive(Debug, Clone, Copy)]
-pub struct AuditOptions {
+pub(crate) struct AuditOptions {
+    /// Permit fits with explicitly named moving model aliases.
+    pub(crate) allow_alias: bool,
     /// Number of equal-width probability bins. The default is ten.
-    pub bins: std::num::NonZeroUsize,
+    pub(crate) bins: std::num::NonZeroUsize,
     /// Maximum expected cases, saved rows and key entries, separately.
     /// The default is 100,000; increase explicitly for larger saved runs.
-    pub max_cases: std::num::NonZeroUsize,
+    pub(crate) max_cases: std::num::NonZeroUsize,
     /// Maximum bytes per input document for front ends using bounded reads.
     /// The default is 64 MiB; the typed audit itself accepts admitted values.
-    pub max_input_bytes: std::num::NonZeroUsize,
+    pub(crate) max_input_bytes: std::num::NonZeroUsize,
 }
 impl Default for AuditOptions {
     fn default() -> Self {
         Self {
+            allow_alias: false,
             bins: std::num::NonZeroUsize::new(10).unwrap_or(std::num::NonZeroUsize::MIN),
             max_input_bytes: std::num::NonZeroUsize::new(64 * 1024 * 1024)
                 .unwrap_or(std::num::NonZeroUsize::MIN),
-            max_cases: std::num::NonZeroUsize::new(100_000).unwrap_or(std::num::NonZeroUsize::MIN),
+            max_cases: std::num::NonZeroUsize::new(MAX_CASES)
+                .unwrap_or(std::num::NonZeroUsize::MIN),
         }
     }
 }
+/// The column of a review sheet, and the record member, that holds a reviewed answer.
+pub(crate) const REVIEWED_ANSWER: &str = "reviewed_answer";
 fn invalid(message: &str) -> Error {
     Error::from_contract(Code::UsageQuestion, message)
 }
-fn id_key(id: &RecordId) -> Result<String, Error> {
+fn check_fit_model(manifest: &Manifest, options: AuditOptions) -> Result<(), Error> {
+    let model = manifest.model.to_ascii_lowercase();
+    if !options.allow_alias && model.rsplit(['-', ':', '/', '.']).next() == Some("latest") {
+        return Err(invalid(&format!(
+            "model '{}' is a moving alias; use a pinned model or --allow-alias",
+            manifest.model
+        )));
+    }
+    Ok(())
+}
+pub(crate) fn id_key(id: &RecordId) -> Result<String, Error> {
     serde_json::to_string(id).map_err(|_| invalid("the case identity could not be encoded"))
 }
 
@@ -47,7 +99,7 @@ fn id_key(id: &RecordId) -> Result<String, Error> {
 /// # Errors
 /// Refuses incompatible metadata, duplicate IDs, unsupported functions, invalid
 /// gold domains and input that exceeds the configured resource bounds.
-pub fn audit(
+pub(crate) fn audit(
     manifest: &Manifest,
     rows: impl IntoIterator<Item = AnyRow>,
     gold: impl IntoIterator<Item = GoldCase>,
@@ -57,13 +109,36 @@ pub fn audit(
     evaluate(manifest, &cases, options)
 }
 type Cases = BTreeMap<String, (Option<AnyRow>, Option<Gold>)>;
+
+fn reviewed_ids(cases: &Cases) -> impl Iterator<Item = &str> {
+    cases
+        .iter()
+        .filter_map(|(id, (_, gold))| gold.as_ref().map(|_| id.as_str()))
+}
 fn admit_cases(
     manifest: &Manifest,
     rows: impl IntoIterator<Item = AnyRow>,
     gold: impl IntoIterator<Item = GoldCase>,
     options: AuditOptions,
 ) -> Result<Cases, Error> {
-    manifest.validate(options)?;
+    admit_cases_for(manifest, rows, gold, options, AuditInput::Ordinary)
+}
+
+#[derive(Clone, Copy)]
+enum AuditInput {
+    Ordinary,
+    Annotate,
+}
+
+fn admit_cases_for(
+    manifest: &Manifest,
+    rows: impl IntoIterator<Item = AnyRow>,
+    gold: impl IntoIterator<Item = GoldCase>,
+    options: AuditOptions,
+    input: AuditInput,
+) -> Result<Cases, Error> {
+    manifest.validate(options, input)?;
+    let label_identity = manifest.label_identity()?;
     let mut cases = BTreeMap::new();
     for id in &manifest.expected_cases {
         if cases.insert(id_key(id)?, (None, None)).is_some() {
@@ -96,7 +171,7 @@ fn admit_cases(
                 "key entries exceed the configured audit case limit",
             ));
         }
-        if label.question_identity != manifest.question_identity {
+        if label.question_identity != label_identity {
             return Err(invalid("a key entry belongs to a different question"));
         }
         let key = id_key(&label.case_id)?;

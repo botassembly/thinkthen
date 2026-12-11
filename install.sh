@@ -2,7 +2,7 @@
 # Install the thinkthen command from a verified GitHub release.
 #
 #   curl -fsSL https://thinkthen.dev/install.sh | sh
-#   curl -fsSL https://thinkthen.dev/install.sh | sh -s -- --version 0.2.0
+#   curl -fsSL https://thinkthen.dev/install.sh | sh -s -- --version X.Y.Z
 #
 # It installs to ~/.local/bin, or THINKTHEN_INSTALL_DIR. It refuses a missing or
 # wrong checksum, a staged binary that reports another version, and a symlinked
@@ -127,13 +127,6 @@ main() {
 		fi
 	}
 	assert_path_separator "$INSTALL_DIR"
-	# Version zero needs a minor release of at least two.
-	major=${VERSION%%.*}
-	remaining=${VERSION#*.}
-	minor=${remaining%%.*}
-	if [ "$major" -eq 0 ] && [ "$minor" -lt 2 ]; then
-		die 'versions before 0.2.0 have no release; give a version of at least 0.2.0'
-	fi
 	ASSET=thinkthen-$VERSION-$PLATFORM.tar.gz
 	URL=$BASE/$REPO/releases/download/v$VERSION/$ASSET
 

@@ -1,0 +1,127 @@
+#!/usr/bin/env python3
+"""Check that each converted language layer stays thin.
+
+Each layer converted to the general call has scripts/thin-layers/LANGUAGE.json,
+and only that layer edits it. One shape serves every layer:
+
+- "sources": globs of the layer's own files; "exclude": globs left out, such as tests.
+- "native": each native name the layer may use, with a reason.
+- "registry" (optional): for a layer with its own Rust crate, or one that calls
+  another layer's bindings, the "file" that registers its native names and the
+  "pattern" that finds them. Without it, the
+  layer's native names are the shared C functions (schemas/abi.json) its sources name.
+- "layer_error_codes": each error code the layer may hold, with a reason. For a
+  case the core also refuses, the entry is {"reason": ..., "sites": [...]}: the
+  sites schemas/layer-sites.json lists for that code, which the layer names to
+  thinkthen_general_error so the core gives its own words.
+
+Outside the excluded files, the layer:
+
+- uses exactly the native names its file lists;
+- holds no error-code text except the codes its file lists;
+- names, as a quoted string, exactly the layer sites its file lists, each under
+  the code the core gives it;
+- never names THINKTHEN_BACKEND, which only the core reads.
+
+A Markdown source, such as C's guide, names the layer's functions anywhere; the
+two text rules read only its code blocks, since its prose explains the core.
+
+Text searches only, so it needs no language tools. Prints one line per fault and
+exits 1 if any.
+"""
+import json
+from pathlib import Path
+import re
+import sys
+
+ROOT = Path(__file__).resolve().parent.parent
+SHAPE = {"about", "sources", "exclude", "native", "registry", "layer_error_codes"}
+
+
+def files(rules, key):
+    return {path for pattern in rules.get(key, []) for path in ROOT.glob(pattern) if path.is_file()}
+
+
+def native_names(rules, sources):
+    registry = rules.get("registry")
+    if registry is not None:
+        text = (ROOT / registry["file"]).read_text()
+        return {next(name for name in match if name) if isinstance(match, tuple) else match
+                for match in re.findall(registry["pattern"], text)}, registry["file"]
+    abi = json.loads((ROOT / "schemas/abi.json").read_text())
+    exported = {entry["name"] for key in ("exports", "sql_exports") for entry in abi[key]}
+    found = set()
+    for path in sources:
+        found.update(name for name in re.findall(r"\bthinkthen_\w+", path.read_text()) if name in exported)
+    return found, "the layer's sources"
+
+
+def check(rules_path):
+    rules = json.loads(rules_path.read_text())
+    layer = rules_path.stem
+    own = f"scripts/thin-layers/{layer}.json"
+    faults = [f"{layer}: {own} has unknown key {key}" for key in sorted(set(rules) - SHAPE)]
+    sources = sorted(files(rules, "sources") - files(rules, "exclude"))
+    if not sources:
+        return [*faults, f"{layer}: {own} names no source files"]
+    found, where = native_names(rules, sources)
+    allowed = set(rules["native"])
+    if not found:
+        faults.append(f"{layer}: no native names found in {where}")
+    for name in sorted(found - allowed):
+        faults.append(f"{layer}: {where} names {name}, which {own} does not list")
+    for name in sorted(allowed - found):
+        faults.append(f"{layer}: {own} lists {name}, which the layer no longer names")
+    contract = json.loads((ROOT / "schemas/contract.json").read_text())
+    codes = {entry["name"] for entry in contract["codes"]}
+    allowed_codes = set(rules["layer_error_codes"])
+    sites = {entry["site"]: entry["code"] for entry in json.loads((ROOT / "schemas/layer-sites.json").read_text())}
+    listed_sites = set()
+    for code, entry in rules["layer_error_codes"].items():
+        if isinstance(entry, str):
+            continue
+        if set(entry) != {"reason", "sites"} or not entry["sites"]:
+            faults.append(f"{layer}: {own} lists {code} with neither a reason nor a reason and its sites")
+            continue
+        for site in entry["sites"]:
+            if site not in sites:
+                faults.append(f"{layer}: {own} lists site {site}, which schemas/layer-sites.json does not")
+            elif sites[site] != code:
+                faults.append(f"{layer}: {own} lists site {site} under {code}; the core gives it {sites[site]}")
+            listed_sites.add(site)
+    named_sites = set()
+    for path in sources:
+        relative = path.relative_to(ROOT)
+        fenced = False
+        for number, line in enumerate(path.read_text().splitlines(), 1):
+            if path.suffix == ".md":
+                if re.match(r"\s*(```|~~~)", line):
+                    fenced = not fenced
+                if not fenced:
+                    continue
+            if re.search(r"\bTHINKTHEN_BACKEND\b", line):
+                faults.append(f"{layer}: {relative}:{number} names THINKTHEN_BACKEND; the core reads it")
+            for code in re.findall(r"[\"'`]([a-z]+\.[a-z-]+)[\"'`]", line):
+                if code in codes and code not in allowed_codes:
+                    faults.append(f"{layer}: {relative}:{number} holds error code {code}")
+            for site in re.findall(r"[\"'`]([a-z]+_[a-z_]+)[\"'`]", line):
+                if site in sites:
+                    named_sites.add(site)
+                    if site not in listed_sites:
+                        faults.append(f"{layer}: {relative}:{number} names site {site}, which {own} does not list")
+    for site in sorted(listed_sites & set(sites) - named_sites):
+        faults.append(f"{layer}: {own} lists site {site}, which the layer no longer names")
+    return faults
+
+
+def main():
+    faults = []
+    for rules_path in sorted((ROOT / "scripts/thin-layers").glob("*.json")):
+        faults.extend(check(rules_path))
+    for fault in faults:
+        print(fault)
+    return 1 if faults else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

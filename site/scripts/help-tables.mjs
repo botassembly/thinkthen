@@ -44,6 +44,10 @@ for (const [name, tokens] of Object.entries(required)) {
     && (!rendered || (codes.some((code) => code.includes(token)) && section.includes(token))))
     && (name !== 'audit' || (markdown.includes('Default: 10') && (!rendered || table?.includes('Default: 10'))));
   console.log(`${valid ? 'PASS' : 'FAIL'} ${name}: complete current help${rendered ? ', HTML and Markdown' : ''}`);
-  if (!valid) { failed = true; console.error(JSON.stringify({ name, tokens, findings, tableFound: !!table })); }
+  if (!valid) {
+    failed = true;
+    const missing = (where, text) => tokens.concat(name === 'audit' ? ['Default: 10'] : []).filter((token) => !text.includes(token)).map((token) => `${token} in ${where}`);
+    console.error(JSON.stringify({ name, findings, tableFound: !!table, missing: [...missing('help markdown', markdown), ...(rendered ? [...missing('HTML table', codes.join('\n') + (table ?? '')), ...missing('Markdown twin', section)] : [])] }));
+  }
 }
 if (failed) process.exitCode = 1;

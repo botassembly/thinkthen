@@ -177,9 +177,9 @@ def pandas_case(index, name):
             proof += f'\nassert cells(enriched["is_refund"]) == [{value!r}] * 2\nassert enriched["refund_status"].tolist() == [{state!r}] * 2'
             output = 'str(enriched) + "\\n"'
         elif index == 23:
-            attempts = 4 if failed else 1
-            proof += f'\nassert usage.attempts == {attempts}\nassert usage.responses == usage.attempts\nassert usage.input_tokens.reported == usage.output_tokens.reported == 0'
-            output = repr(f'{attempts} 0 0\n')
+            # The helper's configuration file turns resends off, so a failure is one attempt.
+            proof += '\nassert usage.attempts == 1\nassert usage.responses == usage.attempts\nassert usage.input_tokens.reported == usage.output_tokens.reported == 0'
+            output = repr('1 0 0\n')
     elif index == 4:
         choice = 'shipping' if name in ('no', 'shipping') else 'other' if name == 'other' else 'billing'
         proof = 'assert list(topic.cat.categories) == ["billing", "shipping", "other"]\nassert topic.cat.ordered\nassert cells(topic) == [' + repr(None if name == 'unsure' else choice) + ']'

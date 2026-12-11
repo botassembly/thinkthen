@@ -1,8 +1,10 @@
 """Execute the literal Java ideal guide against its installed package."""
+import concurrent.futures
 import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 from guide_examples import ROOT, blocks, check, scenario
 from bash_guide_examples import cases as shared_cases
 
@@ -33,28 +35,37 @@ def run_java(classpath, negative=None, *, host_only=False):
             errors.append(str(error))
             print('FAIL ' + str(error), flush=True)
 
-    def execute(label, literal, name, *, setup='', declarations='', output='', branch=None, refusal=None, compile_refusal=None, observations=''):
+    def program_for(literal, *, setup='', declarations='', observations=''):
+        classname = 'AsyncExample' if 'public class AsyncExample' in literal else 'Example'
+        if 'public class ' in literal:
+            return classname, literal
+        client = 'try (var client = ThinkThen.builder().build()) {' if not literal.startswith('try (var client =') and ('client.' in literal or 'client.' in setup) else ''
+        end = '}' if client else ''
+        return classname, IMPORTS + 'public class Example {\n' + declarations + '\npublic static void main(String[] args) throws Exception {\n' + client + setup + literal + '\n' + observations + '\n' + end + '\n} }\n'
+
+    # Programs compiled together in one javac run before the cases run: program text to
+    # (class name to run, javac result). Many cases share a program across scenarios.
+    compiled = {}
+
+    def run_case(label, literal, name, *, setup='', declarations='', output='', branch=None, refusal=None, compile_refusal=None, observations=''):
         observers=[]
         with scenario(name if name not in scripted else 'yes',case=scripted.get(name),observer=observers) as (folder, env):
-            full = 'public class ' in literal
-            classname = 'AsyncExample' if 'public class AsyncExample' in literal else 'Example'
-            if full:
-                program = literal
-            else:
-                client = 'try (var client = ThinkThen.builder().build()) {' if not literal.startswith('try (var client =') and ('client.' in literal or 'client.' in setup) else ''
-                end = '}' if client else ''
-                program = IMPORTS + 'public class Example {\n' + declarations + '\npublic static void main(String[] args) throws Exception {\n' + client + setup + literal + '\n' + observations + '\n' + end + '\n} }\n'
-            path = folder / (classname + '.java')
-            path.write_text(program)
+            classname, program = program_for(literal, setup=setup, declarations=declarations, observations=observations)
             # Setup belongs to the guide's named Toolbox; it is not a scripted public output.
             (folder / 'toolbox.json').write_text('{"entries":{"topic":{"question":{"function":"choose","question":"What is the message about?","choices":["billing","shipping","other"],"field":"/text"}}}}')
-            built = subprocess.run([javac, '-J-Duser.home='+str(folder / 'home'), '--release', '22', '-Xlint:all', '-Werror', '-cp', classpath, str(path)], cwd=folder, env=env, capture_output=True, text=True, timeout=60)
+            classes = str(folder)
+            if program in compiled:
+                classname, built, classes = compiled[program]
+            else:
+                path = folder / (classname + '.java')
+                path.write_text(program)
+                built = subprocess.run([javac, '-J-Duser.home='+str(folder / 'home'), '--release', '22', '-Xlint:all', '-Werror', '-cp', classpath, str(path)], cwd=folder, env=env, capture_output=True, text=True, timeout=60)
             if compile_refusal:
                 verify(label, built, exit_code=1, refusal=compile_refusal)
                 return
             verify(label + '/compile', built)
             if built.returncode: return
-            ran = subprocess.run([java, '-Duser.home='+str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(folder) + os.pathsep + classpath, classname], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
+            ran = subprocess.run([java, '-Duser.home='+str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', classes + os.pathsep + classpath, classname], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
             server=observers[0]; server.stdin.write('count\n'); server.stdin.flush()
             requests=int(server.stdout.readline())
             if negative and label=='java/0/yes':
@@ -68,6 +79,40 @@ def run_java(classpath, negative=None, *, host_only=False):
                 message=label+': expected '+('zero' if no_request else 'positive')+' backend requests, got '+str(requests)
                 errors.append(message); print('FAIL '+message,flush=True)
 
+    def compile_together(planned, directory):
+        """Compile every distinct valid program once, each in its own package, in one javac
+        run. If that run fails, leave them to compile one by one, so each failure is named."""
+        programs = {}
+        for args, kwargs in planned:
+            if kwargs.get('compile_refusal'):
+                continue
+            classname, program = program_for(args[1], setup=kwargs.get('setup', ''), declarations=kwargs.get('declarations', ''), observations=kwargs.get('observations', ''))
+            programs.setdefault(program, classname)
+        sources = directory / 'sources'
+        paths = []
+        named = {}
+        for number, (program, classname) in enumerate(programs.items()):
+            package = 'guide' + str(number)
+            path = sources / package / (classname + '.java')
+            path.parent.mkdir(parents=True)
+            path.write_text('package ' + package + ';\n' + program)
+            paths.append(str(path))
+            named[program] = package + '.' + classname
+        built = subprocess.run([javac, '-J-Duser.home='+str(directory / 'home'), '--release', '22', '-Xlint:all', '-Werror', '-cp', classpath, '-d', str(directory / 'classes'), *paths], cwd=directory, capture_output=True, text=True, timeout=300)
+        if built.returncode == 0:
+            for program, classname in named.items():
+                compiled[program] = (classname, built, str(directory / 'classes'))
+
+    # Each case has its own folder and fixture, so cases compile and run side by side;
+    # a negative control runs alone, in order.
+    pool = None if negative else concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1))
+    pending = []
+    # Cases are planned first, so their programs compile together before any runs.
+    planned = []
+    def execute(*args, **kwargs):
+        if pool is None:
+            return run_case(*args, **kwargs)
+        planned.append((args, kwargs))
 
     def cases(index, outcomes, *, setup='', declarations=''):
         for name, output in outcomes.items():
@@ -141,13 +186,6 @@ def run_java(classpath, negative=None, *, host_only=False):
             'result-versus-enum': ('var topic=client.choose("Which?","text",Topic.class); boolean wrong=topic==Topic.BILLING;',r'incomparable types'),
             'filter-band': ('FilterOptions.builder().threshold(Threshold.band(0.2,0.8));',r'incompatible types'),
             'filter-entry': ('AnnotationQuestions.builder().put("filter",FilterQuestion.of("Ready?"));',r'incompatible types'),
-            'retired-RecordException': ('Class<?> removed=RecordException.class;',r'cannot find symbol'),
-            'retired-filterRows': ('client.filterRows("Ready?",List.of("text"));',r'cannot find symbol'),
-            'retired-choose-numeric-threshold': ('ChooseOptions.builder().threshold(0.7);',r'incompatible types'),
-            'retired-tag-numeric-threshold': ('TagOptions.builder().threshold(0.7);',r'incompatible types'),
-            'retired-find-numeric-threshold': ('FindOptions.builder().threshold(0.7);',r'incompatible types'),
-            'retired-recognize-numeric-threshold': ('RecognizeOptions.builder().threshold(0.7);',r'incompatible types'),
-            'retired-relate-numeric-threshold': ('RelateOptions.builder().threshold(0.7);',r'incompatible types'),
         }
         for name,(literal,diagnostic) in refusals.items():
             if negative == 'refusal' and name == 'result-in-if':
@@ -158,25 +196,38 @@ def run_java(classpath, negative=None, *, host_only=False):
         runtime = {
             'scalar-blank': ('client.decide("Ready?","");',r'FailedException'),
             'scalar-parent-blank': ('client.annotate(AnnotationQuestions.builder().put("refund",DecideQuestion.of("Ready?")).build(),"");',r'FailedException'),
-            'collection': ('client.decide("Ready?",List.of("text"));',r'IllegalArgumentException.*decideStream'),
-            'missing-toolbox': ('Toolbox.builder().put("refund",DecideQuestion.of("Ready?")).build().choose("absent");',r'UsageException.*No choose question named absent'),
-            'wrong-toolbox': ('Toolbox.builder().put("refund",DecideQuestion.of("Ready?")).build().choose("refund");',r'UsageException.*No choose question named refund'),
-            'missing-entry': ('client.annotate(AnnotationQuestions.builder().put("refund",DecideQuestion.of("Ready?")).build(),"text").answer().choose("absent");',r'UsageException.*No choose annotation named absent'),
-            'wrong-entry': ('client.annotate(AnnotationQuestions.builder().put("refund",DecideQuestion.of("Ready?")).build(),"text").answer().choose("refund");',r'UsageException.*No choose annotation named refund'),
-            'saved-filter-band': ('Toolbox.fromDefinitions("{\\"filter\\":{\\"function\\":\\"filter\\",\\"question\\":\\"Ready?\\",\\"threshold\\":{\\"low\\":0.2,\\"high\\":0.8}}}");',r'UsageException.*decideStream'),
+            'collection': ('client.decide("Ready?",List.of("text"));',r'UsageException.*decideStream'),
+            'missing-toolbox': ('Toolbox.builder().put("refund",DecideQuestion.of("Ready?")).build().choose("absent");',r'UsageException.*the toolbox has no question named `absent`'),
+            'wrong-toolbox': ('Toolbox.builder().put("refund",DecideQuestion.of("Ready?")).build().choose("refund");',r'UsageException.*the toolbox question `refund` asks another function'),
+            'missing-entry': ('client.annotate(AnnotationQuestions.builder().put("refund",DecideQuestion.of("Ready?")).build(),"text").answer().choose("absent");',r'UsageException.*the annotate form has no question named `absent`'),
+            'wrong-entry': ('client.annotate(AnnotationQuestions.builder().put("refund",DecideQuestion.of("Ready?")).build(),"text").answer().choose("refund");',r'UsageException.*the annotate question `refund` asks another function'),
+            'saved-filter-band': ('Toolbox.fromDefinitions("{\\"filter\\":{\\"function\\":\\"filter\\",\\"question\\":\\"Ready?\\",\\"threshold\\":{\\"low\\":0.2,\\"high\\":0.8}}}");',r'UsageException.*for a low/high band'),
         }
         for name,(literal,diagnostic) in runtime.items():
             execute('java/refusal/'+name,literal,'yes',refusal=diagnostic)
+    together = tempfile.TemporaryDirectory(prefix='java-guide-')
+    if planned:
+        compile_together(planned, Path(together.name))
+    for args, kwargs in planned:
+        pending.append(pool.submit(run_case, *args, **kwargs))
     # These additional public cases cover host behavior not expressed by a guide fence.
+    # The host cases are one program: compile it once, then run it in each scenario.
     host_source=(ROOT / 'sdk/java/consumer/src/main/java/JavaIdealCases.java').read_text()
-    for name in ('yes','no','unsure','failed','refund-failed','topic-failed','urgency-failed','refund-unsure','topic-unsure','relations'):
-        with scenario(name) as (folder,env):
-            path=folder / 'JavaIdealCases.java'; path.write_text(host_source)
-            built=subprocess.run([javac,'-J-Duser.home='+str(folder / 'home'),'--release','22','-Xlint:all','-Werror','-cp',classpath,str(path)],cwd=folder,env=env,capture_output=True,text=True,timeout=60)
-            verify('java/host/'+name+'/compile',built)
-            if built.returncode: continue
-            ran=subprocess.run([java,'-Duser.home='+str(folder / 'home'),'--enable-native-access=ALL-UNNAMED','-cp',str(folder)+os.pathsep+classpath,'JavaIdealCases',name],cwd=folder,env=env,capture_output=True,text=True,timeout=90)
-            verify('java/host/'+name,ran,output='Java ideal host contracts passed: '+name+'\n')
+    with tempfile.TemporaryDirectory(prefix='java-host-') as host:
+        host=Path(host); path=host / 'JavaIdealCases.java'; path.write_text(host_source)
+        built=subprocess.run([javac,'-J-Duser.home='+str(host / 'home'),'--release','22','-Xlint:all','-Werror','-cp',classpath,'-d',str(host / 'classes'),str(path)],cwd=host,capture_output=True,text=True,timeout=60)
+        verify('java/host/compile',built)
+        def host_case(name):
+            with scenario(name) as (folder,env):
+                ran=subprocess.run([java,'-Duser.home='+str(folder / 'home'),'--enable-native-access=ALL-UNNAMED','-cp',str(host / 'classes')+os.pathsep+classpath,'JavaIdealCases',name],cwd=folder,env=env,capture_output=True,text=True,timeout=90)
+                verify('java/host/'+name,ran,output='Java ideal host contracts passed: '+name+'\n')
+        if not built.returncode:
+            for name in ('yes','no','unsure','failed','refund-failed','topic-failed','urgency-failed','refund-unsure','topic-unsure','relations'):
+                if pool is None: host_case(name)
+                else: pending.append(pool.submit(host_case,name))
+        for future in pending: future.result()
+        if pool is not None: pool.shutdown()
+    together.cleanup()
     if errors:
         raise AssertionError('Java ideal guide failures: ' + str(len(errors)) + '\n' + '\n'.join(errors))
     print('Java ideal host proof: toolbox types, formatting, ownership and equality passed' if host_only else 'Java ideal guide: every fence accounted for; scenario output, branches and refusals passed')

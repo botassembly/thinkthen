@@ -29,6 +29,7 @@ from jvm_repository import consumer as stage_jvm_consumer, seed as seed_maven, v
 from release_install import finish
 from release_native import prepare as prepare_native
 from release_wheel import python_wheel
+from package_readme import package_readme
 from runtime_floors import FLOORS, requirements as floor_requirements
 from native_platform import current, HOSTS as NATIVE_HOSTS
 
@@ -97,7 +98,6 @@ def jvm(out, checks, version, jvm_platform, library, native):
     repository = seed_maven(cache / 'm2', Path(scratch.name) / 'm2')
     def mvn(*args):
         run('mvn', '-o', '-B', '-q', f'-Dmaven.repo.local={repository}', *args, env=env)
-    run('python3', 'scripts/jvm-generated', env=env)
     mvn('-f', 'sdk/java/pom.xml', 'install', '-DskipTests')
     for name, folder in [('java', 'sdk/java/library'), ('kotlin', 'sdk/kotlin')]:
         package = out / name
@@ -150,8 +150,11 @@ def r_binary(out, rust):
     # R --build produces an installed binary, not the vendored build recipe.
     package = out / 'r'
     package.mkdir()
-    shutil.copytree(ROOT / 'sdk/r', package / 'source', ignore=shutil.ignore_patterns('native', 'tests'))
-    (package / 'source/src/Makevars').write_text('PKG_LIBS = ' + str(rust / 'libthinkthen_r.a') + '\n')
+    shutil.copytree(ROOT / 'sdk/r', package / 'source', ignore=shutil.ignore_patterns('tests'))
+    # R's C file includes the shared library's header and links its archive.
+    include = (ROOT if platform.system() == 'Darwin' else Path('/src')) / 'crates/thinkthen-ffi/include'
+    (package / 'source/src/Makevars').write_text(
+        'PKG_CPPFLAGS = -I' + str(include) + '\nPKG_LIBS = ' + str(rust / 'libthinkthen_ffi.a') + '\n')
     commands = '''set -eu
 mkdir -p "$1/source" "$1/library"
 R CMD INSTALL --build --strip --library="$1/library" "$1/source" >"$1/install.log" 2>&1 || { tail -80 "$1/install.log"; exit 1; }
@@ -182,7 +185,7 @@ Rscript --vanilla -e 'a <- commandArgs(TRUE); db <- installed.packages(); writeL
             inventory = ''.join(f'{hashlib.sha256(data).hexdigest()} {len(data)} {name.removeprefix("thinkthen/")}\n'
                                 for name, data in sorted(files.items())).encode()
             binary.write_bytes(tar_bytes(binary.read_bytes(), {'thinkthen/SHA256': inventory}))
-    assert str(rust / 'libthinkthen_r.a') in (package / 'install.log').read_text(), 'R did not link the shared Rust archive'
+    assert str(rust / 'libthinkthen_ffi.a') in (package / 'install.log').read_text(), 'R did not link the shared Rust archive'
     (package / 'install.log').unlink()
     shutil.rmtree(package / 'source')
     shutil.rmtree(package / 'library')
@@ -527,9 +530,9 @@ def database_packages(out, version, host, rid, cache):
     run('scripts/duckdb-build', env=dict(os.environ,
         THINKTHEN_DUCKDB_DEPS=str(Path(os.environ['THINKTHEN_RUNTIME_PREFIX']) / 'duckdb' if platform.system() == 'Darwin' else TOOLS / f'duckdb/{DUCKDB_VERSION}'),
         THINKTHEN_SQL_ARCHIVE=str(cache / rid / 'libthinkthen_ffi.a'),
-        THINKTHEN_DUCKDB_OUTPUT=str(duck), PM_TICKET=os.environ['PM_JOB'].split()[0]))
+        THINKTHEN_DUCKDB_OUTPUT=str(duck)))
     (out / 'duckdb').mkdir()
-    copy(ROOT / 'databases/duckdb/README.md', out / 'duckdb/README.md')
+    (out / 'duckdb/README.md').write_text(package_readme('duckdb'), encoding='utf-8')
     archive(duck, out / f'duckdb/thinkthen-duckdb-{version}-{host}.tar.gz')
     # Official database runtimes are prerequisites, separate from the extension.
     prerequisite = out / 'prerequisites/duckdb'
@@ -577,8 +580,8 @@ def main():
         sys.exit('usage: scripts/release-candidate OUTPUT_DIRECTORY')
     if (platform.system(), platform.machine()) not in NATIVE_HOSTS:
         sys.exit('candidate supports macOS arm64 and Linux x86-64/arm64')
-    if not os.environ.get('PM_JOB', '').split():
-        sys.exit('Run candidate builds through pm job so containers have a ticket owner')
+    if not os.environ.get('RELAY_JOB_ID'):
+        sys.exit('Run candidate builds through relay-job so its containers carry the job label')
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
     out = Path(sys.argv[1]).resolve() / version / host_info()[0]
     out.mkdir(parents=True, exist_ok=False)

@@ -6,6 +6,10 @@ let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
 let sourceRoot =
   FileManager.default.fileExists(
     atPath: root.appendingPathComponent("sdk/swift/Package.swift").path) ? "sdk/swift/" : ""
+// A packaged release holds the native library in Native; a checkout finds it through
+// THINKTHEN_LIBRARY instead.
+let packaged = FileManager.default.fileExists(
+  atPath: root.appendingPathComponent(sourceRoot + "Sources/ThinkThen/Native").path)
 
 let package = Package(
   name: "ThinkThen",
@@ -13,12 +17,10 @@ let package = Package(
   products: [.library(name: "ThinkThen", targets: ["ThinkThen"])],
   targets: [
     .target(
-      name: "CThinkThen", path: sourceRoot + "Sources/CThinkThen", publicHeadersPath: "include"),
-    .target(
-      name: "ThinkThen", dependencies: ["CThinkThen"],
+      name: "ThinkThen",
       path: sourceRoot + "Sources/ThinkThen",
-      resources: [.copy("Native")],
-      linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))]),
+      resources: packaged ? [.copy("Native")] : [],
+      linkerSettings: [.linkedLibrary("dl", .when(platforms: [.linux]))])
   ],
   swiftLanguageModes: [.v6]
 )

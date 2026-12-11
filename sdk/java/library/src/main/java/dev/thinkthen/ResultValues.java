@@ -2,6 +2,8 @@ package dev.thinkthen;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.node.ObjectNode;
+import dev.thinkthen.internal.GeneralClient;
+import dev.thinkthen.internal.NativeError;
 import java.util.Objects;
 
 /** Shared value operations; never consult the caller's mutable item. */
@@ -37,7 +39,7 @@ final class ResultValues {
         if (row instanceof Answered<?,?> answered) result.set("answer",answer(answered.answer()));
         row.probability().ifPresent(probability -> result.put("probability",probability));
         if (row instanceof Failed<?,?> failed) {
-            var error = result.putObject("error"); error.put("code",failed.error().code().wireName()); error.put("message",failed.error().message());
+            var error = result.putObject("error"); error.put("code",failed.error().code()); error.put("message",failed.error().message());
             failed.error().httpStatus().ifPresent(status -> error.put("http_status",status));
         }
         if (!(row.detail() instanceof NoDetail)) result.set("detail",detail(row.detail()));
@@ -69,20 +71,9 @@ final class ResultValues {
         }
         return Values.tree(detail);
     }
+    /** The library's text for a row, from its saved JSON. */
     static String print(Row<?,?> row) {
-        if (row instanceof Unsure<?,?>) return "unsure";
-        if (row instanceof Failed<?,?> value) return "failed: " + leaf(value.error().code().wireName()) + ": " + leaf(value.error().message());
-        Object value = ((Answered<?,?>)row).answer();
-        return switch (row.function()) {
-            case SCORE -> java.math.BigDecimal.valueOf(((Number)value).doubleValue()).stripTrailingZeros().toPlainString();
-            case TAG -> join((java.util.List<?>)value,ResultValues::leaf);
-            case FIND -> ((java.util.Optional<?>)value).map(span -> leaf(((Span)span).text())).orElse("");
-            case RECOGNIZE -> join((java.util.List<?>)value,item -> { var name=(Entity)item; return leaf(name.kind()) + ": " + leaf(name.text()) + " (" + name.mention().span().savedStart() + ".." + name.mention().span().savedEnd() + ")"; });
-            case RELATE -> join((java.util.List<?>)value,item -> { var relation=(Relation)item; return leaf(relation.source().text()) + " --" + leaf(relation.relation()) + "--> " + leaf(relation.target().text()); });
-            case ANNOTATE -> String.join("\t",((Annotations)value).entries().entrySet().stream().sorted(java.util.Map.Entry.comparingByKey(Values::compareNames)).map(entry -> leaf(entry.getKey())+"="+print(entry.getValue())).toList());
-            default -> leaf(value);
-        };
+        try { return GeneralClient.rowText(json(row).toString()); }
+        catch (NativeError error) { throw Values.error(error); }
     }
-    private static String leaf(Object value) { return Objects.toString(value).replace('\r',' ').replace('\n',' ').replace('\t',' '); }
-    private static String join(java.util.List<?> values,java.util.function.Function<Object,String> print) { return String.join("\t",values.stream().map(print).toList()); }
 }

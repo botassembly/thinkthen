@@ -6,7 +6,10 @@ module ThinkThen
     undef_method :<=>
     attr_reader :function, :status, :probability, :error, :position, :id, :source, :detail, :item
 
-    def initialize(fields, question: nil, item: nil, parent: nil, raw_code: nil)
+    # json is the row's JSON as the library gave it; an annotate entry or a failed row in an
+    # error is printed from its own JSON object.
+    def initialize(fields, question: nil, item: nil, parent: nil, json: nil)
+      @json = json || JSON.generate(fields)
       if parent
         fields = fields.merge("position" => parent.position, "source" => parent.source.to_h)
         fields = fields.merge("id" => parent.id) if parent.id_present?
@@ -16,7 +19,7 @@ module ThinkThen
       @position, @id, @item = parent ? [parent.position, parent.id, parent.item] : [fields["position"], Values.freeze_copy(fields["id"]), item]
       @source = parent ? parent.source : Row.value(Source, fields.fetch("source"))
       @probability = fields["probability"]
-      @error = fields["error"] && Row.row_error(fields["error"], raw_code: raw_code)
+      @error = fields["error"] && Row.row_error(fields["error"])
       @detail = Row.detail(fields.fetch("function"), fields["detail"])
       @answer = answered? ? Row.answer(fields.fetch("function"), fields["answer"], question, self) : nil
       @value = [function, status, @answer, probability, Values.freeze_copy(@error&.to_h), position, id, source, detail].freeze
@@ -49,7 +52,7 @@ module ThinkThen
     def hash = @value.hash
     def to_h = Values.wire(@wire)
     def to_json(*_args) = JSON.generate(@wire)
-    def to_s = Row.text(self, @answer)
+    def to_s = Native.row_string(@json)
     def inspect = "#<#{self.class.name} #{to_s}>"
 
     private
@@ -81,14 +84,10 @@ module ThinkThen
   end
 
   module Row
-    def self.decode(native, question: nil, item: nil)
-      variant(Native.parse(Native.row_json(native)), question: question, item: item, raw_code: native[:error_code])
-    end
-
-    def self.variant(fields, question: nil, item: nil, parent: nil, raw_code: nil)
+    def self.variant(fields, question: nil, item: nil, parent: nil, json: nil)
       function = fields.fetch("function")
       klass = function == "filter" ? Result : ThinkThen.const_get("#{function.capitalize}Row")
-      klass.send(:new, fields, question: question, item: item, parent: parent, raw_code: raw_code)
+      klass.send(:new, fields, question: question, item: item, parent: parent, json: json)
     end
 
     def self.value(klass, fields)
@@ -97,12 +96,9 @@ module ThinkThen
       klass.new(**values)
     end
 
-    def self.row_error(fields, raw_code: nil)
-      name = fields.fetch("code")
-      known = NativeContract::CODE_NAMES.value?(name)
-      RowError.new(code: known ? Native.error_symbol(name) : :unknown, message: Values.freeze_copy(fields.fetch("message")),
-                   http_status: fields["http_status"], raw_code: known ? fields["raw_code"] : raw_code || fields["raw_code"],
-                   raw_name: fields["raw_name"] || (known ? nil : name)).freeze
+    def self.row_error(fields)
+      RowError.new(code: fields.fetch("code"), message: Values.freeze_copy(fields.fetch("message")),
+                   http_status: fields["http_status"]).freeze
     end
 
     def self.relation(fields)
@@ -137,35 +133,6 @@ module ThinkThen
       when "recognize"
         RecognizeDetail.new(pieces: fields.fetch("pieces").map { |entry| value(PieceDetail, entry) }.freeze,
                             names: fields.fetch("names").map { |entry| value(KindDetail, entry) }.freeze)
-      end
-    end
-
-    def self.number(value)
-      parts = value.to_s.split("e")
-      mantissa, exponent = parts.fetch(0), parts[1]
-      return mantissa.sub(/\.0\z/, "") unless exponent
-      "0." + "0" * (-exponent.to_i - 1) + mantissa.delete(".").sub(/0+\z/, "")
-    end
-
-    # Fold only string leaves. The tabs joining labels/entries remain separators.
-    def self.leaf(value) = value.to_s.tr("\r\n\t", "   ")
-    def self.text(row, answer)
-      return "unsure" if row.unsure?
-      if row.failed?
-        # @type var failure: untyped
-        failure = row.error
-        return "failed: #{leaf(failure.raw_name || failure.code)}: #{leaf(failure.message)}"
-      end
-      case row.function
-      when :decide, :filter then answer ? "true" : "false"
-      when :choose then leaf(answer)
-      when :tag then answer.map { |label| leaf(label) }.join("\t")
-      when :score then number(answer)
-      when :rank then answer.to_s
-      when :find then answer ? leaf(answer.text) : ""
-      when :recognize then answer.map { |name| "#{leaf(name.kind)}: #{leaf(name.text)} (#{name.start}..#{name.end})" }.join("\t")
-      when :relate then answer.map { |entry| "#{leaf(entry.source.text)} --#{leaf(entry.relation)}--> #{leaf(entry.target.text)}" }.join("\t")
-      when :annotate then answer.map { |name, entry| "#{leaf(name)}=#{entry}" }.join("\t")
       end
     end
   end

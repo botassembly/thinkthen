@@ -25,8 +25,11 @@ def inventory():
 
 def environment():
     # Keep platform runtime variables; isolate caller configuration and credentials.
+    # Bash reads startup files when SSH_CLIENT is set, and a stock Ubuntu one
+    # prints to examples whose output is checked.
     result = {key: value for key, value in os.environ.items()
-              if not key.startswith('THINKTHEN_') and not key.endswith(('_API_KEY', '_TOKEN', '_SECRET', '_PASSWORD'))}
+              if not key.startswith(('THINKTHEN_', 'SSH_', 'SSH2_'))
+              and not key.endswith(('_API_KEY', '_TOKEN', '_SECRET', '_PASSWORD'))}
     result.pop('PYTHONPATH', None)
     return result
 
@@ -56,6 +59,9 @@ def scenario(name, *, case=None, observer=None):
             target = folder / child
             target.mkdir()
             env[key] = str(target)
+        # A failed-backend example shows the failure, not the resend waits.
+        (folder / 'config/thinkthen').mkdir()
+        (folder / 'config/thinkthen/config.json').write_text('{"retry": {"max_retries": 0}}')
         arguments = [executable, '--guide-scenario', name]
         if case is not None:
             path = folder / 'case.json'

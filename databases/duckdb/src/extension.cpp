@@ -14,9 +14,10 @@
 #include "yyjson.hpp"
 #include <atomic>
 #include <cstdlib>
+#include <cstring>
+#include <deque>
 #include <memory>
 #include <mutex>
-#include <cmath>
 #include <map>
 
 namespace {
@@ -24,6 +25,7 @@ using namespace duckdb;
 using namespace duckdb_yyjson;
 using ClientOwner = std::shared_ptr<thinkthen_client>;
 using CallOwner = std::unique_ptr<thinkthen_sql_call, decltype(&thinkthen_sql_call_free)>;
+using QuestionOwner = std::shared_ptr<thinkthen_question>;
 using Document = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
 struct BufferOwner {
     thinkthen_buffer value{};
@@ -31,7 +33,6 @@ struct BufferOwner {
 };
 struct RowOwner {
     thinkthen_row value{};
-    Document projection{nullptr,yyjson_doc_free};
     RowOwner() { value.struct_size = sizeof(value); }
     ~RowOwner() { thinkthen_row_free(&value); }
 };
@@ -42,58 +43,193 @@ struct ErrorOwner {
 };
 const char *Bytes(const string &value) { return value.data(); }
 string Text(const thinkthen_buffer &value) { return string(reinterpret_cast<const char *>(value.data), value.len); }
-#include "values.hpp"
-Value EngineCode(int32_t number) {
-    auto code = thinkthen_code_name(number);
-    if (!code) throw InvalidInputException("usage.abi: unknown engine error code");
-    try { return Value(code).DefaultCastAs(CodeType()); }
-    catch (const Exception &) { throw InvalidInputException("usage.abi: unknown engine error code"); }
+LogicalType EnumType(std::initializer_list<const char *> names) {
+    Vector values(LogicalTypeId::VARCHAR, names.size());
+    idx_t index = 0;
+    for (auto name : names) values.SetValue(index++, Value(name));
+    return LogicalType::ENUM(values, names.size());
 }
+#include "contract_types.hpp"
 void Checked(int32_t result, ErrorOwner &error) {
     if (result >= 0) return;
-    auto code = EngineCode(error.value.code).ToString();
-    throw InvalidInputException("%s: %s", code.c_str(), Text(error.value.message).c_str());
+    auto code = thinkthen_code_name(error.value.code);
+    if (!code) throw InvalidInputException("usage.abi: unknown engine error code");
+    throw InvalidInputException("%s: %s", code, Text(error.value.message).c_str());
 }
-ClientOwner Client(const string &settings) {
-    thinkthen_client *client = nullptr;
+string Quote(const string &value) {
+    auto doc = yyjson_mut_doc_new(nullptr);
+    yyjson_mut_doc_set_root(doc, yyjson_mut_strncpy(doc, value.data(), value.size()));
+    auto text = yyjson_mut_write(doc, 0, nullptr);
+    string result(text);
+    std::free(text); yyjson_mut_doc_free(doc);
+    return result;
+}
+// A list, map or struct argument goes to the library as JSON text.
+string Encode(const Value &value) {
+    if (value.IsNull()) return "null";
+    auto type = value.type();
+    if (type.id() == LogicalTypeId::LIST) {
+        string result = "[";
+        for (auto &child : ListValue::GetChildren(value)) {
+            if (result.size() > 1) result += ",";
+            result += Encode(child);
+        }
+        return result + "]";
+    }
+    if (type.id() == LogicalTypeId::MAP) {
+        string result = "{";
+        for (auto &entry : MapValue::GetChildren(value)) {
+            auto &pair = StructValue::GetChildren(entry);
+            if (pair[0].IsNull()) throw InvalidInputException("usage.option: description keys cannot be NULL");
+            if (result.size() > 1) result += ",";
+            result += Quote(pair[0].GetValue<string>()) + ":" + Encode(pair[1]);
+        }
+        return result + "}";
+    }
+    if (type.id() == LogicalTypeId::STRUCT) {
+        string result = "{";
+        auto &children = StructValue::GetChildren(value);
+        for (idx_t i = 0; i < children.size(); ++i) {
+            if (children[i].IsNull()) continue;
+            if (result.size() > 1) result += ",";
+            result += Quote(StructType::GetChildName(type, i).GetIdentifierName()) + ":" + Encode(children[i]);
+        }
+        return result + "}";
+    }
+    if (type == LogicalType::JSON()) return value.GetValue<string>();
+    if (type.id() == LogicalTypeId::VARCHAR || type.id() == LogicalTypeId::ENUM) return Quote(value.ToString());
+    return value.ToString();
+}
+// One SQL value as the library reads it. Text points into held, which outlives the call.
+thinkthen_sql_cell Cell(const Value &value, std::deque<string> &held) {
+    thinkthen_sql_cell cell{};
+    cell.kind = THINKTHEN_SQL_NULL;
+    if (value.IsNull()) return cell;
+    auto text = [&](uint32_t kind, string data) {
+        held.push_back(std::move(data));
+        cell.kind = kind;
+        cell.text = {held.back().data(), held.back().size()};
+    };
+    switch (value.type().id()) {
+    case LogicalTypeId::BOOLEAN: cell.kind = THINKTHEN_SQL_BOOLEAN; cell.boolean = value.GetValue<bool>() ? 1 : 0; break;
+    case LogicalTypeId::TINYINT: case LogicalTypeId::SMALLINT: case LogicalTypeId::INTEGER: case LogicalTypeId::BIGINT:
+    case LogicalTypeId::UTINYINT: case LogicalTypeId::USMALLINT: case LogicalTypeId::UINTEGER: case LogicalTypeId::UBIGINT:
+        cell.kind = THINKTHEN_SQL_INTEGER; cell.integer = value.GetValue<int64_t>(); break;
+    case LogicalTypeId::FLOAT: case LogicalTypeId::DOUBLE: case LogicalTypeId::DECIMAL:
+        cell.kind = THINKTHEN_SQL_REAL; cell.real = value.GetValue<double>(); break;
+    case LogicalTypeId::LIST: case LogicalTypeId::MAP: case LogicalTypeId::STRUCT: text(THINKTHEN_SQL_JSON, Encode(value)); break;
+    default: text(value.type() == LogicalType::JSON() ? THINKTHEN_SQL_JSON : THINKTHEN_SQL_TEXT, value.ToString());
+    }
+    return cell;
+}
+thinkthen_sql_argument Argument(const char *name, const Value &value, std::deque<string> &held) {
+    return {{name, std::strlen(name)}, Cell(value, held)};
+}
+ClientOwner Client(const std::map<string, Value> &settings) {
+    std::deque<string> held;
+    vector<thinkthen_sql_argument> arguments;
+    for (auto &item : settings) arguments.push_back(Argument(item.first.c_str(), item.second, held));
+    BufferOwner json;
     ErrorOwner error;
-    Checked(thinkthen_sql_client_open(Bytes(settings), settings.size(), &client, &error.value), error);
+    Checked(thinkthen_sql_settings_from_arguments(arguments.data(), arguments.size(), &json.value, &error.value), error);
+    thinkthen_client *client = nullptr;
+    auto text = Text(json.value);
+    Checked(thinkthen_sql_client_open(Bytes(text), text.size(), &client, &error.value), error);
     return ClientOwner(client, thinkthen_client_free);
 }
 struct Session : ClientContextState {
     std::mutex mutex;
-    std::map<string, string> settings;
+    std::map<string, Value> settings;
     ClientOwner client;
     ClientOwner Current() {
         std::lock_guard<std::mutex> lock(mutex);
-        if (!client) client = Client("{}");
+        if (!client) client = Client(settings);
         return client;
     }
     void Configure(const string &key, const Value &value) {
         std::lock_guard<std::mutex> lock(mutex);
         auto replacement = settings;
         if (value.IsNull()) replacement.erase(key);
-        else replacement[key] = Encode(value);
-        string json = "{";
-        string retry = "{";
-        for (auto &item : replacement) {
-            auto &target = tt_setting(item.first.c_str()) != 4 ? json : retry;
-            if (target.size() > 1) target += ",";
-            target += Quote(item.first) + ":" + item.second;
-        }
-        if (retry.size() > 1) { if (json.size() > 1) json += ","; json += "\"retry\":" + retry + "}"; }
-        auto admitted = Client(json + "}");
+        else replacement[key] = value;
+        auto admitted = Client(replacement);
         settings = std::move(replacement); client = std::move(admitted);
     }
 };
+ClientOwner Current(ClientContext &context) { return context.registered_state->GetOrCreate<Session>("thinkthen")->Current(); }
 template <int Option> void Configure(ClientContext &context, SetScope scope, Value &value) {
     if (scope == SetScope::GLOBAL) throw InvalidInputException("usage.option: ThinkThen settings are session-only");
     context.registered_state->GetOrCreate<Session>("thinkthen")->Configure(SettingKey(Option), value);
 }
-using QuestionOwner = std::shared_ptr<thinkthen_question>;
+string Write(yyjson_val *value) {
+    size_t length = 0;
+    auto text = yyjson_val_write(value, 0, &length);
+    if (!text) throw InvalidInputException("usage.abi: the library gave JSON that could not be written again");
+    string result(text, length);
+    std::free(text);
+    return result;
+}
+// DuckDB's JSON cast wants each field of a STRUCT and no other, but a value may leave a
+// field out, as an annotate outcome does. Write the JSON again with each field the type
+// names, null where the value has none.
+string Complete(yyjson_val *value, const LogicalType &type) {
+    if (!value || yyjson_is_null(value)) return "null";
+    string result;
+    size_t index, count;
+    yyjson_val *key, *item;
+    if (type.id() == LogicalTypeId::STRUCT && yyjson_is_obj(value)) {
+        for (auto &child : StructType::GetChildTypes(type)) {
+            string name = child.first.c_str();
+            result += (result.empty() ? "{" : ",") + Quote(name) + ":" +
+                Complete(yyjson_obj_getn(value, name.data(), name.size()), child.second);
+        }
+        return result.empty() ? "{}" : result + "}";
+    }
+    if (type.id() == LogicalTypeId::MAP && yyjson_is_obj(value)) {
+        yyjson_obj_foreach(value, index, count, key, item)
+            result += (result.empty() ? "{" : ",") + Write(key) + ":" + Complete(item, MapType::ValueType(type));
+        return result.empty() ? "{}" : result + "}";
+    }
+    if (type.id() == LogicalTypeId::LIST && yyjson_is_arr(value)) {
+        yyjson_arr_foreach(value, index, count, item)
+            result += (result.empty() ? "[" : ",") + Complete(item, ListType::GetChildType(type));
+        return result.empty() ? "[]" : result + "]";
+    }
+    return Write(value);
+}
+// A nested value comes as JSON text; DuckDB's JSON functions give it the column's type.
+Value Nested(ClientContext &context, const string &text, const LogicalType &type) {
+    auto json = Value(text).DefaultCastAs(LogicalType::JSON());
+    if (type == LogicalType::JSON()) return json;
+    try { return json.CastAs(context, type); }
+    catch (const Exception &) {}
+    Document doc(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
+    if (!doc) throw InvalidInputException("usage.abi: the library gave a value that is not JSON");
+    return Value(Complete(yyjson_doc_get_root(doc.get()), type)).DefaultCastAs(LogicalType::JSON()).CastAs(context, type);
+}
+Value Scalar(const Value &value, const LogicalType &type) {
+    if (value.type() == type) return value;
+    try { return value.DefaultCastAs(type); }
+    catch (const Exception &) { throw InvalidInputException("usage.abi: the library gave %s, which is not a %s", value.ToString(), type.ToString()); }
+}
+// One finished column of a row, as the library gives it, in the column's DuckDB type.
+Value Finished(ClientContext &context, const thinkthen_row &row, uint32_t column, const LogicalType &type) {
+    thinkthen_sql_cell cell{};
+    ErrorOwner error;
+    Checked(thinkthen_sql_row_cell(&row, column, &cell, &error.value), error);
+    switch (cell.kind) {
+    case THINKTHEN_SQL_NULL: return Value(type);
+    case THINKTHEN_SQL_BOOLEAN: return Scalar(Value::BOOLEAN(cell.boolean != 0), type);
+    case THINKTHEN_SQL_INTEGER: return Scalar(Value::BIGINT(cell.integer), type);
+    case THINKTHEN_SQL_REAL: return Scalar(Value::DOUBLE(cell.real), type);
+    case THINKTHEN_SQL_TEXT: return Scalar(Value(string(cell.text.data, cell.text.len)), type);
+    case THINKTHEN_SQL_JSON: return Nested(context, string(cell.text.data, cell.text.len), type);
+    default: throw InvalidInputException("usage.abi: unknown SQL value kind");
+    }
+}
 struct PipelineCount { idx_t value = 1; };
 struct Binding : FunctionData {
     string function, identity, name;
+    uint32_t id = 0;
     bool json, has_name = false, raise_if_failed = false;
     idx_t record;
     std::shared_ptr<PipelineCount> pipelines = std::make_shared<PipelineCount>();
@@ -125,9 +261,17 @@ struct Invocation : GlobalTableFunctionState {
     uint64_t ranked_chunk_end = 0;
     idx_t ranked_chunk_index = DConstants::INVALID_INDEX;
 };
+#ifdef THINKTHEN_TEST_BUILD
+// The most input chunks any statement held at once since this was last read, for tests.
+std::atomic<idx_t> held_peak{0};
+void HeldPeak(DataChunk &, ExpressionState &, Vector &result) {
+    result.SetVectorType(VectorType::CONSTANT_VECTOR);
+    result.SetValue(0, Value::BIGINT(static_cast<int64_t>(held_peak.exchange(0))));
+}
+#endif
 unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionInitInput &input) {
     auto &bind = input.bind_data->Cast<Binding>();
-    auto client = context.registered_state->GetOrCreate<Session>("thinkthen")->Current();
+    auto client = Current(context);
     auto state = make_uniq<Invocation>();
     state->remaining_pipelines = bind.pipelines->value;
     thinkthen_sql_call *call = nullptr;
@@ -142,10 +286,12 @@ uint8_t Interrupted(void *context) { return static_cast<ClientContext *>(context
 void CheckInterrupt(ClientContext &context, Invocation &state) {
     if (context.IsInterrupted()) { state.call.reset(); throw InterruptException(); }
 }
-void Emit(DataChunk &output, idx_t index, const RowOwner &owner, Invocation &state, const Binding &bind) {
-    const auto &row=owner.value;
-    auto root=yyjson_doc_get_root(owner.projection.get());
-    auto field=[&](const char *name){return yyjson_obj_get(root,name);};
+// The result columns, after the input's own, in the order the guide gives them.
+const uint32_t COLUMNS[] = {THINKTHEN_SQL_COLUMN_POSITION, THINKTHEN_SQL_COLUMN_ID_JSON, THINKTHEN_SQL_COLUMN_ANSWER,
+    THINKTHEN_SQL_COLUMN_PROBABILITY, THINKTHEN_SQL_COLUMN_STATUS, THINKTHEN_SQL_COLUMN_ERROR_CODE,
+    THINKTHEN_SQL_COLUMN_ERROR_MESSAGE, THINKTHEN_SQL_COLUMN_ERROR_HTTP_STATUS, THINKTHEN_SQL_COLUMN_SOURCE,
+    THINKTHEN_SQL_COLUMN_DETAIL};
+void Emit(ClientContext &context, DataChunk &output, const thinkthen_row &row, Invocation &state, const Binding &bind) {
     auto original = state.retained.lower_bound(row.position);
     if (original == state.retained.end()) throw InvalidInputException("usage.abi: unknown row position");
     auto &retained = original->second;
@@ -174,46 +320,61 @@ void Emit(DataChunk &output, idx_t index, const RowOwner &owner, Invocation &sta
     }
     idx_t col = 0;
     for (; col < source->ColumnCount(); ++col) output.data[col].Append(source->GetValue(col, offset));
+    for (auto column : COLUMNS) { output.data[col].Append(Finished(context, row, column, bind.types[col])); ++col; }
     if (--retained.remaining == 0) state.retained.erase(original);
-    auto put = [&](Value value) { output.data[col++].Append(value); };
-    put(Value::BIGINT(static_cast<int64_t>(row.position)));
-    put(Project(LogicalType::JSON(), field("id")));
-    put(bind.function == "annotate" ? AnnotationAnswer(bind.types[col], field("answer")) : Project(bind.types[col], field("answer")));
-    put(std::isnan(row.probability) ? Value(LogicalTypeId::DOUBLE) : Value::DOUBLE(row.probability));
-    const char *status = row.status == THINKTHEN_STATUS_ANSWERED ? "answered" : row.status == THINKTHEN_STATUS_UNSURE ? "unsure" : row.status == THINKTHEN_STATUS_FAILED ? "failed" : nullptr;
-    if (!status) throw InvalidInputException("usage.abi: unknown engine status");
-    put(Value(status).DefaultCastAs(StatusType()));
-    if (row.error_code) put(EngineCode(row.error_code));
-    else put(Value(CodeType()));
-    auto error=field("error");
-    put(Project(LogicalTypeId::VARCHAR,error ? yyjson_obj_get(error,"message") : nullptr));
-    put(Project(LogicalTypeId::BIGINT,error ? yyjson_obj_get(error,"http_status") : nullptr));
-    put(Project(SourceType(),field("source")));
-    put(Project(bind.types[col],field(bind.function=="annotate" ? "answer" : "detail")));
 }
-bool Select(const RowOwner &owner, Invocation &state, const Binding &bind) {
-    const auto &row=owner.value;
-    auto root=yyjson_doc_get_root(owner.projection.get());
-    bool selected=bind.function!="filter" ||
-        (row.status==THINKTHEN_STATUS_ANSWERED && yyjson_is_true(yyjson_obj_get(root,"answer")));
-    if (!selected) {
-        auto original = state.retained.lower_bound(row.position);
-        if (original == state.retained.end()) throw InvalidInputException("usage.abi: unknown row position");
-        if (--original->second.remaining == 0) state.retained.erase(original);
+// Free each input chunk whose every row the library has settled: returned already, or
+// declined by a filter, which returns no row for it. A rank settles none, so each of its
+// chunks goes when its last row has been returned.
+void Settle(Invocation &state) {
+    auto settled = thinkthen_sql_call_settled(state.call.get());
+    while (!state.retained.empty() && state.retained.begin()->first <= settled) state.retained.erase(state.retained.begin());
+}
+void Submit(ClientContext &context, Invocation &state, const Binding &bind, DataChunk &input) {
+    vector<string> values;
+    values.reserve(input.size());
+    vector<thinkthen_sql_input> records;
+    records.reserve(input.size());
+    state.position += input.size();
+    auto &retained = state.retained[state.position];
+    retained.remaining = input.size();
+    if (bind.function == "rank") {
+        retained.spilled = make_uniq<ColumnDataCollection>(context, input.GetTypes());
+        if (!state.ranked_chunk.ColumnCount()) retained.spilled->InitializeScanChunk(state.ranked_chunk);
+        retained.spilled->Append(input);
+    } else {
+        retained.source.Initialize(context, input.GetTypes(), input.size());
+        input.Copy(retained.source);
     }
-    return selected;
-}
-int32_t Poll(ClientContext &context, Invocation &state, RowOwner &row, uint32_t timeout) {
+#ifdef THINKTHEN_TEST_BUILD
+    for (auto held = held_peak.load(); held < state.retained.size() && !held_peak.compare_exchange_weak(held, state.retained.size());) {}
+#endif
+    for (idx_t i = 0; i < input.size(); ++i) {
+        CheckInterrupt(context, state);
+        auto value = input.GetValue(bind.record, i);
+        if (value.IsNull()) { records.push_back({THINKTHEN_RECORD_MISSING, nullptr, 0}); continue; }
+        values.push_back(value.GetValue<string>());
+        records.push_back({static_cast<uint32_t>(bind.json ? THINKTHEN_RECORD_JSON : THINKTHEN_RECORD_TEXT),
+                           Bytes(values.back()), values.back().size()});
+    }
     ErrorOwner error;
-    auto result = thinkthen_sql_call_poll(state.call.get(), timeout, Interrupted, &context, &row.value, &error.value);
-    CheckInterrupt(context, state);
-    Checked(result, error);
-    if(result==THINKTHEN_OK){
-        BufferOwner json;
-        Checked(thinkthen_row_host_json(&row.value,&json.value,&error.value),error);
-        row.projection=Parse(Text(json.value));
+    Checked(thinkthen_sql_call_send_chunk(state.call.get(), records.data(), records.size(), &error.value), error);
+}
+// The one polling loop: add rows to output until it is full, the library asks for input or
+// ends, or it has rows in hand and nothing more is ready. Returns what stopped it, or
+// THINKTHEN_OK when output is full.
+int32_t Fill(ClientContext &context, Invocation &state, const Binding &bind, DataChunk &output, idx_t &count) {
+    while (count < STANDARD_VECTOR_SIZE) {
+        RowOwner row;
+        ErrorOwner error;
+        auto result = thinkthen_sql_call_poll(state.call.get(), count ? 0 : 20, Interrupted, &context, &row.value, &error.value);
+        CheckInterrupt(context, state);
+        Checked(result, error);
+        if (result == THINKTHEN_OK) { Emit(context, output, row.value, state, bind); ++count; }
+        Settle(state);
+        if (result == THINKTHEN_NEEDS_INPUT || result == THINKTHEN_END || (result == THINKTHEN_PENDING && count)) return result;
     }
-    return result;
+    return THINKTHEN_OK;
 }
 OperatorResultType Run(ExecutionContext &context, TableFunctionInput &data, DataChunk &input, DataChunk &output) {
     auto &state = data.global_state->Cast<Invocation>();
@@ -221,48 +382,13 @@ OperatorResultType Run(ExecutionContext &context, TableFunctionInput &data, Data
     auto &bind = data.bind_data->Cast<Binding>();
     auto &local = data.local_state->Cast<LocalInvocation>();
     idx_t count = 0;
-    while (count < STANDARD_VECTOR_SIZE) {
-        RowOwner row;
-        auto result = Poll(context.client, state, row, count ? 0 : 20);
-        if (result == THINKTHEN_OK) { if (Select(row, state, bind)) Emit(output, count++, row, state, bind); }
-        else if (result == THINKTHEN_PENDING && count) {
-            output.CheckCardinality(count); return OperatorResultType::HAVE_MORE_OUTPUT;
-        }
-        else if (result == THINKTHEN_NEEDS_INPUT) {
-            if (local.submitted) { local.submitted = false; output.CheckCardinality(count); return OperatorResultType::NEED_MORE_INPUT; }
-            vector<string> values;
-            values.reserve(input.size());
-            vector<thinkthen_sql_input> records;
-            records.reserve(input.size());
-            state.position += input.size();
-            auto &retained = state.retained[state.position];
-            retained.remaining = input.size();
-            if (bind.function == "rank") {
-                retained.spilled = make_uniq<ColumnDataCollection>(context.client, input.GetTypes());
-                if (!state.ranked_chunk.ColumnCount()) retained.spilled->InitializeScanChunk(state.ranked_chunk);
-                retained.spilled->Append(input);
-            } else {
-                retained.source.Initialize(context.client, input.GetTypes(), input.size());
-                input.Copy(retained.source);
-            }
-            for (idx_t i = 0; i < input.size(); ++i) {
-                CheckInterrupt(context.client, state);
-                auto value = input.GetValue(bind.record, i);
-                if (value.IsNull()) { records.push_back({THINKTHEN_RECORD_MISSING, nullptr, 0}); continue; }
-                values.push_back(value.GetValue<string>());
-                records.push_back({static_cast<uint32_t>(bind.json ? THINKTHEN_RECORD_JSON : THINKTHEN_RECORD_TEXT),
-                                   Bytes(values.back()), values.back().size()});
-            }
-            ErrorOwner error;
-            Checked(thinkthen_sql_call_send_chunk(state.call.get(), records.data(), records.size(), &error.value), error);
-            local.submitted = true;
-        } else if (result == THINKTHEN_END) {
-            if (count) { output.CheckCardinality(count); return OperatorResultType::HAVE_MORE_OUTPUT; }
-            output.CheckCardinality(count); return OperatorResultType::FINISHED;
-        }
+    for (;;) {
+        auto result = Fill(context.client, state, bind, output, count);
+        if (result == THINKTHEN_NEEDS_INPUT && !local.submitted) { Submit(context.client, state, bind, input); local.submitted = true; continue; }
+        output.CheckCardinality(count);
+        if (result == THINKTHEN_NEEDS_INPUT) { local.submitted = false; return OperatorResultType::NEED_MORE_INPUT; }
+        return result == THINKTHEN_END && !count ? OperatorResultType::FINISHED : OperatorResultType::HAVE_MORE_OUTPUT;
     }
-    output.CheckCardinality(count);
-    return OperatorResultType::HAVE_MORE_OUTPUT;
 }
 OperatorFinalizeResultType Final(ExecutionContext &context, TableFunctionInput &data, DataChunk &output) {
     auto &state = data.global_state->Cast<Invocation>();
@@ -276,20 +402,9 @@ OperatorFinalizeResultType Final(ExecutionContext &context, TableFunctionInput &
     if (state.remaining_pipelines) return OperatorFinalizeResultType::FINISHED;
     if (!state.ended) { thinkthen_sql_call_end_input(state.call.get()); state.ended = true; }
     idx_t count = 0;
-    while (count < STANDARD_VECTOR_SIZE) {
-        RowOwner row;
-        auto result = Poll(context.client, state, row, count ? 0 : 20);
-        if (result == THINKTHEN_OK) { if (Select(row, state, bind)) Emit(output, count++, row, state, bind); }
-        else if (result == THINKTHEN_PENDING && count) {
-            output.CheckCardinality(count); return OperatorFinalizeResultType::HAVE_MORE_OUTPUT;
-        }
-        else if (result == THINKTHEN_END) {
-            if (count) { output.CheckCardinality(count); return OperatorFinalizeResultType::HAVE_MORE_OUTPUT; }
-            output.CheckCardinality(count); return OperatorFinalizeResultType::FINISHED;
-        }
-    }
+    auto result = Fill(context.client, state, bind, output, count);
     output.CheckCardinality(count);
-    return OperatorFinalizeResultType::HAVE_MORE_OUTPUT;
+    return result == THINKTHEN_END && !count ? OperatorFinalizeResultType::FINISHED : OperatorFinalizeResultType::HAVE_MORE_OUTPUT;
 }
 struct Sequential : PhysicalOperator {
     std::shared_ptr<PipelineCount> pipelines;
@@ -327,7 +442,202 @@ struct LogicalSequential : LogicalExtensionOperator {
         auto &op = planner.Make<Sequential>(types, pipelines); op.children.push_back(child); return op;
     }
 };
-#include "binding.hpp"
+// thinkthen_call runs one general request, written as JSON, and gives each result as JSON.
+struct CallBinding : FunctionData {
+    string request;
+    unique_ptr<FunctionData> Copy() const override { return make_uniq<CallBinding>(*this); }
+    bool Equals(const FunctionData &other) const override { return request == other.Cast<CallBinding>().request; }
+};
+struct CallState : GlobalTableFunctionState {
+    CallOwner call{nullptr, thinkthen_sql_call_free};
+    bool ended = false;
+};
+unique_ptr<FunctionData> CallBind(ClientContext &, TableFunctionBindInput &input, vector<LogicalType> &types, vector<Identifier> &names) {
+    auto bind = make_uniq<CallBinding>();
+    bind->request = input.inputs[0].IsNull() ? "null" : input.inputs[0].ToString();
+    types = {LogicalType::JSON()};
+    names = {Identifier("result")};
+    return bind;
+}
+unique_ptr<GlobalTableFunctionState> CallInit(ClientContext &context, TableFunctionInitInput &input) {
+    auto &bind = input.bind_data->Cast<CallBinding>();
+    auto client = Current(context);
+    auto state = make_uniq<CallState>();
+    thinkthen_sql_call *call = nullptr;
+    ErrorOwner error;
+    Checked(thinkthen_sql_call_open_json(client.get(), Bytes(bind.request), bind.request.size(), &call, &error.value), error);
+    state->call.reset(call);
+    return state;
+}
+void CallScan(ClientContext &context, TableFunctionInput &data, DataChunk &output) {
+    auto &state = data.global_state->Cast<CallState>();
+    idx_t count = 0;
+    while (!state.ended && count < STANDARD_VECTOR_SIZE) {
+        BufferOwner result;
+        ErrorOwner error;
+        auto status = thinkthen_sql_call_poll_json(state.call.get(), count ? 0 : 20, Interrupted, &context, &result.value, &error.value);
+        if (context.IsInterrupted()) { state.call.reset(); throw InterruptException(); }
+        Checked(status, error);
+        if (status == THINKTHEN_OK) { output.data[0].Append(Value(Text(result.value)).DefaultCastAs(LogicalType::JSON())); ++count; }
+        else if (status == THINKTHEN_NEEDS_INPUT) thinkthen_sql_call_end_input(state.call.get());
+        else if (status == THINKTHEN_END) state.ended = true;
+        else if (count) break;
+    }
+    output.CheckCardinality(count);
+}
+Value Argument(TableFunctionBindInput &input, const string &name, idx_t position = DConstants::INVALID_INDEX) {
+    auto found = input.named_parameters.find(Identifier(name));
+    if (position < input.inputs.size()) {
+        if (found != input.named_parameters.end()) throw InvalidInputException("usage.question: duplicate %s", name);
+        return input.inputs[position];
+    }
+    return found == input.named_parameters.end() ? Value() : found->second;
+}
+const char *RequiredList(const string &function) {
+    for (auto name : {"choices", "labels", "levels", "kinds", "rules", "questions"})
+        if (HasArgument(function, name)) return name;
+    return nullptr;
+}
+void TextArgument(const string &name, const Value &value) {
+    if (!value.IsNull() && value.type().id() != LogicalTypeId::VARCHAR)
+        throw InvalidInputException("usage.option: %s expects VARCHAR, received %s", name, value.type().ToString());
+}
+// The library builds the question from the SQL arguments, by name, and refuses a bad one.
+QuestionOwner Admit(TableFunctionBindInput &input, const Binding &bind) {
+    std::deque<string> held;
+    vector<thinkthen_sql_argument> arguments;
+    auto list = RequiredList(bind.function);
+    bool wording = HasArgument(bind.function, "question");
+    if (wording) arguments.push_back(Argument("question", input.inputs[1], held));
+    if (list) arguments.push_back(Argument(list, Argument(input, list, wording ? 2 : 1), held));
+    for (auto name : {"descriptions", "threshold", "low", "high", "field", "top", "yes_means", "no_means"}) {
+        auto value = Argument(input, name);
+        if (!value.IsNull()) arguments.push_back(Argument(name, value, held));
+    }
+    thinkthen_question *raw = nullptr;
+    ErrorOwner error;
+    Checked(thinkthen_sql_question_from_arguments(static_cast<thinkthen_function>(bind.id), arguments.data(), arguments.size(), &raw, &error.value), error);
+    return QuestionOwner(raw, thinkthen_question_free);
+}
+Document Parse(const string &text) {
+    Document doc(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
+    if (!doc) throw InvalidInputException("usage.question: questions must be JSON");
+    return doc;
+}
+// Annotate's columns have a field for each of its questions, typed by that question's function.
+LogicalType AnnotationType(yyjson_val *questions, bool bare) {
+    child_list_t<LogicalType> fields;
+    size_t index, size; yyjson_val *key, *child;
+    yyjson_obj_foreach(questions, index, size, key, child) {
+        auto function = yyjson_get_str(yyjson_obj_get(child, "function"));
+        if (!function) throw InvalidInputException("usage.question: missing annotation function");
+        fields.emplace_back(yyjson_get_str(key), bare ? AnswerType(function) : LogicalType::STRUCT({
+            {"function", LogicalTypeId::VARCHAR}, {"status", StatusType()},
+            {"answer", AnswerType(function)}, {"probability", LogicalTypeId::DOUBLE},
+            {"error", LogicalType::STRUCT({{"code", CodeType()}, {"message", LogicalTypeId::VARCHAR}, {"http_status", LogicalTypeId::BIGINT}})},
+            {"detail", DetailType(function)}}));
+    }
+    return LogicalType::STRUCT(std::move(fields));
+}
+unique_ptr<LogicalOperator> Bind(ClientContext &, TableFunctionBindInput &input, TableIndex index, vector<Identifier> &names) {
+    auto bind = make_uniq<Binding>();
+    bind->function = input.table_function.GetName().GetIdentifierName().substr(10);
+    for (auto id : FunctionIds) if (bind->function == FunctionName(id)) bind->id = id;
+    bind->record = DConstants::INVALID_INDEX;
+    auto record = Argument(input, "record");
+    TextArgument("record", record);
+    auto record_name = record.IsNull() ? "record" : record.GetValue<string>();
+    for (idx_t i = 0; i < input.input_table_names.size(); ++i) {
+        if (input.input_table_names[i] == Identifier(record_name)) bind->record = i;
+    }
+    if (bind->record == DConstants::INVALID_INDEX)
+        throw InvalidInputException("usage.sql-selection: record column %s was not found; select a VARCHAR or JSON column with record := 'column_name'", record_name);
+    if (input.input_table_types[bind->record].id() != LogicalTypeId::VARCHAR)
+        throw InvalidInputException("usage.sql-selection: record column %s expects VARCHAR or JSON, received %s", record_name, input.input_table_types[bind->record].ToString());
+    bind->json = input.input_table_types[bind->record] == LogicalType::JSON();
+    bind->question = Admit(input, *bind);
+    auto name = Argument(input, "name");
+    TextArgument("name", name);
+    bind->has_name = !name.IsNull();
+    if (bind->has_name) bind->name = name.GetValue<string>();
+    LogicalType answer, detail;
+    if (bind->function == "annotate") {
+        auto questions = Parse(Encode(Argument(input, "questions", 1)));
+        answer = AnnotationType(yyjson_doc_get_root(questions.get()), true);
+        detail = AnnotationType(yyjson_doc_get_root(questions.get()), false);
+    } else {
+        answer = AnswerType(bind->function);
+        detail = DetailType(bind->function);
+    }
+    names = {"position", "id", "answer", "probability", "status", "error_code", "error_message", "error_http_status", "source", "detail"};
+    vector<LogicalType> types{LogicalTypeId::BIGINT, LogicalType::JSON(), answer, LogicalTypeId::DOUBLE, StatusType(), CodeType(), LogicalTypeId::VARCHAR, LogicalTypeId::BIGINT, SourceType(), detail};
+    auto raise = Argument(input, "raise_if_failed");
+    if (!raise.IsNull()) {
+        if (raise.type().id() != LogicalTypeId::BOOLEAN)
+            throw InvalidInputException("usage.option: raise_if_failed expects BOOLEAN, received %s", raise.type().ToString());
+        bind->raise_if_failed = raise.GetValue<bool>();
+    }
+    case_insensitive_set_t reserved;
+    for (auto &name : names) reserved.insert(name.GetIdentifierName());
+    for (auto &name : input.input_table_names) if (!reserved.insert(name.GetIdentifierName()).second) throw InvalidInputException("usage.sql-selection: duplicate or reserved input column %s; alias it, for example id AS doc_id", name);
+    names.insert(names.begin(), input.input_table_names.begin(), input.input_table_names.end());
+    types.insert(types.begin(), input.input_table_types.begin(), input.input_table_types.end());
+    bind->types = types;
+    bind->identity = bind->function + bind->name;
+    for (idx_t i = 1; i < input.inputs.size(); ++i) bind->identity += Encode(input.inputs[i]);
+    for (auto &value : input.named_parameters) bind->identity += value.first.GetIdentifierName() + Encode(value.second);
+    auto fn = input.table_function; fn.bind_operator = nullptr;
+    auto get = make_uniq<LogicalGet>(index, std::move(fn), std::move(bind), types, names);
+    get->input_table_types = input.input_table_types; get->input_table_names = input.input_table_names;
+    for (idx_t i = 0; i < types.size(); ++i) get->AddColumnId(i);
+    return make_uniq<LogicalSequential>(std::move(get));
+}
+void Load(ExtensionLoader &loader) {
+    if (!thinkthen_abi_compatible(THINKTHEN_ABI_VERSION, thinkthen_abi_version()))
+        throw InvalidInputException("%s: %s", THINKTHEN_ABI_ERROR_CODE, THINKTHEN_ABI_ERROR_MESSAGE);
+    loader.RegisterType("thinkthen_status", StatusType());
+    loader.RegisterType("thinkthen_error_code", CodeType());
+    auto &config = DBConfig::GetConfig(loader.GetDatabaseInstance());
+    TT_REGISTER_SETTINGS
+    for (auto id : FunctionIds) {
+        string function = FunctionName(id);
+        auto list = RequiredList(function);
+        // The library admits rule fields, including omitted reads/either. A
+        // fixed struct signature would require those optional fields in DuckDB 2.
+        vector<LogicalType> args{LogicalTypeId::TABLE};
+        if (HasArgument(function, "question")) args.push_back(LogicalType::ANY);
+        TableFunction fn(Identifier("thinkthen_" + function), args, nullptr);
+        auto keyword = [&](const char *name) { fn.GetSignature().AddKeywordOnly(Identifier(name), LogicalType::ANY, Value()); };
+        if (list) keyword(list);
+        for (auto name : {"name", "record", "field"}) keyword(name);
+        for (auto name : {"threshold", "low", "high", "top", "yes_means", "no_means"})
+            if (HasArgument(function, name)) keyword(name);
+        // A function whose answers have names takes a description for each.
+        for (auto named : {"choices", "labels", "levels"})
+            if (HasArgument(function, named)) keyword("descriptions");
+        if (function != "filter") keyword("raise_if_failed");
+        fn.bind_operator = Bind; fn.init_global = Init;
+        fn.init_local = [](ExecutionContext &, TableFunctionInitInput &, GlobalTableFunctionState *) -> unique_ptr<LocalTableFunctionState> {
+            return make_uniq<LocalInvocation>();
+        };
+        fn.in_out_function = Run; fn.in_out_function_final = Final;
+        CreateTableFunctionInfo info(std::move(fn));
+        FunctionDescription description;
+        description.description = FunctionHelp(function);
+        description.examples.push_back(FunctionExample(function));
+        info.descriptions.push_back(std::move(description));
+        loader.RegisterFunction(std::move(info));
+    }
+    CreateTableFunctionInfo call(TableFunction(Identifier("thinkthen_call"), {LogicalType::VARCHAR}, CallScan, CallBind, CallInit));
+    FunctionDescription help;
+    help.description = "Run any operation the library offers, from a request written as JSON, and give each result as JSON.";
+    help.examples.push_back("SELECT result FROM thinkthen_call('{\"operation\": \"describe\"}')");
+    call.descriptions.push_back(std::move(help));
+    loader.RegisterFunction(std::move(call));
+#ifdef THINKTHEN_TEST_BUILD
+    loader.RegisterFunction(ScalarFunction(Identifier("thinkthen_test_held_chunks"), vector<LogicalType>(), LogicalType::BIGINT, HeldPeak));
+#endif
+}
 } // namespace
 extern "C" {
 DUCKDB_CPP_EXTENSION_ENTRY(thinkthen, loader) { Load(loader); }

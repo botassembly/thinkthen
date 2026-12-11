@@ -1,7 +1,7 @@
-//! Python ownership and iteration around the shared SDK admission boundary.
+//! Python's door to the general call: a request in, each result and every error as JSON out.
 
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use pyo3::exceptions::PyException;
@@ -9,469 +9,258 @@ use pyo3::prelude::*;
 use pyo3::sync::MutexExt;
 use pyo3::types::PyIterator;
 use thinkthen::{
-    Cancel, Engine, OffsetUnit, Request, Settings,
-    native::{Call, Event},
-    questions::{Question, Toolbox},
-    records::Record,
+    Cancel, Engine, Language, OffsetUnit, OperationCall, Settings, Step, records::Record,
 };
 
 pyo3::create_exception!(
     _native,
     Error,
     PyException,
-    "A library error's family, code, message and HTTP status."
+    "A library error as the core words it: JSON with code, family, class, message, any HTTP status and any failed rows."
 );
 
 fn error(error: thinkthen::Error) -> PyErr {
-    Error::new_err((
-        error.code().family().as_str(),
-        error.code().as_str(),
-        error.to_string(),
-        error.http_status(),
-    ))
+    let error = error.for_language(Language::Python);
+    Error::new_err(thinkthen::error_json(&error, std::iter::empty()))
 }
 
+/// Raise the error the layer raises itself, worded by the core; `site` names
+/// a check the core makes but Python must make first, as JSON cannot carry it.
 #[pyfunction]
-fn seconds_to_millis(value: f64) -> PyResult<u64> {
-    let invalid = || error(thinkthen::native::settings_conversion_error());
-    let duration = Duration::try_from_secs_f64(value).map_err(|_| invalid())?;
-    if (value * 1000.0).fract() != 0.0 || !duration.subsec_nanos().is_multiple_of(1_000_000) {
-        return Err(invalid());
-    }
-    u64::try_from(duration.as_millis()).map_err(|_| invalid())
+#[pyo3(signature = (code, function=None, site=None))]
+fn layer_error(code: &str, function: Option<&str>, site: Option<&str>) -> PyResult<()> {
+    let request = serde_json::json!({"code": code, "language": "python",
+        "function": function, "site": site});
+    Err(error(thinkthen::layer::layer_error_json(
+        &request.to_string(),
+    )))
 }
 
+/// A row's text, or an annotate entry's, from its JSON, as every language prints it.
 #[pyfunction]
-fn reject_closed_client() -> PyResult<()> {
-    Err(error(thinkthen::native::closed_client_error()))
+fn row_text(row: &str) -> PyResult<String> {
+    thinkthen::row_text(row).map_err(error)
 }
 
+/// Open a general call. `client` may be `None` for an operation that needs no
+/// backend, such as describe. `source` yields `(is_text, text)` for each record
+/// the call asks for, with `text` `None` for a value that is not a record.
 #[pyfunction]
-fn reject_cancelled() -> PyResult<()> {
-    Err(error(thinkthen::native::cancelled_error()))
-}
-
-#[pyfunction]
-fn reject_settings_conversion() -> PyResult<()> {
-    Err(error(thinkthen::native::settings_conversion_error()))
-}
-
-#[pyfunction]
-fn reject_question_conversion() -> PyResult<()> {
-    Err(error(thinkthen::native::question_conversion_error()))
-}
-
-#[derive(Debug, Default)]
-#[pyclass(frozen)]
-struct NativeCancel {
-    state: Arc<Mutex<CancelState>>,
-}
-
-#[derive(Debug, Default)]
-struct CancelState {
-    cancelled: bool,
-    calls: Vec<Weak<Cancel>>,
-    children: Vec<Weak<Mutex<CancelState>>>,
-}
-
-impl NativeCancel {
-    fn operation(&self, cancel: Cancel) -> Arc<Cancel> {
-        let call = Arc::new(cancel);
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.calls.retain(|call| call.strong_count() > 0);
-        if state.cancelled {
-            call.cancel();
-        } else {
-            state.calls.push(Arc::downgrade(&call));
-        }
-        call
-    }
-}
-
-#[pymethods]
-impl NativeCancel {
-    #[new]
-    fn new() -> Self {
-        Self::default()
-    }
-
-    fn child(&self) -> Self {
-        let child = Self::default();
-        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-        state.children.retain(|child| child.strong_count() > 0);
-        if state.cancelled {
-            child.cancel();
-        } else {
-            state.children.push(Arc::downgrade(&child.state));
-        }
-        child
-    }
-
-    fn cancel(&self) {
-        let (calls, children) = {
-            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
-            state.cancelled = true;
-            (
-                std::mem::take(&mut state.calls),
-                std::mem::take(&mut state.children),
+#[pyo3(signature = (request, client=None, source=None))]
+fn call(
+    py: Python<'_>,
+    request: &str,
+    client: Option<&NativeClient>,
+    source: Option<Py<PyIterator>>,
+) -> PyResult<NativeCall> {
+    let engine = client.map(|client| client.engine.clone());
+    let mut call = py
+        .detach(|| {
+            thinkthen::call(
+                request,
+                || engine.ok_or_else(thinkthen::layer::abi_error),
+                Language::Python,
+                OffsetUnit::CodePoints,
             )
+        })
+        .map_err(error)?;
+    // The client's settled usage, which its close reads, waits for a closed call's thread.
+    if let Some(client) = client {
+        call = call.count_for(&client.engine);
+    }
+    Ok(NativeCall {
+        cancel: call.cancellation(),
+        settled: AtomicU64::new(0),
+        state: Mutex::new(CallState {
+            call: Some(call),
+            source,
+        }),
+    })
+}
+
+fn record(item: &Bound<'_, PyAny>) -> PyResult<Record> {
+    let (is_text, text): (bool, Option<String>) = item.extract()?;
+    Ok(match text {
+        Some(text) if is_text => Record::text(text),
+        Some(text) => Record::from_json(&text),
+        None => Record::invalid(),
+    })
+}
+
+#[derive(Debug)]
+struct CallState {
+    call: Option<OperationCall>,
+    source: Option<Py<PyIterator>>,
+}
+
+/// An open general call. The cancel token is its own copy, so cancel stays
+/// safe after the call is closed. `settled` is the call's settled count after
+/// its latest read, which a record source reads while a read holds the state.
+#[derive(Debug)]
+#[pyclass(frozen)]
+struct NativeCall {
+    cancel: Cancel,
+    settled: AtomicU64,
+    state: Mutex<CallState>,
+}
+
+impl NativeCall {
+    /// Read one step within `wait`, keeping the settled count; a call that
+    /// failed is closed and gives its error with any failed rows.
+    fn step(&self, state: &mut CallState, wait: Duration) -> PyResult<Option<Step>> {
+        let Some(call) = state.call.as_mut() else {
+            return Ok(Some(Step::Finished));
         };
-        for call in calls.into_iter().filter_map(|call| call.upgrade()) {
-            call.cancel();
-        }
-        for state in children.into_iter().filter_map(|child| child.upgrade()) {
-            Self { state }.cancel();
+        match call.next_step_within(wait) {
+            Ok(step) => {
+                self.settled.store(call.settled(), Ordering::Relaxed);
+                if !matches!(step, None | Some(Step::Result(_) | Step::NeedsInput)) {
+                    state.call = None;
+                    state.source = None;
+                }
+                Ok(step)
+            }
+            Err(failure) => {
+                let report = thinkthen::error_json(&failure, call.failed());
+                state.call = None;
+                state.source = None;
+                Err(Error::new_err(report))
+            }
         }
     }
-}
-
-#[derive(Debug)]
-#[pyclass(frozen)]
-struct NativeToolbox {
-    value: Toolbox,
 }
 
 #[pymethods]
-impl NativeToolbox {
-    #[new]
-    fn new(py: Python<'_>, definition: String) -> PyResult<Self> {
-        py.detach(|| Toolbox::from_definitions_json(&definition))
-            .map(|value| Self { value })
-            .map_err(error)
+impl NativeCall {
+    fn cancel(&self) {
+        self.cancel.cancel();
     }
 
-    #[staticmethod]
-    fn from_json(py: Python<'_>, json: String) -> PyResult<Self> {
-        py.detach(|| Toolbox::from_json(&json))
-            .map(|value| Self { value })
-            .map_err(error)
-    }
-
-    fn to_json(&self) -> PyResult<String> {
-        self.value.to_json().map_err(error)
-    }
-
-    fn question(&self, name: Option<&str>) -> PyResult<NativeQuestion> {
-        thinkthen::native::select_toolbox(&self.value, name)
-            .map(|value| NativeQuestion { value })
-            .map_err(error)
-    }
-
-    #[getter]
-    fn definition(&self) -> PyResult<String> {
-        self.value.definitions_json().map_err(error)
-    }
-}
-#[derive(Debug)]
-#[pyclass(frozen)]
-struct NativeQuestion {
-    value: Question,
-}
-#[pymethods]
-impl NativeQuestion {
-    #[new]
-    fn new(definition: &str) -> PyResult<Self> {
-        Question::from_json(definition)
-            .map(|value| Self { value })
-            .map_err(error)
-    }
-    #[getter]
-    fn function(&self) -> PyResult<String> {
-        serde_json::to_string(&self.value.function())
-            .map(|text| text.trim_matches('"').to_owned())
-            .map_err(|_| error(thinkthen::native::internal_error()))
-    }
-    fn validate_table_columns(&self, columns: Vec<String>, suffixes: Vec<String>) -> PyResult<()> {
-        if let Question::Annotate(question) = &self.value {
-            let columns: Vec<&str> = columns.iter().map(String::as_str).collect();
-            let suffixes: Vec<&str> = suffixes.iter().map(String::as_str).collect();
-            question
-                .validate_table_columns(&columns, &suffixes)
-                .map_err(error)?;
+    /// The next result as JSON, or `None` at the end. Records come from the
+    /// call's source.
+    fn receive(&self, py: Python<'_>) -> PyResult<Option<String>> {
+        let mut state = self
+            .state
+            .lock_py_attached(py)
+            .unwrap_or_else(PoisonError::into_inner);
+        let state = &mut *state;
+        loop {
+            if let Err(signal) = py.check_signals() {
+                self.cancel.cancel();
+                return Err(signal);
+            }
+            // Waits are short so an interrupt reaches Python between them.
+            match py.detach(|| self.step(state, Duration::from_millis(20)))? {
+                None => {}
+                Some(Step::Result(value)) => return Ok(Some(value.to_string())),
+                Some(Step::NeedsInput) => {
+                    let item = match &state.source {
+                        Some(source) => source.bind(py).clone().next().transpose()?,
+                        None => None,
+                    };
+                    if let Some(call) = state.call.as_mut() {
+                        match item {
+                            Some(item) => call.send(record(&item)?).map_err(error)?,
+                            None => call.end_input(),
+                        }
+                    }
+                }
+                Some(_) => return Ok(None),
+            }
         }
-        Ok(())
     }
 
+    /// The next step at once: a result's JSON, `"input"` when the call has
+    /// room for a record, `"end"`, or `None` when nothing is ready yet.
+    fn receive_now(&self, py: Python<'_>) -> PyResult<Option<String>> {
+        let mut state = self
+            .state
+            .lock_py_attached(py)
+            .unwrap_or_else(PoisonError::into_inner);
+        Ok(match self.step(&mut state, Duration::ZERO)? {
+            None => None,
+            Some(Step::Result(value)) => Some(value.to_string()),
+            Some(Step::NeedsInput) => Some("input".to_owned()),
+            Some(_) => Some("end".to_owned()),
+        })
+    }
+
+    /// Send one record after `"input"`: `(is_text, text)` as a source yields it.
+    fn send(&self, py: Python<'_>, item: &Bound<'_, PyAny>) -> PyResult<()> {
+        let record = record(item)?;
+        let mut state = self
+            .state
+            .lock_py_attached(py)
+            .unwrap_or_else(PoisonError::into_inner);
+        match state.call.as_mut() {
+            Some(call) => call.send(record).map_err(error),
+            None => Ok(()),
+        }
+    }
+
+    /// Say that no more records follow.
+    fn end_input(&self, py: Python<'_>) {
+        if let Some(call) = self
+            .state
+            .lock_py_attached(py)
+            .unwrap_or_else(PoisonError::into_inner)
+            .call
+            .as_mut()
+        {
+            call.end_input();
+        }
+    }
+
+    /// How many records, from the first, the call no longer needs held, as
+    /// of its latest read.
     #[getter]
-    fn definition(&self) -> PyResult<String> {
-        serde_json::to_string(&self.value).map_err(|_| error(thinkthen::native::internal_error()))
+    fn settled(&self) -> u64 {
+        self.settled.load(Ordering::Relaxed)
+    }
+
+    fn close(&self, py: Python<'_>) {
+        self.cancel.cancel();
+        let mut state = self
+            .state
+            .lock_py_attached(py)
+            .unwrap_or_else(PoisonError::into_inner);
+        state.call = None;
+        state.source = None;
     }
 }
 
-fn admitted_request(
-    definition: &str,
-    question: Option<&NativeQuestion>,
-) -> Result<Request, thinkthen::Error> {
-    let Some(question) = question else {
-        return Request::from_json(definition);
-    };
-    let metadata: BTreeMap<String, Option<String>> = serde_json::from_str(definition)
-        .map_err(|_| thinkthen::native::question_conversion_error())?;
-    let request = Request::new(question.value.clone());
-    match metadata.get("name").and_then(Option::as_ref) {
-        Some(name) => request.named(name),
-        None => Ok(request),
-    }
-}
-
+/// A client: the engine every call of one `Client` shares.
 #[derive(Debug)]
 #[pyclass(frozen)]
-struct NativeEngine {
-    client: Engine,
+struct NativeClient {
+    engine: Engine,
 }
 
 #[pymethods]
-impl NativeEngine {
+impl NativeClient {
     #[new]
-    fn new(py: Python<'_>, settings_json: &str) -> PyResult<Self> {
+    fn new(py: Python<'_>, settings: &str) -> PyResult<Self> {
         py.detach(|| {
-            let client =
-                Settings::from_json(settings_json)?.engine(|name| std::env::var(name).ok())?;
-            Ok(Self { client })
+            let engine = Settings::from_json(settings)?.engine(|name| std::env::var(name).ok())?;
+            Ok(Self { engine })
         })
         .map_err(error)
     }
 
     #[getter]
     fn settings(&self) -> PyResult<String> {
-        serde_json::to_string(&self.client.resolved_settings())
-            .map_err(|_| error(thinkthen::native::internal_error()))
-    }
-
-    #[getter]
-    fn usage(&self) -> PyResult<String> {
-        serde_json::to_string(&self.client.usage())
-            .map_err(|_| error(thinkthen::native::internal_error()))
-    }
-
-    fn usage_settled(&self, py: Python<'_>) -> PyResult<String> {
-        py.detach(|| {
-            serde_json::to_string(&self.client.settled_usage())
-                .map_err(|_| error(thinkthen::native::internal_error()))
-        })
-    }
-
-    #[pyo3(signature = (request_json, source, cancel, keep_originals, question=None))]
-    fn start(
-        &self,
-        py: Python<'_>,
-        request_json: &str,
-        source: Py<PyIterator>,
-        cancel: &NativeCancel,
-        keep_originals: bool,
-        question: Option<&NativeQuestion>,
-    ) -> PyResult<NativeStream> {
-        let call = py
-            .detach(|| {
-                let request = admitted_request(request_json, question)?;
-                Call::open(&self.client, &request, OffsetUnit::CodePoints)
-            })
-            .map_err(error)?;
-        let operation = cancel.operation(call.cancellation());
-        Ok(NativeStream {
-            cancellation: Arc::clone(&operation),
-            state: Mutex::new(StreamState {
-                call: Some(call),
-                cancel: Some(operation),
-                source: Some(source),
-                originals: BTreeMap::new(),
-                position: 0,
-                keep_originals,
-            }),
-        })
-    }
-
-    #[pyo3(signature = (request_json, source, cancel, keep_originals, question=None))]
-    fn start_finite(
-        &self,
-        py: Python<'_>,
-        request_json: &str,
-        source: Py<PyIterator>,
-        cancel: &NativeCancel,
-        keep_originals: bool,
-        question: Option<&NativeQuestion>,
-    ) -> PyResult<NativeStream> {
-        // Question admission precedes inspection of the known finite source.
-        let request = py
-            .detach(|| admitted_request(request_json, question))
-            .map_err(error)?;
-        if !request.records().is_empty() {
-            return Err(error(thinkthen::native::abi_error()));
-        }
-        let operation = cancel.operation(Cancel::default());
-        let mut records = Vec::new();
-        let mut originals = BTreeMap::new();
-        loop {
-            py.check_signals()?;
-            if operation.is_cancelled() {
-                return Err(error(thinkthen::native::cancelled_error()));
-            }
-            let Some(item) = source.bind(py).clone().next().transpose()? else {
-                break;
-            };
-            let (record, original) = input_record(item)?;
-            records.push(record);
-            if keep_originals {
-                originals.insert(records.len(), original);
-            }
-        }
-        let position = records.len();
-        let client = self.client.clone().cancel((*operation).clone());
-        let call = py
-            .detach(|| Call::open_records(&client, &request, records, OffsetUnit::CodePoints))
-            .map_err(error)?;
-        Ok(NativeStream {
-            cancellation: Arc::clone(&operation),
-            state: Mutex::new(StreamState {
-                call: Some(call),
-                cancel: Some(operation),
-                source: None,
-                originals,
-                position,
-                keep_originals,
-            }),
-        })
-    }
-}
-
-// This is the same host conversion marker for finite and pulled input.
-// Iterator exceptions remain errors at next().transpose() in each caller.
-fn input_record(item: Bound<'_, PyAny>) -> PyResult<(Record, Py<PyAny>)> {
-    let (is_text, text, original): (bool, Option<String>, Py<PyAny>) = item.extract()?;
-    let record = match text {
-        Some(text) if is_text => Record::text(text),
-        Some(text) => Record::from_json(&text),
-        None => Record::invalid(),
-    };
-    Ok((record, original))
-}
-
-#[derive(Debug)]
-struct StreamState {
-    call: Option<Call>,
-    cancel: Option<Arc<Cancel>>,
-    source: Option<Py<PyIterator>>,
-    originals: BTreeMap<usize, Py<PyAny>>,
-    position: usize,
-    keep_originals: bool,
-}
-
-#[derive(Debug)]
-#[pyclass]
-struct NativeStream {
-    cancellation: Arc<Cancel>,
-    state: Mutex<StreamState>,
-}
-
-type RowMessage = (String, Option<String>, bool, Py<PyAny>, usize);
-
-#[pymethods]
-impl NativeStream {
-    fn cancel(&self) {
-        self.cancellation.cancel();
-    }
-
-    fn receive(&self, py: Python<'_>) -> PyResult<Option<RowMessage>> {
-        let mut state = self
-            .state
-            .lock_py_attached(py)
-            .unwrap_or_else(PoisonError::into_inner);
-        loop {
-            if let Err(signal) = py.check_signals() {
-                if let Some(call) = &state.call {
-                    call.cancel();
-                }
-                return Err(signal);
-            }
-            let Some(call) = state.call.as_mut() else {
-                return Ok(None);
-            };
-            let event = match py.detach(|| call.poll(Duration::from_millis(20))) {
-                Ok(event) => event,
-                Err(failure) => {
-                    state.call.take();
-                    state.cancel.take();
-                    return Err(error(failure));
-                }
-            };
-            match event {
-                None => {}
-                Some(Event::NeedsInput) => {
-                    let item = match &state.source {
-                        Some(source) => source.bind(py).clone().next().transpose()?,
-                        None => None,
-                    };
-                    if let Some(item) = item {
-                        let (record, original) = input_record(item)?;
-                        state.position += 1;
-                        let position = state.position;
-                        if state.keep_originals {
-                            state.originals.insert(position, original);
-                        }
-                        if let Some(call) = state.call.as_mut() {
-                            call.send(record).map_err(error)?;
-                        }
-                    } else if let Some(call) = state.call.as_mut() {
-                        call.end_input();
-                    }
-                }
-                Some(Event::Row(row)) => {
-                    let position = usize::try_from(row.position())
-                        .map_err(|_| error(thinkthen::native::abi_error()))?;
-                    let original = state
-                        .originals
-                        .remove(&position)
-                        .unwrap_or_else(|| py.None());
-                    let json = serde_json::to_string(&row)
-                        .map_err(|_| error(thinkthen::native::internal_error()))?;
-                    return Ok(Some((json, None, true, original, position)));
-                }
-                Some(Event::Finished) => {
-                    state.call.take();
-                    state.cancel.take();
-                    return Ok(None);
-                }
-                Some(_) => return Err(error(thinkthen::native::abi_error())),
-            }
-        }
-    }
-
-    fn close(&self, py: Python<'_>) {
-        self.cancellation.cancel();
-        let mut state = self
-            .state
-            .lock_py_attached(py)
-            .unwrap_or_else(PoisonError::into_inner);
-        state.call.take();
-        state.cancel.take();
-        state.source.take();
-        state.originals.clear();
+        serde_json::to_string(&self.engine.resolved_settings())
+            .map_err(|_| error(thinkthen::layer::internal_error()))
     }
 }
 
 #[pymodule]
 fn _native(module: &Bound<'_, PyModule>) -> PyResult<()> {
-    module.add("ABI_VERSION", thinkthen::ABI_VERSION)?;
-    let codes = thinkthen::Code::ALL
-        .iter()
-        .map(|code| (code.abi(), code.as_str()))
-        .collect::<Vec<_>>();
-    module.add("ERROR_CODES", codes)?;
-    let closed = wrap_pyfunction!(reject_closed_client, module)?;
-    module.add("reject_closed_client", closed)?;
-    let seconds = wrap_pyfunction!(seconds_to_millis, module)?;
-    module.add("seconds_to_millis", seconds)?;
-    let cancelled = wrap_pyfunction!(reject_cancelled, module)?;
-    module.add("reject_cancelled", cancelled)?;
-    let settings = wrap_pyfunction!(reject_settings_conversion, module)?;
-    let question = wrap_pyfunction!(reject_question_conversion, module)?;
-    module.add("reject_settings_conversion", settings)?;
-    module.add("reject_question_conversion", question)?;
     module.add("Error", module.py().get_type::<Error>())?;
-    module.add_class::<NativeCancel>()?;
-    module.add_class::<NativeToolbox>()?;
-    module.add_class::<NativeQuestion>()?;
-    module.add_class::<NativeEngine>()?;
-    module.add_class::<NativeStream>()?;
+    module.add_function(wrap_pyfunction!(call, module)?)?;
+    module.add_function(wrap_pyfunction!(layer_error, module)?)?;
+    module.add_function(wrap_pyfunction!(row_text, module)?)?;
+    module.add_class::<NativeCall>()?;
+    module.add_class::<NativeClient>()?;
     Ok(())
 }

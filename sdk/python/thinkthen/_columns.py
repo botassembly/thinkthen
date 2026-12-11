@@ -9,7 +9,6 @@ from collections.abc import Iterable, Mapping
 from typing import Any, Generic, Literal, TypeVar, cast, overload
 
 from ._client import Client, default_client
-from ._codes import ErrorCode
 from ._questions import (
     AnnotateQuestion,
     AnnotationQuestions,
@@ -24,7 +23,7 @@ from ._questions import (
     TagQuestion,
     Toolbox,
 )
-from ._runtime import Cancel, binding, normalize
+from ._runtime import Cancel, normalize, report
 from ._types import (
     ChoiceInput,
     Failed,
@@ -39,7 +38,7 @@ def annotation_definitions(question: object, rows: list[Any]) -> dict[str, Any]:
     if isinstance(question, (Toolbox, AnnotationQuestions)):
         return question._definitions()
     if isinstance(question, AnnotateQuestion):
-        return dict(json.loads(question._native.definition)["questions"])
+        return dict(json.loads(question._definition)["questions"])
     if isinstance(question, Mapping):
         return AnnotationQuestions(question)._definitions()
     return {
@@ -52,7 +51,7 @@ def annotation_definitions(question: object, rows: list[Any]) -> dict[str, Any]:
 
 def choice_domain(question: object) -> list[str]:
     definition = (
-        json.loads(question._native.definition)
+        json.loads(question._definition)
         if isinstance(question, ChooseQuestion)
         else question
     )
@@ -76,7 +75,7 @@ def failure_entries(function: str, rows: list[Any]) -> list[dict[str, Any]]:
                 "position": row.position,
                 "id": row.id,
                 "question": question,
-                "error_code": outcome.error.code.value,
+                "error_code": outcome.error.code,
                 "error_message": outcome.error.message,
                 "error_http_status": outcome.error.http_status,
             }
@@ -97,7 +96,7 @@ def failed_rows_warning(
     return FailedRowsWarning(
         f"ThinkThen returned failed records: {counts}. "
         ".thinkthen.failures() lists them.",
-        tuple(ErrorCode(code) for code in records),
+        tuple(records),
         tuple(
             row
             for row in sorted(rows, key=lambda row: row.position)
@@ -186,7 +185,7 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         cancel: Cancel | None = None,
         details: bool = False,
         errors: Literal["raise", "coerce"] = "raise",
-        **options: object,
+        **options: Any,
     ) -> A | D | K:
         if errors not in {"raise", "coerce"}:
             raise ValueError('errors must be "raise" or "coerce"')
@@ -196,10 +195,13 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
                 if isinstance(question, AnnotateQuestion)
                 else AnnotateQuestion(cast(Any, question))
             )
-            binding(
-                lambda: admitted._native.validate_table_columns(
-                    self._columns(), list(ANNOTATION_SUFFIXES)
-                )
+            report(
+                {
+                    "operation": "question",
+                    "question": json.loads(admitted._definition),
+                    "columns": self._columns(),
+                    "suffixes": list(ANNOTATION_SUFFIXES),
+                }
             )
         selected = default_client() if client is None else client
         with selected._rows(

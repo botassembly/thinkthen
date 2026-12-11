@@ -14,6 +14,7 @@ import tomllib
 
 from release_prepare_common import ROOT, TOOLS, PINS, fetch, run, prepared
 from release_go import version as go_version, prepare as prepare_go, command as go_command
+from python_checkers import OPTIONS as CHECKERS
 
 IMAGE = (ROOT / 'scripts/floors/Dockerfile').read_text()
 HOST_PINS = {'node': re.search(r'node-v([0-9.]+)-linux-x64', IMAGE)[1],
@@ -23,10 +24,7 @@ HOST_PINS = {'node': re.search(r'node-v([0-9.]+)-linux-x64', IMAGE)[1],
 
 def python_source_tools(*, refresh=False):
     """Warm the Python gate's environment and expose only its prepared Ruff."""
-    text = (ROOT / 'scripts/python-gate').read_text().replace('\\\n', '')
-    arguments = shlex.split(text.split('exec uv run ', 1)[1].split("<<'CHECKS'", 1)[0])
-    arguments = arguments[:arguments.index('--')]
-    arguments.remove('--offline')
+    arguments = list(CHECKERS)
     if refresh:
         arguments.insert(0, '--refresh')
     inspect = ('import json,shutil,sys; print(json.dumps({"python":sys.version.splitlines()[0],'
@@ -50,14 +48,13 @@ def host_tools():
     if not shutil.which('uv'):
         run(sys.executable, '-m', 'pip', 'install', '--disable-pip-version-check', 'uv==' + PINS['uv'])
     prepared('uv', 'python', 'install', '3.10', '3.13')
-    required = ('cc', 'make', 'cmake', 'pkg-config', 'node', 'ruby', 'zsh')
-    if any(not shutil.which(name) for name in required):
-        if platform.system() == 'Darwin':
+    if platform.system() == 'Darwin':
+        # Node and Ruby are selected by host_languages, not by this trigger.
+        if any(not shutil.which(name) for name in ('cc', 'make', 'cmake', 'pkg-config', 'zsh')):
             run('brew', 'install', 'cmake', 'pkgconf', 'gettext', 'node@22', 'ruby@3.3')
-        else:
-            run('sudo', 'apt-get', 'update')
-            run('sudo', 'apt-get', 'install', '-y', 'build-essential', 'cmake', 'ninja-build',
-                'pkg-config', 'curl', 'libssl-dev', 'libyaml-dev', 'zlib1g-dev', 'zsh')
+    else:
+        system_packages('build-essential', 'cmake', 'ninja-build', 'pkg-config', 'curl',
+                        'libssl-dev', 'libyaml-dev', 'zlib1g-dev', 'zsh')
     host_languages()
     if platform.system() == 'Darwin':
         macos_cpp()
@@ -67,6 +64,20 @@ def host_tools():
     prepared('cargo', 'fetch', '--locked')
     requirement = tomllib.loads((ROOT / 'sdk/python/pyproject.toml').read_text())['build-system']['requires'][0]
     prepared('uv', 'run', '--no-project', '--python', '3.10', '--with', requirement, '--', 'maturin', '--version')
+
+
+def system_packages(*names):
+    """Install only absent Debian packages, never upgrading one another user relies on."""
+    missing = [name for name in names if subprocess.run(
+        ['dpkg-query', '-W', '-f=${Status}', name], capture_output=True, text=True).stdout != 'install ok installed']
+    if not missing:
+        return
+    try:
+        # -n: a shared build machine without password-free sudo fails here at once, by name.
+        run('sudo', '-n', 'apt-get', 'update')
+        run('sudo', '-n', 'apt-get', 'install', '-y', '--no-upgrade', *missing)
+    except subprocess.CalledProcessError:
+        raise ValueError('ask the machine owner to run: sudo apt-get install ' + ' '.join(missing)) from None
 
 
 def host_languages():
@@ -97,7 +108,7 @@ def host_languages():
     if system == 'darwin':
         run('brew', 'install', 'ruby@3.3')
         return
-    run('sudo', 'apt-get', 'install', '-y', 'libssl-dev', 'libyaml-dev', 'zlib1g-dev')
+    system_packages('libssl-dev', 'libyaml-dev', 'zlib1g-dev')
     archive = fetch(f'https://cache.ruby-lang.org/pub/ruby/3.3/ruby-{HOST_PINS["ruby"]}.tar.gz', TOOLS / 'sources/ruby.tar.gz')
     with tempfile.TemporaryDirectory(prefix='thinkthen-ruby-prepare-') as temporary:
         with tarfile.open(archive) as source:

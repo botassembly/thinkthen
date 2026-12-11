@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 from dataclasses import dataclass, field, fields, is_dataclass
-from decimal import Decimal
 from enum import Enum
 from reprlib import repr as short_repr
 from typing import (
@@ -19,7 +18,6 @@ from typing import (
 
 from typing_extensions import Self, TypeForm, TypeVar
 
-from ._codes import ErrorCode
 from ._enums import StringEnum
 
 Record: TypeAlias = (
@@ -66,7 +64,7 @@ class Usage:
         raw = json.loads(value)
         raw["input_tokens"] = TokenUsage(**raw["input_tokens"])
         raw["output_tokens"] = TokenUsage(**raw["output_tokens"])
-        return cls(**raw)
+        return cls(**{field.name: raw[field.name] for field in fields(cls)})
 
 
 class Backend(StringEnum):
@@ -75,7 +73,7 @@ class Backend(StringEnum):
     STUB = "stub"
 
 
-BackendInput: TypeAlias = Backend | Literal["systemone", "openai", "stub"]
+BackendInput: TypeAlias = str
 
 
 class Status(StringEnum):
@@ -122,7 +120,7 @@ class RetryPolicy:
 
 @dataclass(frozen=True, slots=True)
 class ClientSettings:
-    backend: Backend
+    backend: BackendInput
     model: str
     url: str | None
     batch: int
@@ -131,16 +129,14 @@ class ClientSettings:
 
 
 class ThinkThenError(Exception):
-    def __init__(
-        self, code: ErrorCode, message: str, http_status: int | None = None
-    ) -> None:
+    def __init__(self, code: str, message: str, http_status: int | None = None) -> None:
         self.code = code
         self.http_status = http_status
         super().__init__(message)
 
     def __reduce__(
         self,
-    ) -> tuple[object, tuple[ErrorCode, str, int | None], dict[str, Any]]:
+    ) -> tuple[object, tuple[str, str, int | None], dict[str, Any]]:
         return type(self), (self.code, str(self), self.http_status), self.__dict__
 
 
@@ -149,7 +145,11 @@ class UsageError(ThinkThenError, ValueError):
 
 
 class SetupError(ThinkThenError):
-    """The client cannot start an operation."""
+    """A set-up problem: the key, the library or the local machine."""
+
+
+class BackendError(ThinkThenError):
+    """The backend failed, refused or answered badly."""
 
 
 class Cancelled(ThinkThenError):
@@ -175,7 +175,7 @@ class Failed(ThinkThenError, NoAnswer):
 
     def __init__(
         self,
-        code: ErrorCode,
+        code: str,
         message: str,
         http_status: int | None = None,
         rows: tuple[Any, ...] = (),
@@ -195,7 +195,7 @@ class FailedRowsWarning(UserWarning):
     def __init__(
         self,
         message: str,
-        codes: tuple[ErrorCode, ...] = (),
+        codes: tuple[str, ...] = (),
         rows: tuple[Any, ...] = (),
     ) -> None:
         super().__init__(message)
@@ -214,7 +214,7 @@ class Unsure(NoAnswer):
 
 @dataclass(frozen=True, slots=True)
 class RowError:
-    code: ErrorCode
+    code: str
     message: str
     http_status: int | None = None
 
@@ -312,6 +312,8 @@ class _Result(Generic[A_co]):
     _answer: A_co | None
     probability: float | None
     error: RowError | None
+    # The text the core prints for this result.
+    _text: str = field(kw_only=True, default="", repr=False)
 
     @property
     def answer(self) -> A_co:
@@ -393,12 +395,7 @@ class _Result(Generic[A_co]):
         return hash(self._value())
 
     def __str__(self) -> str:
-        if self.failed:
-            assert self.error is not None
-            return f"failed: {_leaf_text(self.error.code.value)}: {_leaf_text(self.error.message)}"
-        if self.unsure:
-            return "unsure"
-        return _printed(self._answer)
+        return self._text
 
     def __repr__(self) -> str:
         return f"{type(self).__name__}({short_repr(str(self))}, probability={self.probability!r}, status={self.status.value!r})"
@@ -420,35 +417,6 @@ def _freeze(value: object) -> object:
     if is_dataclass(value) and not isinstance(value, type):
         return tuple(_freeze(getattr(value, part.name)) for part in fields(value))
     return value
-
-
-def _leaf_text(value: object) -> str:
-    return str(value).replace("\r", " ").replace("\n", " ").replace("\t", " ")
-
-
-def _printed(value: object) -> str:
-    if isinstance(value, _Result):
-        return str(value)
-    if isinstance(value, Enum):
-        return _leaf_text(value.value)
-    if isinstance(value, bool):
-        return "true" if value else "false"
-    if isinstance(value, float):
-        text = format(Decimal(str(value)), "f")
-        return text.rstrip("0").rstrip(".") if "." in text else text
-    if isinstance(value, Name):
-        return f"{_leaf_text(value.kind)}: {_leaf_text(value.text)} ({value.start}..{value.end})"
-    if isinstance(value, Span):
-        return _leaf_text(value.text)
-    if isinstance(value, Relation):
-        return f"{_leaf_text(value.source.text)} --{_leaf_text(value.relation)}--> {_leaf_text(value.target.text)}"
-    if isinstance(value, Mapping):
-        return "\t".join(
-            f"{_leaf_text(name)}={_printed(item)}" for name, item in value.items()
-        )
-    if isinstance(value, (tuple, list)):
-        return "\t".join(_printed(item) for item in value)
-    return "" if value is None else _leaf_text(value)
 
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
@@ -492,10 +460,12 @@ class FilterRow(_Row[bool], Generic[T_co]):
     function: Literal[Function.FILTER]
     detail: None = None
     item: T_co = field(kw_only=True)
+    _kept: bool = field(kw_only=True, default=False, repr=False)
 
     @property
     def kept(self) -> bool:
-        return self.status is Status.ANSWERED and self._answer is True
+        """Whether the filter kept the record, as the library's row says."""
+        return self._kept
 
 
 @dataclass(frozen=True, slots=True, eq=False, repr=False)
@@ -614,6 +584,7 @@ class AnnotateRow(_Row[Mapping[str, Any]]):
 __all__ = [
     "AnnotateRow",
     "Backend",
+    "BackendError",
     "BackendInput",
     "Band",
     "BoundaryTag",
@@ -624,7 +595,6 @@ __all__ = [
     "DecideOutcome",
     "DecideRow",
     "Descriptions",
-    "ErrorCode",
     "Failed",
     "FilterOutcome",
     "FilterRow",

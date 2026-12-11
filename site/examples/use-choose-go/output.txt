@@ -1,3 +1,0 @@
-1 billing
-2 shipping
-3 billing

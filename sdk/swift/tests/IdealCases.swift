@@ -39,7 +39,7 @@ func checkIdealHostContracts(_ scenario: String) async throws {
         throw IdealFailure(message: "targeted primitive failure returned a scalar result")
       } catch let failure as Failed {
         try expect(
-          failure.code == .backendReply && failure.httpStatus == nil,
+          failure.code == "backend.reply" && failure.httpStatus == nil,
           "targeted malformed answer fails at the call")
         try expect(
           failure.rows.count == 1 && failure.rows[0].item as? OriginalMessage === original,
@@ -95,6 +95,7 @@ func checkIdealHostContracts(_ scenario: String) async throws {
         try expect(
           unsure.row.position == first.position && unsure.probability == first.probability,
           "unsure retains state metadata")
+        try expect(first.description == "unsure", "an unsure row prints the core's text")
         _ = try first.throwIfFailed()
       } else {
         try expect(
@@ -104,6 +105,9 @@ func checkIdealHostContracts(_ scenario: String) async throws {
         try expect(
           failure.rows.count == 1 && failure.rows[0].item as? OriginalMessage === original,
           "failed answer retains one caller record")
+        try expect(
+          first.description.hasPrefix("failed: \(failure.code): "),
+          "a failed row prints the core's text")
       }
     }
   }
@@ -113,7 +117,7 @@ func checkIdealHostContracts(_ scenario: String) async throws {
       try await call()
       throw IdealFailure(message: "blank scalar input returned a result")
     } catch let error as Failed {
-      try expect(error.code == .recordEmpty && error.httpStatus == nil, "blank call diagnostic")
+      try expect(error.code == "record.empty" && error.httpStatus == nil, "blank call diagnostic")
       try expect(
         error.rows.count == 1 && error.rows[0].position == 1,
         "blank call keeps its failed parent")
@@ -211,6 +215,12 @@ func checkIdealHostContracts(_ scenario: String) async throws {
     let message = "Morgan works for Example Group.\nPlease refund my order."
     let decided = try await client.decide("Ready?", record: "text")
     try expect(decided.description == "true", "decide prints command words")
+    let chosen = try await client.choose("Topic?", record: "text", choices: ["billing", "other"])
+    try expect(chosen.description == "billing", "choose prints its choice")
+    let ranked = try await client.rank(
+      "Urgency?", records: ["first", "second"], levels: IdealUrgency.self
+    ).collect()
+    try expect(ranked.map(\.description) == ["1", "2"], "rank prints each place")
     let tagged = try await client.tag("Topics?", record: "text", labels: IdealTopic.self)
     try expect(
       tagged.description == "billing\tshipping\tother", "tag preserves structural separators")
@@ -255,9 +265,9 @@ func checkIdealHostContracts(_ scenario: String) async throws {
       throw IdealFailure(message: "partial form failures were not raised")
     } catch let error as Failed {
       try expect(
-        error.code == .recordEmpty && error.rows.count == 1
+        error.code == "record.empty" && error.rows.count == 1
           && error.rows[0].isFailed && error.rows[0].function == .decide
-          && error.rows[0].error?.code == .recordEmpty,
+          && error.rows[0].error?.code == "record.empty",
         "first failed child follows canonical UTF8 order and counts its form once")
       try expect(
         error.rows[0].item as? [String: String] == failedFields
@@ -271,8 +281,8 @@ func checkIdealHostContracts(_ scenario: String) async throws {
       throw IdealFailure(message: "expected Unicode find span")
     }
     try expect(
-      String(message[span.start..<span.end]) == span.text,
-      "Swift indexes slice the original Unicode string")
+      slice(message, span) == span.text,
+      "Unicode scalar positions slice the original string")
     let savedSpan = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(span))
     if case .object(let fields) = savedSpan {
       try expect(fields["start"] == .integer(4), "standalone span saves character offsets")
@@ -282,7 +292,7 @@ func checkIdealHostContracts(_ scenario: String) async throws {
       throw IdealFailure(message: "expected whole-record span")
     }
     try expect(
-      wholeSpan.start == wholeSpan.text.startIndex && wholeSpan.end == wholeSpan.text.endIndex,
+      wholeSpan.start == 0 && wholeSpan.end == wholeSpan.text.unicodeScalars.count,
       "whole JSON uses the engine's selected normalization")
     let indexed = try await client.annotate(questions, records: [original, original]).collect()
     let firstEntries = try indexed[0].answer
@@ -313,6 +323,21 @@ func checkIdealHostContracts(_ scenario: String) async throws {
   }
   print("Swift ideal host contracts passed: \(scenario)")
 }
+
+/// The text between a span's positions, which count Unicode scalars.
+func slice(_ text: String, _ span: some SpanPositions) -> String {
+  let scalars = Array(text.unicodeScalars)[span.start..<span.end]
+  return String(String.UnicodeScalarView(scalars))
+}
+protocol SpanPositions {
+  var start: Int { get }
+  var end: Int { get }
+}
+extension TextSpan: SpanPositions {}
+extension RecognizedName: SpanPositions {}
+extension RelationName: SpanPositions {}
+extension KindDetail: SpanPositions {}
+extension PieceDetail: SpanPositions {}
 
 private final class SpatialRecord: Encodable, Sendable {
   private let fields: Mutex<[String: String]>
@@ -365,10 +390,10 @@ private func checkRetainedSpatialFields() async throws {
     throw IdealFailure(message: "expected retained form spans")
   }
   try expect(
-    String(body[inherited.start..<inherited.end]) == inherited.text,
+    slice(body, inherited) == inherited.text,
     "entry inherits the parent selected field")
   try expect(
-    String(alternate[overridden.start..<overridden.end]) == overridden.text,
+    slice(alternate, overridden) == overridden.text,
     "entry override uses its own selected field")
   let encoded =
     try JSONSerialization.jsonObject(with: JSONEncoder().encode(retained.2)) as! [String: Any]
@@ -383,18 +408,18 @@ private func checkRetainedSpatialFields() async throws {
   try expect(names.count == 2, "structured field supplies both recognized names")
   for name in names {
     try expect(
-      String(namesText[name.start..<name.end]) == name.text,
+      slice(namesText, name) == name.text,
       "recognized indexes slice their effective field")
   }
   if let detail = retained.3.detail {
     for piece in detail.pieces {
       try expect(
-        String(namesText[piece.start..<piece.end]) == piece.text,
+        slice(namesText, piece) == piece.text,
         "piece detail preserves host indexes")
     }
     for name in detail.names {
       try expect(
-        String(namesText[name.start..<name.end]) == name.text, "kind detail preserves host indexes")
+        slice(namesText, name) == name.text, "kind detail preserves host indexes")
     }
   } else {
     throw IdealFailure(message: "recognize detail was lost")
@@ -403,10 +428,10 @@ private func checkRetainedSpatialFields() async throws {
   try expect(relations.count == 1, "structured field supplies its relation")
   for relation in relations {
     try expect(
-      String(namesText[relation.source.start..<relation.source.end]) == relation.source.text,
+      slice(namesText, relation.source) == relation.source.text,
       "relation source indexes slice selected field")
     try expect(
-      String(namesText[relation.target.start..<relation.target.end]) == relation.target.text,
+      slice(namesText, relation.target) == relation.target.text,
       "relation target indexes slice selected field")
     try expect(!relation.either, "absent optional wire flag is a nonoptional false in Swift")
   }
@@ -415,7 +440,7 @@ private func checkRetainedSpatialFields() async throws {
   }
   for name in detail.names {
     try expect(
-      String(namesText[name.start..<name.end]) == name.text,
+      slice(namesText, name) == name.text,
       "relation detail preserves host indexes")
   }
   let parentJSON =
@@ -476,7 +501,7 @@ private func checkEncodingFailureRows() async throws {
     throw IdealFailure(message: "unrepresentable scalar returned a result")
   } catch let error as Failed {
     try expect(
-      error.code == .recordInvalid && error.rows.count == 1,
+      error.code == "record.invalid" && error.rows.count == 1,
       "unrepresentable scalar fails at the call")
     try expect(
       error.rows[0].item as? EncodingRecord != nil && forbidden.usage.attempts == 0,
@@ -492,7 +517,7 @@ private func checkEncodingFailureRows() async throws {
     rows[0].isAnswered && rows[1].isFailed && rows[2].isAnswered,
     "surrounding records are still judged")
   try expect(
-    rows.map { $0.item.id } == [1, 2, 3] && rows[1].error?.code == .recordInvalid,
+    rows.map { $0.item.id } == [1, 2, 3] && rows[1].error?.code == "record.invalid",
     "every outcome retains its original record")
   let stream = AsyncStream<EncodingRecord> { continuation in
     for value in input { continuation.yield(value) }
@@ -535,7 +560,7 @@ private func checkScalarFailures(_ client: Client) async throws {
       throw IdealFailure(message: "failed scalar returned a result")
     } catch let error as Failed {
       try expect(
-        error.code == .backendStatus && error.httpStatus == 503,
+        error.code == "backend.status" && error.httpStatus == 503,
         "scalar service failure retains its diagnostic")
       try expect(
         error.rows.count == 1 && error.rows[0].status == .failed,

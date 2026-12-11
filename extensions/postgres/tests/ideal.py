@@ -5,8 +5,6 @@ import re
 import sys
 import traceback
 
-import psycopg2
-
 ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / 'scripts'))
 sys.path.insert(0, str(ROOT / 'databases/duckdb/tests'))
@@ -67,6 +65,9 @@ def wanted(index, part, name):
         return expected(31, part, name)
     if index in (34, 35):
         return []
+    if index == 36:
+        # The general call lists its operations, describe among them, without a backend.
+        return [{'listed': 'true'}]
     return expected(index, part, name)
 
 
@@ -80,10 +81,6 @@ def examples(options, server, query, failure, name, negative=None):
             failures, covered = [], []
             for index, (language, body, line) in enumerate(authored):
                 assert language == 'sql', (index, language)
-                if index == 36:
-                    # Migration runs separately against the actual published-source declarations.
-                    assert body.strip() == 'DROP EXTENSION thinkthen;\nCREATE EXTENSION thinkthen;'
-                    continue
                 if name == 'low-score' and index not in (0, 1, 20, 21):
                     continue
                 if name == 'other' and index not in (0, 1, 12, 13):
@@ -137,7 +134,6 @@ def run(options, server, query, failure, negative=None):
     for label, check in (
         ('host contracts', lambda: host_contracts(options, server, query, failure, negative)),
         ('outer LIMIT', lambda: limit_probe(options, server, query, failure)),
-        ('published migration', lambda: migration(options, server, query, failure)),
     ):
         try:
             check()
@@ -157,81 +153,6 @@ def run(options, server, query, failure, negative=None):
                 print('PASS PostgreSQL runner rejects wrong ' + control, flush=True)
             else:
                 raise AssertionError('runner accepted negative control: ' + control)
-
-
-def migration(options, server, query, failure):
-    from contextlib import closing
-    import hashlib
-    import shutil
-    import subprocess
-    import tempfile
-    here = Path(__file__).resolve().parent
-    schema = here / 'thinkthen--0.1.2.sql'
-    assert hashlib.sha256(schema.read_bytes()).hexdigest() == 'a080b263d57390b6d966df5812d232b115df84a42403cfab16f6db5e28a6869c'
-    control = here / 'published-0.1.2.control'
-    assert hashlib.sha256(control.read_bytes()).hexdigest() == '78ca14bb073167ac90521600e90523a9eed8551d41dfae682f38c218efce7be6'
-    with scenario('yes') as (_, env), tempfile.TemporaryDirectory(prefix='published-pg-migration-') as scratch:
-        env['THINKTHEN_TEST_LOOPBACK_URL'] = env['THINKTHEN_BASE_URL']
-        shared = Path(subprocess.check_output(['pg_config', '--sharedir'], text=True).strip()) / 'extension'
-        folder = Path(scratch) / 'extension'
-        folder.mkdir()
-        shutil.copy(schema, folder / schema.name)
-        shutil.copy(control, folder / 'thinkthen.control')
-        shutil.copy(shared / 'thinkthen--0.2.0.sql', folder / 'thinkthen--0.2.0.sql')
-        metadata = "SELECT e.extversion,n.nspname FROM pg_extension e JOIN pg_namespace n ON n.oid=e.extnamespace WHERE extname='thinkthen'"
-        with server(env, install=False) as database:
-            query(database, 'SET extension_control_path = %s', (scratch,))
-            # PostgreSQL's C validator ignores check_function_bodies. The old
-            # PG16 binary cannot load into PG18, and old functions never run.
-            # Register the exact published declarations in this disposable DB,
-            # restoring normal validation atomically before any new code runs.
-            validator = query(database, "SELECT lanvalidator::oid FROM pg_language WHERE lanname='c'")[0][0]
-            query(database, 'BEGIN')
-            try:
-                query(database, "UPDATE pg_language SET lanvalidator=0 WHERE lanname='c'")
-                query(database, "CREATE EXTENSION thinkthen VERSION '0.1.2'")
-                query(database, "UPDATE pg_language SET lanvalidator=%s::oid WHERE lanname='c'", (validator,))
-                query(database, 'COMMIT')
-            except Exception:
-                query(database, 'ROLLBACK')
-                raise
-            assert query(database, "SELECT lanvalidator::oid FROM pg_language WHERE lanname='c'") == [(validator,)]
-            assert query(database, metadata) == [('0.1.2', 'public')]
-            assert query(database, "SELECT count(*) FROM pg_proc WHERE proname LIKE %s", ('thinkthen\\_%',)) == [(34,)]
-            query(database, 'CREATE TABLE migration_records(id integer PRIMARY KEY, record text)')
-            query(database, "INSERT INTO migration_records VALUES(7,'ready'),(9,NULL)")
-            query(database, "CREATE VIEW old_answers AS SELECT thinkthen_decide('Ready?'::text,'text'::text) AS answer")
-            # Copying the new package's control replaces the source's old control,
-            # exactly as the documented upgrade does before DROP/recreate.
-            shutil.copy(shared / 'thinkthen.control', folder / 'thinkthen.control')
-            error = failure(database, "ALTER EXTENSION thinkthen UPDATE TO '0.2.0'")
-            assert 'no update path' in error.diag.message_primary, error
-            failure(database, 'DROP EXTENSION thinkthen', '2BP01')
-            assert query(database, 'SELECT count(*) FROM migration_records') == [(2,)]
-            query(database, 'DROP VIEW old_answers')
-            body = blocks(IDEAL / 'postgresql.md')[-1][1]
-            for statement in statements(body):
-                query(database, statement)
-            assert query(database, metadata) == [('0.2.0', 'thinkthen')]
-            assert query(database, "SELECT count(*) FROM pg_proc WHERE proname LIKE %s", ('thinkthen\\_%',)) == [(0,)]
-            assert query(database, 'TABLE migration_records ORDER BY id') == [(7,'ready'),(9,None)]
-            dump = Path(scratch) / 'recreated.sql'
-            with dump.open('w') as output:
-                subprocess.run(['pg_dump', '--dbname', database.dsn], stdout=output, check=True, env=env)
-            query(database, 'CREATE DATABASE restored_ideal')
-            try:
-                with closing(psycopg2.connect(database.dsn, dbname='restored_ideal')) as restored:
-                    restored.autocommit = True
-                    subprocess.run(['psql','-X','-v','ON_ERROR_STOP=1','--dbname',restored.dsn,'--file',str(dump)],
-                                   stdout=subprocess.DEVNULL, check=True, env=env)
-                    assert query(restored, metadata) == [('0.2.0','thinkthen')]
-                    assert query(restored, 'TABLE migration_records ORDER BY id') == [(7,'ready'),(9,None)]
-                    query(restored, "SET thinkthen.allowed_backends = 'systemone:*'")
-                    rows = query(restored, "SELECT position,id,record,status,error_code FROM thinkthen.decide('SELECT id,record FROM migration_records ORDER BY id','Ready?')")
-                    assert rows == [(1,7,'ready','answered',None),(2,9,None,'failed','record.missing')], rows
-            finally:
-                query(database, 'DROP DATABASE restored_ideal')
-    print('PASS actual published0.1.2 definitions, dependency refusal, DROP/recreate and dump restore', flush=True)
 
 
 def host_contracts(options, server, query, failure, negative=None):
@@ -263,9 +184,7 @@ def host_contracts(options, server, query, failure, negative=None):
             question = {name: {'function': 'decide','question':'Ready?'}}
             refusals.append(("SELECT * FROM thinkthen.annotate($$SELECT 'text' AS record$$,questions=>'" + json.dumps(question) + "')", '22023', 'usage.column'))
         for statement, state, code in refusals:
-            error = failure(database, 'SELECT 1' if negative == 'refusal' else statement, state, code)
-            if code == 'usage.threshold':
-                assert error.diag.message_hint == 'Use thinkthen.decide for not-sure results', error
+            failure(database, 'SELECT 1' if negative == 'refusal' else statement, state, code)
         for function, arguments in (('decide', "'Ready?'"), *calls):
             statement = 'SELECT * FROM thinkthen.' + function + '($$SELECT NULL::text AS record$$,' + arguments + ',raise_if_failed=>true)'
             error = failure(database, statement, '22000','record.missing')

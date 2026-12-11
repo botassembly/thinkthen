@@ -41,7 +41,7 @@ public class RetryPolicy(
 
 /** A client's settings, as set in the `ThinkThen { }` builder. Unset values take the engine's defaults. */
 public class Settings internal constructor(builder: SettingsBuilder) {
-    /** The backend, or null to use `THINKTHEN_BACKEND` or the engine's default. */
+    /** The backend, or null for the library to choose from the environment or its default. */
     public val backend: Backend? = builder.backend
 
     /** The model, or null for the backend's default. */
@@ -65,10 +65,8 @@ public class Settings internal constructor(builder: SettingsBuilder) {
     /** The format that encodes records, with the caller's serializers module. */
     public val json: Json = builder.json
 
-    internal fun encoded(includeKey: Boolean, environmentBackend: String? = null): ByteArray = buildJsonObject {
-        val selected = backend
-        if (selected != null) put("backend", fixedJson.encodeToJsonElement(Backend.serializer(), selected))
-        else if (environmentBackend != null) put("backend", environmentBackend)
+    internal fun encoded(includeKey: Boolean): ByteArray = buildJsonObject {
+        backend?.let { put("backend", fixedJson.encodeToJsonElement(Backend.serializer(), it)) }
         model?.let { put("model", it) }; url?.let { put("url", it) }; batch?.let { put("batch", it) }
         maxRequests?.let { put("max_requests", fixedJson.parseToJsonElement(it.toString())) }
         retry?.let { put("retry", it.definition()) }
@@ -82,7 +80,7 @@ public class Settings internal constructor(builder: SettingsBuilder) {
 /** Sets a client's settings inside `ThinkThen { }`. */
 @ThinkThenDsl
 public class SettingsBuilder {
-    /** The backend. Leave it null to use `THINKTHEN_BACKEND` or the engine's default. */
+    /** The backend. Leave it null for the library to choose from the environment or its default. */
     public var backend: Backend? = null
 
     /** The model, or null for the backend's default. */

@@ -1,0 +1,38 @@
+{
+  "name": "record-text-field",
+  "request": {
+    "question": {
+      "function": "decide",
+      "question": "Ready?",
+      "field": "/selected"
+    },
+    "records": [
+      "plain text",
+      {
+        "selected": "structured text"
+      }
+    ]
+  },
+  "replies": [
+    {
+      "probability": 0.8
+    }
+  ],
+  "expected": [
+    {
+      "function": "decide",
+      "position": 1,
+      "status": "answered",
+      "answer": true,
+      "probability": 0.8
+    },
+    {
+      "function": "decide",
+      "position": 2,
+      "status": "answered",
+      "answer": true,
+      "probability": 0.8
+    }
+  ],
+  "requests": 1
+}

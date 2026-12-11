@@ -9,16 +9,16 @@ from typing import Any, Generic, TypeVar, cast
 import pandas as pd
 
 from ._columns import (
-    ANNOTATION_COLUMNS,
     ColumnMethods,
     annotation_definitions,
     answer_value,
     choice_domain,
 )
-from ._types import ErrorCode, Status
+from ._runtime import CODES
+from ._types import Status
 
 _FAILURES = "thinkthen_failures"
-_ERROR_CODE = pd.CategoricalDtype([item.value for item in ErrorCode])
+_ERROR_CODE = pd.CategoricalDtype(list(CODES))
 _STATUS = pd.CategoricalDtype([item.value for item in Status])
 
 
@@ -112,9 +112,6 @@ class _PandasAccessor(
     def _records(self) -> Iterable[Any]:
         yield from self._value
 
-    def _columns(self) -> list[str]:
-        return list(ANNOTATION_COLUMNS)
-
     def _answers(self, function: str, rows: list[Any], question: object) -> Any:
         if function == "annotate":
             columns = {}
@@ -142,9 +139,7 @@ class _PandasAccessor(
     def _kept(self, rows: list[Any]) -> P:
         return cast(
             P,
-            self._value.iloc[
-                [row.position - 1 for row in rows if answer_value(row) is True]
-            ].copy(),
+            self._value.iloc[[row.position - 1 for row in rows if row.kept]].copy(),
         )
 
     def _read_failures(self) -> list[dict[str, Any]]:

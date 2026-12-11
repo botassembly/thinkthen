@@ -9,7 +9,9 @@ fn version_prints_name_and_version() {
     let output = support::command().arg("--version").output().unwrap();
     assert_eq!(output.status.code(), Some(0));
     let banner = String::from_utf8(output.stdout).unwrap();
-    assert_eq!(banner, format!("thinkthen {}\n", thinkthen::VERSION));
+    // A build from a source checkout adds its commit; cli_configuration checks that.
+    assert!(banner.starts_with(&format!("thinkthen {}", thinkthen::VERSION)));
+    assert!(banner.ends_with('\n') && banner.lines().count() == 1);
     assert!(output.stderr.is_empty());
     let help = support::command().arg("--help").output().unwrap();
     let help = String::from_utf8(help.stdout).unwrap();

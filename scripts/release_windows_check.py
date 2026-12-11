@@ -48,7 +48,7 @@ def inventory(folder):
     with zipfile.ZipFile(folder / packages['command']) as archive:
         assert {p for p in archive.namelist() if 'THIRD-PARTY-NOTICES' not in p.split('/')} == {'thinkthen.exe', 'thinkthen.1', 'README.md', 'LICENSE'}
         pe(archive.read('thinkthen.exe'), dll=False)
-        assert b'.TH' in archive.read('thinkthen.1')
+        assert f'"thinkthen {build["version"]}"'.encode() in archive.read('thinkthen.1')
     with zipfile.ZipFile(folder / packages['c']) as archive:
         pe(archive.read('bin/thinkthen_ffi.dll'), dll=True)
     pe((folder / 'checks/c-consumer.exe').read_bytes(), dll=False)

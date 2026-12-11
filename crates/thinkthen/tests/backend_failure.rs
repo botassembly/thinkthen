@@ -138,3 +138,51 @@ fn a_reply_cut_off_mid_body_fails_its_rows_without_a_resend() {
         );
     }
 }
+
+/// A typed `ask` on the general call, as a database or a C caller drives it.
+#[cfg(feature = "layer")]
+#[test]
+fn reserved_input_does_not_hide_a_backend_terminal_error() {
+    use std::sync::Mutex;
+    use thinkthen::{Code, Language, OffsetUnit, OperationCall, Request, RowEvent as Event};
+    let (release, gate) = std::sync::mpsc::channel();
+    let gate = Mutex::new(gate);
+    let server = Loopback::start(move |_| {
+        gate.lock().unwrap().recv().unwrap();
+        Reply::json(401, &json!({}))
+    })
+    .unwrap();
+    let engine = Settings::default()
+        .url(server.base())
+        .api_key(Key::new(KEY).unwrap())
+        .batch(1_u64.try_into().unwrap())
+        .engine(|_| None)
+        .unwrap();
+    let request = Request::new(Decide::new("Ready?").unwrap());
+    let mut call = OperationCall::ask(
+        &engine,
+        &request,
+        None,
+        Language::Rust,
+        OffsetUnit::CodePoints,
+    )
+    .unwrap();
+    assert!(matches!(call.next_row().unwrap(), Event::NeedsInput));
+    call.send(Record::text("first")).unwrap();
+    assert!(matches!(call.next_row().unwrap(), Event::NeedsInput));
+    let token = call.cancellation();
+    release.send(()).unwrap();
+    while !token.is_cancelled() {
+        std::thread::yield_now();
+    }
+    call.send(Record::text("reserved before rejection"))
+        .unwrap();
+    for _ in 0..2 {
+        let failure = call.next_row().unwrap_err();
+        assert_eq!(failure.code(), Code::BackendStatus);
+        assert_eq!(failure.http_status(), Some(401));
+        let polled = call.next_row_within(std::time::Duration::ZERO).unwrap_err();
+        assert_eq!(polled, failure);
+    }
+    assert_eq!(server.count(), 1);
+}

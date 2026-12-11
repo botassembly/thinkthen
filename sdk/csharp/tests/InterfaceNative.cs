@@ -7,20 +7,6 @@ internal static partial class Program
     private static async Task InterfaceNativeCases()
     {
         DescriptionAdmissionCases();
-        string? backend = Environment.GetEnvironmentVariable("THINKTHEN_BACKEND");
-        try
-        {
-            Environment.SetEnvironmentVariable("THINKTHEN_BACKEND", "stub");
-            await using (var defaultClient = new ThinkThenClient())
-                Check((await defaultClient.DecideAsync("Ready?", "alpha")).Source.Backend == Backend.Stub,
-                    "default client ignored THINKTHEN_BACKEND");
-            Environment.SetEnvironmentVariable("THINKTHEN_BACKEND", "unrecognized-for-this-test");
-            await using (var explicitClient = new ThinkThenClient(new() { Backend = Backend.Stub }))
-                Check((await explicitClient.DecideAsync("Ready?", "alpha")).Source.Backend == Backend.Stub,
-                    "environment overrode an explicit backend");
-        }
-        finally { Environment.SetEnvironmentVariable("THINKTHEN_BACKEND", backend); }
-
         await using var client = new ThinkThenClient(new() { Backend = Backend.Stub });
         foreach (object blank in new object[] { "", " \n", new Dictionary<string, object>(), new { id = "empty" } })
             Check(await CallFailed(client.DecideAsync("Ready?",blank)) is IFailed { Error.Code:"record.empty" },"blank scalar failures retain their own row");
@@ -28,8 +14,8 @@ internal static partial class Program
             Records(new[] { "alpha" }), JsonSerializer.Deserialize<JsonElement>("[1,2]") })
         {
             try { await client.DecideAsync("Ready?", collection); throw new Exception("single call accepted a collection"); }
-            catch(ArgumentException error)
-            { Check(error.Message.Contains("DecideStreamAsync",StringComparison.Ordinal),"collection refusal names the ordinary stream form"); }
+            catch(UsageException error)
+            { Check(error.Code=="usage.record-kind"&&error.Message.Contains("DecideStreamAsync",StringComparison.Ordinal),"collection refusal names the ordinary stream form"); }
         }
         var structured = await client.DecideAsync("Ready?", new Dictionary<string, string> { ["body"] = "alpha" });
         Check(structured.IsAnswered, "single call refused a dictionary record");
@@ -37,7 +23,7 @@ internal static partial class Program
             Check((await client.DecideAsync("Ready?", text)).IsAnswered, "literal JSON-looking text became structured emptiness");
         var continuing = new List<Row<bool, string>>();
         await foreach (var row in client.DecideStreamAsync("Ready?", Records(new[] { "alpha", " ", "beta" }))) continuing.Add(row);
-        Check(continuing.Count == 3 && continuing[0].IsAnswered && continuing[1] is IFailed { Error.ErrorCode: ErrorCode.RecordEmpty }
+        Check(continuing.Count == 3 && continuing[0].IsAnswered && continuing[1] is IFailed { Error.Code: "record.empty" }
             && continuing[2].IsAnswered && continuing[2].Position == 3, "blank stream row stopped or reordered later results");
 
         var records = Enumerable.Range(0, 64).Select(index => (object?)new Message(index.ToString(), "refund request " + index))
@@ -58,7 +44,7 @@ internal static partial class Program
             Check(error.Rows.Count==3&&error.Rows.Select(row=>row.Position).SequenceEqual(new ulong[]{65,66,67}),"filter preserves failed rows and positions");
             Check(error.Code=="record.missing","filter preserves the first failed code");
         }
-        await Code(ErrorCode.UsageThreshold,()=>Task.FromResult(Toolbox.Parse("""{"filter":{"function":"filter","question":"Ready?","threshold":{"low":0.2,"high":0.8}}}""")));
+        await Code("usage.threshold",()=>Task.FromResult(Toolbox.Parse("""{"filter":{"function":"filter","question":"Ready?","threshold":{"low":0.2,"high":0.8}}}""")));
 
         var plain = DecideQuestion.Create("Ready?");
         var meaningful = DecideQuestion.Create("Ready?", new() { YesMeans = "Ready for release", NoMeans = "Needs more work" });
@@ -68,7 +54,7 @@ internal static partial class Program
             new() { Descriptions = new Dictionary<string, string> { ["billing"] = "Payment and refunds", ["shipping"] = "Delivery" } });
         Check(described.Choices.SequenceEqual(new[] { "billing", "shipping" }), "descriptions replaced choice names");
         Check((await client.ChooseAsync(described, "alpha")).IsAnswered, "described choices failed admission or projection");
-        await Code(ErrorCode.UsageQuestion, () => Task.FromResult(ChooseQuestion.Create("Which team?", ["billing", "shipping"],
+        await Code("usage.question", () => Task.FromResult(ChooseQuestion.Create("Which team?", ["billing", "shipping"],
             new() { Descriptions = new Dictionary<string, string> { ["unknown"] = "Must not disappear" } })));
         var describedRank = RankQuestion.Create("Which is urgent?", ["routine", "urgent"], new()
         {
@@ -105,7 +91,6 @@ internal static partial class Program
         Check(shortAnswers.Entries.Count==2&&(team=="billing"||team=="shipping"),"short forms retain typed ordinary child answers");
         try { shortForm.Add("again", plain); throw new Exception("admitted form was mutable"); }
         catch (InvalidOperationException) { }
-        Check(new RowError(ErrorCode.RecordMissing, "missing").Code == "record.missing", "record error lost its canonical code name");
         Check(await CallFailed(client.DecideAsync("Ready?","")) is IFailed { Error.Code:"record.empty" },"blank scalar failures retain their canonical failure code");
         await RankSnapshotCases();
         Console.WriteLine("C# native public interface cases passed.");

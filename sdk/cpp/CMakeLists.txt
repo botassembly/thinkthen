@@ -13,7 +13,11 @@ target_include_directories(thinkthen_cpp INTERFACE $<BUILD_INTERFACE:${CMAKE_CUR
 target_link_libraries(thinkthen_cpp INTERFACE ThinkThen::C)
 install(TARGETS thinkthen_cpp EXPORT ThinkThenCppTargets)
 install(DIRECTORY include/ DESTINATION ${CMAKE_INSTALL_INCLUDEDIR})
-install(FILES ../../LICENSE README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/thinkthen-cpp)
+# The installed README is the guide in docs/surfaces/ followed by this folder's README tail.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/package_readme.py" cpp
+    "${CMAKE_CURRENT_BINARY_DIR}/README.md" COMMAND_ERROR_IS_FATAL ANY)
+install(FILES ../../LICENSE "${CMAKE_CURRENT_BINARY_DIR}/README.md" DESTINATION ${CMAKE_INSTALL_DATADIR}/thinkthen-cpp)
 configure_package_config_file(cmake/ThinkThenCppConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/ThinkThenCppConfig.cmake"
     INSTALL_DESTINATION ${CMAKE_INSTALL_LIBDIR}/cmake/ThinkThenCpp)

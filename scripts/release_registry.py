@@ -145,7 +145,6 @@ def jvm(libraries, destination, scratch, notices):
         path.mkdir(parents=True)
         shutil.copy2(library, path / library.name)
     repository = seed(Path.home() / '.local/share/thinkthen-build-tools/jvm/m2', scratch / 'maven-build-cache')
-    run('python3', 'scripts/jvm-generated', source / 'java')
     run('mvn', '-o', '-B', '-q', '-Dmaven.repo.local=' + str(repository),
         '-f', source / 'java/pom.xml', 'install', '-DskipTests')
     parent = destination / 'io/github/botassembly/thinkthen-jvm-parent' / version()
@@ -185,7 +184,6 @@ def jvm_javadoc(folder, repository, destination, scratch):
     run('mvn', '-o', '-B', '-q', '-Dmaven.repo.local=' + str(repository),
         '-f', folder / 'pom.xml', 'dependency:build-classpath', '-Dmdep.outputFile=' + str(classpath))
     sources = sorted((folder / 'src/main/java').rglob('*.java'))
-    sources += sorted((folder / 'target/generated-sources/contracts').rglob('*.java'))
     output = scratch / 'javadoc'
     arguments = scratch / 'javadoc.args'
     arguments.write_text('\n'.join(json.dumps(str(arg)) for arg in [
@@ -199,13 +197,12 @@ def jvm_javadoc(folder, repository, destination, scratch):
 
 
 def jvm_sources(folder, name, destination):
-    """Include hand-written and generated declarations used to build the JAR."""
+    """Include the sources used to build the JAR."""
     sources = folder / ('src/main/java' if name == 'java' else 'src/main/kotlin')
     with zipfile.ZipFile(destination, 'w') as archive:
-        for source_root in (sources, folder / 'target/generated-sources/contracts'):
-            for path in sorted(source_root.rglob('*')):
-                if path.is_file():
-                    archive.write(path, path.relative_to(source_root))
+        for path in sorted(sources.rglob('*')):
+            if path.is_file():
+                archive.write(path, path.relative_to(sources))
 
 
 def github_packages(packages, destination):

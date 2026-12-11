@@ -45,7 +45,7 @@ fn drive(work: *Work) void {
     var diag: tt.Diagnostic = .{};
     while (true) {
         const row = work.call.next(&diag) catch |err| {
-            std.debug.assert(work.cancel and err == error.Cancelled and diag.code == .local_cancelled and received == 0);
+            std.debug.assert(work.cancel and err == error.Cancelled and std.mem.eql(u8, diag.code().?, "local.cancelled") and received == 0);
             return;
         } orelse break;
         received += 1;

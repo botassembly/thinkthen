@@ -4,6 +4,25 @@ package thinkthen
 
 import "reflect"
 
+// Function names one of the ten semantic functions, as the library names it.
+type Function string
+
+const (
+	FunctionDecide    Function = "decide"
+	FunctionChoose    Function = "choose"
+	FunctionTag       Function = "tag"
+	FunctionScore     Function = "score"
+	FunctionFilter    Function = "filter"
+	FunctionFind      Function = "find"
+	FunctionRecognize Function = "recognize"
+	FunctionRelate    Function = "relate"
+	FunctionRank      Function = "rank"
+	FunctionAnnotate  Function = "annotate"
+)
+
+// String returns the function's name.
+func (f Function) String() string { return string(f) }
+
 // Threshold is a cutoff or not-sure band for a question.
 type Threshold interface{ threshold() }
 
@@ -25,56 +44,49 @@ func Cutoff(p float64) Cut { return Cut{p, true} }
 // Band selects the low and high bounds of a not-sure band.
 func Band(low, high float64) BandValue { return BandValue{low, high} }
 
-type thresholdValue struct {
-	kind      uint8
-	low, high float64
-}
-
-func snapshotThreshold(t Threshold) thresholdValue {
+// thresholdJSON writes a threshold as the library reads it; ok is false for a nil pointer.
+func thresholdJSON(t Threshold) (value any, ok bool) {
 	switch v := t.(type) {
 	case nil:
-		return thresholdValue{}
+		return nil, true
 	case Cut:
-		return thresholdValue{1, v.value, 0}
+		if v.set {
+			return v.value, true
+		}
+		return nil, true
 	case BandValue:
-		return thresholdValue{2, v.low, v.high}
+		return map[string]float64{"low": v.low, "high": v.high}, true
 	case *Cut:
 		if v != nil {
-			return snapshotThreshold(*v)
+			return thresholdJSON(*v)
 		}
 	case *BandValue:
 		if v != nil {
-			return snapshotThreshold(*v)
+			return thresholdJSON(*v)
 		}
 	}
-	return thresholdValue{kind: 3}
+	return nil, false
 }
 
 // RelationRule describes a named relationship between source and target kinds.
 type RelationRule struct {
 	// Source names the source entity kind.
-	Source string
+	Source string `json:"source"`
 	// Target names the target entity kind.
-	Target string
+	Target string `json:"target"`
 	// Relation names the relationship.
 	Relation string `json:"relation"`
 	// Reads describes the relationship in words.
-	Reads string
+	Reads string `json:"reads,omitempty"`
 	// Either allows the relationship in either direction.
-	Either bool
+	Either bool `json:"either,omitempty"`
 }
+
+// question is a typed question written as the library's question JSON.
 type question struct {
-	function          Function
-	text              string
-	domain            []string
-	rules             []RelationRule
-	children          map[string]question
-	threshold         thresholdValue
-	field, name       *string
-	top               *int
-	invalid           bool
-	yesMeans, noMeans *string
-	descriptions      map[string]string
+	fields  map[string]any
+	name    string
+	invalid bool
 }
 
 // Question is a sealed typed toolbox question.
@@ -83,12 +95,70 @@ type Question interface{ question() }
 // AnnotationQuestion is a sealed question that can be used inside an annotation.
 type AnnotationQuestion interface{ annotationQuestion() }
 
+// newQuestion starts a question's JSON with the members every function shares.
+func newQuestion(function Function, field, name string, threshold Threshold) question {
+	q := question{fields: map[string]any{"function": function}, name: name}
+	if field != "" {
+		q.fields["field"] = field
+	}
+	value, ok := thresholdJSON(threshold)
+	q.invalid = !ok
+	if value != nil {
+		q.fields["threshold"] = value
+	}
+	return q
+}
+
+func (q question) set(name, value string) question {
+	if value != "" {
+		q.fields[name] = value
+	}
+	return q
+}
+
+// options writes answer names, each with its description when it has one. A description
+// for no listed name goes in "descriptions", where the library refuses it.
+func (q question) options(member string, names []string, descriptions map[string]string) question {
+	remaining := make(map[string]string, len(descriptions))
+	for name, description := range descriptions {
+		remaining[name] = description
+	}
+	list := make([]any, len(names))
+	for i, name := range names {
+		list[i] = name
+		if description, ok := remaining[name]; ok {
+			list[i] = map[string]string{"name": name, "description": description}
+			delete(remaining, name)
+		}
+	}
+	q.fields[member] = list
+	if len(remaining) > 0 {
+		q.fields["descriptions"] = remaining
+	}
+	return q
+}
+
+func names[C ~string](values []C) []string {
+	out := make([]string, len(values))
+	for i, value := range values {
+		out[i] = string(value)
+	}
+	return out
+}
+
+func describedNames[C ~string](values map[C]string) map[string]string {
+	out := make(map[string]string, len(values))
+	for key, value := range values {
+		out[string(key)] = value
+	}
+	return out
+}
+
 func snapshot(value any) question {
 	if value == nil {
 		return question{invalid: true}
 	}
-	v := reflect.ValueOf(value)
-	if v.Kind() == reflect.Pointer && v.IsNil() {
+	if v := reflect.ValueOf(value); v.Kind() == reflect.Pointer && v.IsNil() {
 		return question{invalid: true}
 	}
 	if q, ok := value.(interface{ definition() question }); ok {
@@ -96,11 +166,28 @@ func snapshot(value any) question {
 	}
 	return question{invalid: true}
 }
-func copyRules(rules []RelationRule) []RelationRule { return append([]RelationRule(nil), rules...) }
-func copyChildren(values map[string]AnnotationQuestion) map[string]question {
-	out := make(map[string]question, len(values))
-	for name, value := range values {
-		out[name] = snapshot(value)
+
+// questionJSON gives the question's JSON, with every annotation entry inside it.
+func (q question) questionJSON() (map[string]any, error) {
+	if q.invalid {
+		return nil, layerError("usage.question", "")
 	}
-	return out
+	children, ok := q.fields["questions"].(map[string]question)
+	if !ok {
+		return q.fields, nil
+	}
+	fields := make(map[string]any, len(q.fields))
+	for key, value := range q.fields {
+		fields[key] = value
+	}
+	entries := make(map[string]any, len(children))
+	for name, child := range children {
+		entry, err := child.questionJSON()
+		if err != nil {
+			return nil, err
+		}
+		entries[name] = entry
+	}
+	fields["questions"] = entries
+	return fields, nil
 }

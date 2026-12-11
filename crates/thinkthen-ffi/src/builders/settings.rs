@@ -9,7 +9,7 @@ use crate::{
     memory::{live, live_mut, text},
 };
 use std::time::Duration;
-use thinkthen::{BackendName, Batch, Retry, native};
+use thinkthen::{BackendName, Batch, Retry, layer};
 /// Make settings with every default, without reading keys or the environment.
 ///
 /// Returns THINKTHEN_OK with *out set. The caller owns *out and frees it with
@@ -52,7 +52,7 @@ pub unsafe extern "C" fn thinkthen_settings_set_backend(
         operation(error, || {
             let handle = live_mut(settings)?;
             let backend = BackendName::from_abi(backend)
-                .ok_or_else(|| thinkthen::native::argument_error(thinkthen::Code::UsageBackend))?;
+                .ok_or_else(|| thinkthen::layer::argument_error(thinkthen::Code::UsageBackend))?;
             handle.0 = handle.0.clone().with_backend(backend);
             Ok(THINKTHEN_OK)
         })
@@ -139,7 +139,7 @@ pub unsafe extern "C" fn thinkthen_settings_set_url(
         operation(error, || {
             let handle = live_mut(settings)?;
             let value = text(data, len)?;
-            native::validate_url(value)?;
+            layer::validate_url(value)?;
             handle.0 = handle.0.clone().url(value);
             Ok(THINKTHEN_OK)
         })
@@ -215,32 +215,6 @@ pub unsafe extern "C" fn thinkthen_settings_free(settings: *mut SettingsHandle) 
     }
 }
 
-/// Copy settings into a new settings object, without reading the environment.
-///
-/// Returns THINKTHEN_OK with *out set. The caller owns *out and frees it with
-/// thinkthen_settings_free; an old handle in *out is not freed.
-/// # Safety
-/// Any thread may call this while no thread changes or frees source. out is writable. error is
-/// NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_settings_clone(
-    source: *const SettingsHandle,
-    out: *mut *mut SettingsHandle,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: source remains borrowed; output slots are exclusively writable. */
-    unsafe {
-        operation(error, || {
-            out.write(Box::into_raw(Box::new(SettingsHandle(
-                live(source)?.0.clone(),
-                live(source)?.1.clone(),
-            ))));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
 /// Copy only the API key from source into destination.
 ///
 /// Returns THINKTHEN_OK.

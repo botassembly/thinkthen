@@ -9,7 +9,7 @@ require_relative "thinkthen/contract"
 module ThinkThen
   UNSET = Object.new.freeze
   private_constant :UNSET
-  # Rescue every engine and binding error through this shared family.
+  # Rescue every library error through this shared family. code is the library's code, as a Symbol.
   module Error
     attr_reader :code, :http_status
     def initialize(message = nil, code:, http_status: nil)
@@ -21,22 +21,17 @@ module ThinkThen
     include Error
   end
   private_constant :LibraryError
-  class UnknownCodeError < LibraryError
-    attr_reader :raw_code, :raw_name
-    def initialize(message = nil, raw_code:, raw_name: nil, http_status: nil)
-      @raw_code, @raw_name = raw_code, raw_name&.dup&.freeze
-      super(message, code: :unknown, http_status: http_status)
-    end
-  end
-  # An invalid call; also an ArgumentError for normal Ruby argument handling.
+  # The caller's mistake; also an ArgumentError for normal Ruby argument handling.
   class UsageError < ArgumentError
     include Error
   end
-  # The engine could not start or a remote call was refused.
+  # A set-up problem: the key, the library or the local machine.
   class SetupError < LibraryError; end
-  # A cancelled native call, including a Ruby interrupt during native work.
+  # The backend refused or failed the whole call.
+  class BackendError < LibraryError; end
+  # A cancelled call, including a Ruby interrupt while it waits.
   class CancelledError < LibraryError; end
-  # An unexpected native engine failure.
+  # A fault in ThinkThen.
   class InternalError < LibraryError; end
 
   # Rescue either missing-answer outcome without treating uncertainty as failure.
@@ -51,7 +46,7 @@ module ThinkThen
       super("the answer is not sure")
     end
   end
-  # Failed input rows, retained in input order after the kept records.
+  # Records that failed: their results, in input order.
   class FailedError < LibraryError
     include NoAnswerError
     attr_reader :rows
@@ -99,7 +94,6 @@ require_relative "thinkthen/values"
 require_relative "thinkthen/questions"
 require_relative "thinkthen/row"
 require_relative "thinkthen/call_owner"
-require_relative "thinkthen/native_reader"
 require_relative "thinkthen/rows"
 require_relative "thinkthen/client"
 require_relative "thinkthen/configuration"

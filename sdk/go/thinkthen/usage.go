@@ -39,7 +39,7 @@ func (u Usage) copy() Usage {
 // captured at close; independent streams can continue, so this may be unresolved.
 func (c *Client) Usage() (Usage, error) {
 	if c == nil {
-		return Usage{}, &Error{code: CodeUsageClosed, message: "thinkthen: closed"}
+		return Usage{}, closedError()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -52,5 +52,5 @@ func (c *Client) Usage() (Usage, error) {
 	if c.usageError != nil {
 		return Usage{}, c.usageError
 	}
-	return Usage{}, &Error{code: CodeUsageClosed, message: "thinkthen: closed"}
+	return Usage{}, closedError()
 }

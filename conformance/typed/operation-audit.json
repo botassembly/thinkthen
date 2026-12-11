@@ -1,0 +1,71 @@
+{
+  "name": "operation-audit",
+  "request": {
+    "operation": "audit",
+    "manifest": {
+      "version": 1,
+      "question": {
+        "function": "decide",
+        "question": "Is it ready?",
+        "threshold": 0.5
+      },
+      "name": null,
+      "question_identity": "d159e3b0338c379d4e598ab19d7dfcb227203b698818b383d399d3c53b51b8c0",
+      "function": "decide",
+      "backend": "openai",
+      "model": "example-model",
+      "input_representation": "text/v1",
+      "offset_unit": "utf8",
+      "expected_cases": [
+        1,
+        2,
+        3
+      ]
+    },
+    "rows": [
+      {
+        "function": "decide",
+        "position": 1,
+        "id": 1,
+        "source": {
+          "question_identity": "d159e3b0338c379d4e598ab19d7dfcb227203b698818b383d399d3c53b51b8c0",
+          "backend": "openai",
+          "model": "example-model"
+        },
+        "status": "answered",
+        "answer": false,
+        "probability": 0.2
+      }
+    ],
+    "key": [
+      {
+        "case_id": 1,
+        "question_identity": "d159e3b0338c379d4e598ab19d7dfcb227203b698818b383d399d3c53b51b8c0",
+        "gold": false
+      }
+    ]
+  },
+  "expected": [
+    {
+      "counts": {
+        "answered_labeled": 1,
+        "correct": 1,
+        "correct_none": 0,
+        "excluded_missing_probability": 0,
+        "excluded_unknown_winner": 0,
+        "expected_cases": 3,
+        "failed_labeled": 0,
+        "false_none": 0,
+        "gold_none": 0,
+        "labeled_cases": 1,
+        "missing_results": 2,
+        "unlabeled_answered": 0,
+        "unlabeled_failed": 0,
+        "unlabeled_results": 0,
+        "unlabeled_unsure": 0,
+        "unsure_labeled": 0,
+        "wrong": 0
+      }
+    }
+  ]
+}

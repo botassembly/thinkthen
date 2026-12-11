@@ -51,8 +51,9 @@ def interface(factory):
         host.query("SELECT * FROM thinkthen_decide((SELECT 'hello' AS record), 'Ready?', yes_means := 'Yes', no_means := 'No')")
         host.query("SELECT * FROM thinkthen_choose((SELECT 'hello' AS record), 'Which?', choices := ['one','two'], descriptions := MAP {'one':'First'})")
         host.failure("SELECT * FROM thinkthen_choose((SELECT 'hello' AS record), 'Which?', choices := ['one','two'], descriptions := MAP {'missing':'First'})", 'usage.')
-        help_rows = host.query("SELECT function_name, description, array_length(examples) AS examples FROM duckdb_functions() WHERE function_name LIKE 'thinkthen_%'")
-        assert len(help_rows) == 10 and all(row['description'] and int(row['examples']) > 0 for row in help_rows), help_rows
+        # The test build adds thinkthen_test_held_chunks, which is not part of the extension's surface.
+        help_rows = host.query("SELECT function_name, description, array_length(examples) AS examples FROM duckdb_functions() WHERE function_name LIKE 'thinkthen_%' AND function_name <> 'thinkthen_test_held_chunks'")
+        assert len(help_rows) == 11 and all(row['description'] and int(row['examples']) > 0 for row in help_rows), help_rows
     print('DuckDB settled result layout and SQL options pass', flush=True)
 
 

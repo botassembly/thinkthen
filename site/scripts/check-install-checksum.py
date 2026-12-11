@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import zipfile
@@ -16,9 +17,9 @@ parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
 site = Path(__file__).resolve().parents[1]
-data = json.loads((site / 'src/data/site.json').read_text())
-command = data['install']['windows']
-filename = f"thinkthen-{data['version']}-windows-x86_64.zip"
+version = re.search(r'^\[workspace\.package\]\nversion = "([^"]+)"', (site.parent / 'Cargo.toml').read_text(), re.M)[1]
+command = json.loads((site / 'src/data/site.json').read_text())['install']['windows'].replace('{version}', version)
+filename = f"thinkthen-{version}-windows-x86_64.zip"
 args.output.parent.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory(prefix='thinkthen-install-checksum-') as temporary:
     root = Path(temporary)
@@ -54,7 +55,7 @@ $results = foreach ($case in @("match", "mismatch")) {
     assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
     observed = json.loads(result.stdout)
     assert observed['powershell'].startswith('7.'), observed
-    assert observed['cases'] == [dict(case='match', stdout='Checksum matches'),
+    assert observed['cases'] == [dict(case='match', stdout='OK'),
                                  dict(case='mismatch', stdout='No match')], observed
     report.update(observed)
     args.output.write_text(json.dumps(report, indent=2) + '\n')

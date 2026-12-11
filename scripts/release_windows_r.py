@@ -179,7 +179,7 @@ def import_definition(binary, report):
 
 
 def build(folder):
-    if os.name != 'nt' or not os.environ.get('PM_JOB'):
+    if os.name != 'nt' or not os.environ.get('RELAY_JOB_ID'):
         raise ValueError('build Windows R through a native Windows release job')
     selected = pins()
     installer = next(name for name in selected if name.startswith('R-'))
@@ -203,7 +203,7 @@ def build(folder):
     run('lld-link', '/lib', '/machine:x64', '/def:' + str(definition), '/out:' + str(r / 'lib/R.lib'), env=env)
     shutil.copy2(r / 'lib/R.lib', r / 'bin/x64/R.lib')
     result = run('cargo', 'build', '--offline', '--locked', '--release', '--target', 'x86_64-pc-windows-msvc',
-                 '--message-format=json-render-diagnostics', '-p', 'thinkthen-r', env=env, capture_output=True, text=True)
+                 '--message-format=json-render-diagnostics', '-p', 'thinkthen-ffi', '--lib', env=env, capture_output=True, text=True)
     messages = []
     for line in result.stdout.splitlines():
         item = json.loads(line)
@@ -224,8 +224,9 @@ def build(folder):
         dll.parent.mkdir(parents=True, exist_ok=True)
         from release_windows_native import system_libraries
         run('clang-cl', '/nologo', '/O2', '/MT', '/TC', '/std:c11', '/W4', '/WX', '/Brepro', '/LD',
-            '/I' + str(r / 'include'), ROOT / 'sdk/r/src/entrypoint.c', '/Fe:' + str(dll),
-            '/link', '/Brepro', target / 'thinkthen_r.lib', r / 'lib/R.lib', *system_libraries(),
+            '/I' + str(r / 'include'), '/I' + str(ROOT / 'crates/thinkthen-ffi/include'),
+            ROOT / 'sdk/r/src/thinkthen.c', '/Fe:' + str(dll),
+            '/link', '/Brepro', target / 'thinkthen_ffi.lib', r / 'lib/R.lib', *system_libraries(),
             '/export:R_init_thinkthen', env=env, cwd=stage)
         # Prove that native R can load the delivered library before transport.
         run(r / 'bin/x64/Rscript.exe', '--vanilla', '-e',

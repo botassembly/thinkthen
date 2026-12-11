@@ -1,1 +1,0 @@
-. ../lang-ruby/run.sh

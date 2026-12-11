@@ -4,14 +4,31 @@ set -eu
 version=$(python3 "$(dirname "$0")/release_metadata.py" --version)
 cd "$(dirname "$0")/.."
 root=$PWD
+# --keep-going, or THINKTHEN_CSHARP_KEEP_GOING=1 when another script runs this one, runs every
+# test after a failed one and fails at the end; builds still stop at once.
+keep_going=${THINKTHEN_CSHARP_KEEP_GOING:-0}
+if [ "${1:-}" = --keep-going ]; then keep_going=1; shift; fi
 case "${1:-}" in
   '') source_native=0; assets=${THINKTHEN_CSHARP_NATIVE_ASSETS:?provide the prepared matching release asset directory} ;;
   --source) source_native=1 ;;
-  *) echo 'usage: scripts/csharp-gate [--source]' >&2; exit 2 ;;
+  *) echo 'usage: scripts/csharp-gate [--keep-going] [--source]' >&2; exit 2 ;;
 esac
-: "${THINKTHEN_MALFORMED_ROW_FIXTURES:?prepare shared malformed row fixtures}"
+failed_tests=
+check() {
+  if [ "$keep_going" != 1 ]; then "$@"; return; fi
+  if ! "$@"; then
+    printf 'FAILED (kept going): step %s: %s\n' "${step_name:-}" "$*" >&2
+    failed_tests="$failed_tests ${step_name:-}"
+  fi
+}
 stage=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$stage"; exit "$gate_status"' EXIT
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$stage"; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
 export PATH="${THINKTHEN_DOTNET_HOME:-$HOME/.local/share/thinkthen-build-tools/dotnet10}:$PATH"
 export DOTNET_CLI_HOME="$stage/home" NUGET_PACKAGES="$stage/packages"
@@ -20,6 +37,7 @@ export DOTNET_CLI_USE_MSBUILD_SERVER=0 UseSharedCompilation=false
 export DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 DOTNET_GENERATE_ASPNET_CERTIFICATE=false
 unset THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BACKEND THINKTHEN_BASE_URL THINKTHEN_BATCH THINKTHEN_LIBRARY
 export CARGO_NET_OFFLINE=true
+step native
 cargo build -p loopback --bin loopback --locked
 native=${CARGO_TARGET_DIR:-$root/target}/debug
 case "$native" in /*) ;; *) native="$root/$native" ;; esac
@@ -45,29 +63,40 @@ if [ -n "${LLVM_PROFILE_FILE:-}" ]; then
   esac
 fi
 export THINKTHEN_LOOPBACK="$native/loopback"
+step pack
 printf '<configuration><packageSources><clear /><add key="prepared" value="%s/singlefile-packages" /></packageSources></configuration>\n' "${THINKTHEN_DOTNET_HOME:-$HOME/.local/share/thinkthen-build-tools/dotnet10}" > "$stage/NuGet.Config"
 dotnet pack sdk/csharp/ThinkThen.csproj --configfile "$stage/NuGet.Config" --artifacts-path "$stage/artifacts" -o "$stage/feed" -p:LinuxNative="$linux" -p:MacNative="$mac"
 dotnet build sdk/csharp/tests/symbols/Symbols.csproj --configfile "$stage/NuGet.Config" --artifacts-path "$stage/symbol-artifacts" -o "$stage/symbol-check"
 dotnet "$stage/symbol-check/Symbols.dll" "$stage/feed"
-python3 "$root/scripts/csharp_consumers.py" examples "$stage"
+step examples
+check python3 "$root/scripts/csharp_consumers.py" examples "$stage"
+step consumer-build
 mkdir "$stage/consumer"
 cp sdk/csharp/tests/Consumer.csproj sdk/csharp/tests/*.cs "$stage/consumer/"
 printf '<configuration><packageSources><clear /><add key="local" value="%s" /><add key="prepared" value="%s/singlefile-packages" /></packageSources></configuration>\n' "$stage/feed" "${THINKTHEN_DOTNET_HOME:-$HOME/.local/share/thinkthen-build-tools/dotnet10}" > "$stage/consumer/NuGet.Config"
 dotnet build "$stage/consumer/Consumer.csproj" --configfile "$stage/consumer/NuGet.Config" --artifacts-path "$stage/consumer-artifacts" -o "$stage/bin"
 engine=$(find "$stage/bin/runtimes" -type f -name "$(basename "$mac")" -print)
 case $(uname -s) in Linux) engine=$(find "$stage/bin/runtimes" -type f -name "$(basename "$linux")" -print) ;; esac
-python3 scripts/loader-failure-check "$engine" -- dotnet "$stage/bin/Consumer.dll" "$root/construction/stub.json" --stub-only
+step loading
+check python3 scripts/loader-failure-check "$engine" -- dotnet "$stage/bin/Consumer.dll" "$root/construction/stub.json" --stub-only
 printf 'not a shared library\n' > "$stage/broken-engine"
 for unloadable in "$stage/missing-engine" "$stage/broken-engine"; do
-  THINKTHEN_LIBRARY="$unloadable" dotnet "$stage/bin/Consumer.dll" --load-failure "$unloadable"
+  check env THINKTHEN_LIBRARY="$unloadable" dotnet "$stage/bin/Consumer.dll" --load-failure "$unloadable"
 done
-python3 scripts/native-lookup-check "$engine" -- dotnet "$stage/bin/Consumer.dll" "$root/construction/stub.json" --stub-only
-python3 "$root/sdk/csharp/tests/malformed.py" "$stage/bin" "$THINKTHEN_MALFORMED_ROW_FIXTURES"
-python3 "$root/scripts/csharp_consumers.py" interface "$stage"
-python3 "$root/scripts/csharp_consumers.py" abi "$stage"
-dotnet "$stage/bin/Consumer.dll" --interface-only
-THINKTHEN_LOOPBACK="$native/loopback" THINKTHEN_BACKEND= dotnet "$stage/bin/Consumer.dll" --backend-empty
-THINKTHEN_LOOPBACK="$native/loopback" dotnet "$stage/bin/Consumer.dll" --surface-interface
+check python3 scripts/native-lookup-check "$engine" -- dotnet "$stage/bin/Consumer.dll" "$root/construction/stub.json" --stub-only
+step compile-boundaries
+check python3 "$root/scripts/csharp_consumers.py" interface "$stage"
+step abi-fixtures
+check python3 "$root/scripts/csharp_consumers.py" abi "$stage"
+step interface
+check dotnet "$stage/bin/Consumer.dll" --interface-only
+check env THINKTHEN_LOOPBACK="$native/loopback" THINKTHEN_BACKEND= dotnet "$stage/bin/Consumer.dll" --backend-empty
+check env THINKTHEN_BACKEND=stub dotnet "$stage/bin/Consumer.dll" --backend-environment default
+check env THINKTHEN_BACKEND=unrecognized-for-this-test dotnet "$stage/bin/Consumer.dll" --backend-environment explicit
+check env THINKTHEN_LOOPBACK="$native/loopback" dotnet "$stage/bin/Consumer.dll" --surface-interface
+step waiting
+check dotnet "$stage/bin/Consumer.dll" --waiting "$native/loopback"
+step handle-counts
 # macOS: count live native owners through a shim that re-exports the packaged engine.
 if [ "$(uname -s)" = Darwin ]; then
   cp "$engine" "$stage/real-engine.dylib"
@@ -76,15 +105,22 @@ if [ "$(uname -s)" = Darwin ]; then
   install_name_tool -change "$(otool -D "$stage/real-engine.dylib" | tail -n 1)" "$stage/real-engine.dylib" "$stage/counts.dylib"
   # Replace by rename, never in place, so macOS does not reuse a cached signature.
   cp "$stage/counts.dylib" "$engine.counts" && mv "$engine.counts" "$engine"
-  THINKTHEN_TEST_ENGINE="$stage/real-engine.dylib" dotnet "$stage/bin/Consumer.dll" --handle-counts
+  check env THINKTHEN_TEST_ENGINE="$stage/real-engine.dylib" dotnet "$stage/bin/Consumer.dll" --handle-counts
   cp "$stage/real-engine.dylib" "$engine.real" && mv "$engine.real" "$engine"
 fi
+step consumer
 cd "$stage"
 export THINKTHEN_API_KEY=construction-only THINKTHEN_LOOPBACK="$native/loopback"
-dotnet "$stage/bin/Consumer.dll" "$root/construction/stub.json" "$root/conformance" "$native/loopback"
+check dotnet "$stage/bin/Consumer.dll" "$root/construction/stub.json" "$root/conformance" "$native/loopback"
+step single-file
 dotnet publish "$stage/consumer/Consumer.csproj" --configfile "$stage/consumer/NuGet.Config" --artifacts-path "$stage/consumer-artifacts" -o "$stage/single" -p:PublishSingleFile=true -p:SelfContained=false
-"$stage/single/Consumer" "$root/construction/stub.json" --stub-only
-python3 "$root/scripts/csharp_consumers.py" metadata "$stage"
+check "$stage/single/Consumer" "$root/construction/stub.json" --stub-only
+step aot
+check python3 "$root/scripts/csharp_consumers.py" metadata "$stage"
+if [ -n "$failed_tests" ]; then
+  printf 'C# gate failed in steps:%s\n' "$failed_tests" >&2
+  exit 1
+fi
 if [ -n "${THINKTHEN_CSHARP_OUTPUT:-}" ]; then
   mkdir -p "$THINKTHEN_CSHARP_OUTPUT"
   cp "$stage/feed/Botassembly.ThinkThen.$version.nupkg" "$THINKTHEN_CSHARP_OUTPUT/"

@@ -17,6 +17,27 @@ fn quoted(text: &str, question: &str) -> String {
     format!("The text is {text}. {question}")
 }
 
+/// The text `quoted` put in `ask`, and the same question asked of that text
+/// sent once as the request state.
+pub(crate) fn unquoted(mut ask: crate::core::Ask) -> Option<(String, crate::core::Ask)> {
+    let instructions = ask.instructions_mut()?;
+    let rest = instructions.strip_prefix("The text is ")?;
+    let mut values = serde_json::Deserializer::from_str(rest).into_iter::<String>();
+    let text = values.next()?.ok()?;
+    let question = rest.get(values.byte_offset()..)?.strip_prefix(". ")?;
+    *instructions = format!("Use the text in the request state. {question}");
+    let state = std::sync::Arc::from(text.as_str());
+    Some((text, ask.with_state(state)))
+}
+
+fn evidence(record: &crate::core::AdmittedRecord, question: &str) -> String {
+    if record.record().image.is_some() {
+        format!("Use the image in the request state. {question}")
+    } else {
+        quoted(record.field(), question)
+    }
+}
+
 pub(crate) fn stub_key(identity: &str, field: &str, round: usize, position: usize) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut hash = Sha256::new();

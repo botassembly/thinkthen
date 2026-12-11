@@ -4,7 +4,7 @@
     reason = "owned source allocations retain original record bytes"
 )]
 use crate::{HostError, HostRow, values::project};
-use thinkthen::native;
+use thinkthen::layer;
 
 pub(crate) fn view(record: &thinkthen::records::Record) -> RecordView {
     let (kind, data) = record.original();
@@ -48,12 +48,8 @@ pub unsafe extern "C" fn thinkthen_row_original(
     /* SAFETY: the caller lends an owned row prefix and exclusive output slots. */
     unsafe {
         project(out, error, || {
-            let crate::values::Owned::Row(row) = &crate::row::data(row)?.value.0 else {
-                return Err(native::abi_error());
-            };
-            row.original_record()
-                .map(view)
-                .ok_or_else(native::abi_error)
+            let row = &crate::row::data(row)?.value.0;
+            row.original_record().map(view).ok_or_else(layer::abi_error)
         })
     }
 }

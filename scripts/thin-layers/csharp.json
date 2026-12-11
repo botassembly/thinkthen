@@ -1,0 +1,32 @@
+{
+  "about": "What C#'s layer may name, for scripts/thin-layer-check. Sources are the package's own files; its tests are outside the rules.",
+  "sources": ["sdk/csharp/src/*.cs"],
+  "exclude": [],
+  "native": {
+    "thinkthen_abi_version": "general: the loaded interface version",
+    "thinkthen_abi_compatible": "general: refuse a library of another major or an older minor",
+    "thinkthen_general_client_open": "general",
+    "thinkthen_client_free": "general",
+    "thinkthen_general_open": "general",
+    "thinkthen_general_send": "general",
+    "thinkthen_general_end_input": "general",
+    "thinkthen_general_next": "general",
+    "thinkthen_general_settled": "general: free each held record the call has settled",
+    "thinkthen_general_cancel": "general",
+    "thinkthen_general_free": "general",
+    "thinkthen_general_error": "general",
+    "thinkthen_general_row_string": "general: print a row in the library's words",
+    "thinkthen_buffer_free": "general"
+  },
+  "layer_error_codes": {
+    "usage.abi": "the loader's refusal of a library of another interface, which cannot be asked for its wording; also asked of thinkthen_general_error for a result the library should never give",
+    "usage.settings": "asked of thinkthen_general_error for settings C# cannot write as JSON",
+    "usage.question": {"reason": "asked of thinkthen_general_error for a question or toolbox C# cannot write as JSON, and by site for an answer word outside the caller's enum or a form entry's saved words that are not the enum's", "sites": ["answer_label", "saved_domain"]},
+    "usage.argument": "asked of thinkthen_general_error for an execution name C# cannot write as JSON",
+    "usage.name": {"reason": "asked of thinkthen_general_error for a toolbox or form entry name C# cannot write as UTF-8, and by site for a form entry name the answer does not hold", "sites": ["form_name"]},
+    "usage.function": {"reason": "asked of thinkthen_general_error by site for a form entry read as another function", "sites": ["form_function"]},
+    "usage.record-kind": "asked of thinkthen_general_error for a collection given to a one-record call",
+    "usage.closed": "asked of thinkthen_general_error for a closed client",
+    "local.io": "the library did not load, so it cannot word the error"
+  }
+}

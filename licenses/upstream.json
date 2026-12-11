@@ -27,24 +27,6 @@
       "url": "https://raw.githubusercontent.com/madsmtm/objc2/8852b424193ca41602281b3d7540d7c8ed51e49a/LICENSE.md"
     }
   },
-  "extendr-api-0.8.2": {
-    "LICENSE": {
-      "sha256": "fb9c2cccbdcb61ea51e0d553a6474297031544104985279c5c32d25c5c99977e",
-      "url": "https://raw.githubusercontent.com/extendr/extendr/94520a95a1d82c17b361eaf1c2ef04e6cf84a88d/LICENSE"
-    }
-  },
-  "extendr-ffi-0.8.2": {
-    "LICENSE": {
-      "sha256": "fb9c2cccbdcb61ea51e0d553a6474297031544104985279c5c32d25c5c99977e",
-      "url": "https://raw.githubusercontent.com/extendr/extendr/94520a95a1d82c17b361eaf1c2ef04e6cf84a88d/LICENSE"
-    }
-  },
-  "extendr-macros-0.8.2": {
-    "LICENSE": {
-      "sha256": "fb9c2cccbdcb61ea51e0d553a6474297031544104985279c5c32d25c5c99977e",
-      "url": "https://raw.githubusercontent.com/extendr/extendr/94520a95a1d82c17b361eaf1c2ef04e6cf84a88d/LICENSE"
-    }
-  },
   "jsonschema-regex-0.46.10": {
     "LICENSE": {
       "sha256": "117829c3ca21efb132d81a44b55363d395ab8eea18526873bc828da4c0e5f038",

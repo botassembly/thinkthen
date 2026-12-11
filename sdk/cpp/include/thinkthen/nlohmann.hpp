@@ -2,7 +2,7 @@
 #define THINKTHEN_CPP_NLOHMANN_HPP
 #include <thinkthen/thinkthen.hpp>
 #include <nlohmann/json.hpp>
-namespace thinkthen { inline namespace v0_2 {
+namespace thinkthen { inline namespace v0_3 {
 namespace detail {
 [[nodiscard]] inline bool lossless(const nlohmann::json& value) {
     if (value.is_binary() || value.is_discarded()) return false;
@@ -56,20 +56,6 @@ inline void to_json(nlohmann::json& j, const source& v) {
     const char* backend = v.backend == backend::systemone ? "systemone" : v.backend == backend::openai ? "openai" : "stub";
     j = {{"question_identity", v.question_identity}, {"backend", backend}, {"model", v.model}};
     if (v.name) j["name"] = *v.name;
-}
-namespace detail {
-[[nodiscard]] inline const char* function_name(thinkthen::function f) {
-    switch (f) {
-#define THINKTHEN_FUNCTION_NAME(Q) case function::Q: return #Q;
-        THINKTHEN_FUNCTION_NAME(decide) THINKTHEN_FUNCTION_NAME(choose)
-        THINKTHEN_FUNCTION_NAME(tag) THINKTHEN_FUNCTION_NAME(score)
-        THINKTHEN_FUNCTION_NAME(filter) THINKTHEN_FUNCTION_NAME(rank)
-        THINKTHEN_FUNCTION_NAME(find) THINKTHEN_FUNCTION_NAME(recognize)
-        THINKTHEN_FUNCTION_NAME(relate) THINKTHEN_FUNCTION_NAME(annotate)
-#undef THINKTHEN_FUNCTION_NAME
-    }
-    incompatible();
-}
 }
 /// Serialize a result through the engine's canonical saved-row projection.
 template<class Q, class T> void to_json(nlohmann::json& json, const row<Q, T>& value) {

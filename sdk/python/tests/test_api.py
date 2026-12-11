@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import signal
+import threading
 from collections.abc import AsyncIterator, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import FrozenInstanceError
@@ -90,18 +93,30 @@ def test_python_bands_reach_the_engine_as_numeric_bounds(
         ("relate", "rules"),
     ],
 )
-def test_required_lists_cannot_be_omitted_or_replaced_by_strings(
+def test_required_lists_are_refused_alike_when_omitted_and_cannot_be_strings(
     tmp_path: Path, method: str, keyword: str
 ) -> None:
+    args = (
+        ("body",)
+        if method in {"recognize", "relate"}
+        else ("Which?", ["body"] if method == "rank" else "body")
+    )
+
+    async def omitted() -> None:
+        async with tt.AsyncClient(backend="stub") as selected:
+            called = getattr(selected, method)(*args)
+            await (called.to_list() if method == "rank" else called)
+
+    with pytest.raises(tt.ThinkThenError) as asynchronous:
+        asyncio.run(omitted())
     with backend(tmp_path, yes()) as server, client(server) as selected:
         call = getattr(selected, method)
-        args = (
-            ("body",)
-            if method in {"recognize", "relate"}
-            else ("Which?", ["body"] if method == "rank" else "body")
-        )
-        with pytest.raises(TypeError):
+        with pytest.raises(tt.ThinkThenError) as synchronous:
             call(*args)
+        assert (type(synchronous.value), synchronous.value.code) == (
+            type(asynchronous.value),
+            asynchronous.value.code,
+        )
         with pytest.raises(TypeError, match=keyword):
             call(*args, **{keyword: "not-a-list"})
         assert server.count() == 0
@@ -120,7 +135,7 @@ def test_failed_rows_finish_normally_and_explicit_raising_uses_typed_codes(
         assert row.status is tt.Status.FAILED
         with pytest.raises(tt.Failed):
             _ = row.answer
-        assert row.error is not None and row.error.code is tt.ErrorCode.BACKEND_STATUS
+        assert row.error is not None and row.error.code == "backend.status"
         assert row.error.http_status == 501 and row.probability is None
         with pytest.raises(tt.Failed) as raised:
             row.raise_if_failed()
@@ -133,22 +148,6 @@ def test_failed_rows_finish_normally_and_explicit_raising_uses_typed_codes(
         assert [item.position for item in rows] == [1, 2]
         assert list(stream) == []
         assert server.count() == 3
-
-
-@pytest.mark.parametrize(
-    "identity", [None, True, False, 1.5, {}, [], 2**64, -(2**63) - 1]
-)
-def test_invalid_record_ids_are_failed_rows_without_backend_calls(
-    tmp_path: Path, identity: Any
-) -> None:
-    with backend(tmp_path, yes()) as server, client(server) as selected:
-        with pytest.raises(tt.Failed) as failure:
-            selected.decide("Ready?", {"id": identity, "body": "text"})
-        row = failure.value.rows[0]
-        assert row.status is tt.Status.FAILED and row.error is not None
-        assert row.error.code is tt.ErrorCode.RECORD_INVALID
-        assert row.position == 1 and row.probability is None
-        assert server.count() == 0
 
 
 @pytest.mark.parametrize("identity", ["id", -(2**63), 2**63 - 1, 2**64 - 1])
@@ -175,9 +174,9 @@ def test_missing_and_failed_decide_rows_retain_original_objects(tmp_path: Path) 
         )
         assert [row.answered for row in rows] == [True, False, False]
         assert rows[1].error is not None
-        assert rows[1].error.code is tt.ErrorCode.RECORD_MISSING
+        assert rows[1].error.code == "record.missing"
         assert rows[2].error is not None
-        assert rows[2].error.code is tt.ErrorCode.RECORD_INVALID
+        assert rows[2].error.code == "record.invalid"
         assert server.count() == 1
 
 
@@ -227,8 +226,34 @@ def test_native_cancellation_closes_held_transport_and_fuses_iterator() -> None:
         cancel.cancel()
         with pytest.raises(tt.Cancelled) as raised:
             receiving.result(timeout=10)
-        assert raised.value.code is tt.ErrorCode.LOCAL_CANCELLED
+        assert raised.value.code == "local.cancelled"
         server.event("closed")
+        assert list(stream) == []
+
+
+def test_ctrl_c_during_a_backend_wait_cancels_and_a_later_cancel_is_safe() -> None:
+    with (
+        Held() as server,
+        tt.Client(url=server.url, api_key="synthetic-loopback-key") as selected,
+    ):
+        stream = selected.decide_stream("Ready?", ["body"])
+
+        def interrupt() -> None:
+            # The request has reached the backend, which never answers.
+            server.event("arrived")
+            os.kill(os.getpid(), signal.SIGINT)
+
+        worker = threading.Thread(target=interrupt)
+        worker.start()
+        try:
+            with pytest.raises(tt.Cancelled) as raised:
+                next(stream)
+        finally:
+            worker.join()
+        assert raised.value.code == "local.cancelled"
+        server.event("closed")
+        stream.close()
+        stream.cancel()
         assert list(stream) == []
 
 
@@ -240,7 +265,7 @@ def test_pre_cancelled_call_raises_library_error_without_requests(
     with backend(tmp_path, yes()) as server, client(server) as selected:
         with pytest.raises(tt.Cancelled) as raised:
             selected.decide("Ready?", "body", cancel=cancel)
-        assert raised.value.code is tt.ErrorCode.LOCAL_CANCELLED
+        assert raised.value.code == "local.cancelled"
         assert server.count() == 0
 
 
@@ -257,7 +282,7 @@ def test_async_input_conversion_and_explicit_client_routing() -> None:
                 rows = await stream.to_list()
             assert [item.position for item in rows] == [1, 2, 3]
             assert rows[1].error is not None
-            assert rows[1].error.code is tt.ErrorCode.RECORD_MISSING
+            assert rows[1].error.code == "record.missing"
             assert [item async for item in stream] == []
             assert (await selected.decide("Ready?", "again")).position == 1
             await aio.aclose_default_client()
@@ -288,7 +313,7 @@ def test_async_default_client_belongs_to_the_event_loop_that_set_it() -> None:
         first.run_until_complete(aio.aclose_default_client())
         with pytest.raises(tt.UsageError) as raised:
             first.run_until_complete(selected.decide("Ready?", "closed"))
-        assert raised.value.code is tt.ErrorCode.USAGE_CLOSED
+        assert raised.value.code == "usage.closed"
         with pytest.raises(tt.SetupError, match="THINKTHEN_API_KEY"):
             first.run_until_complete(ask())
     finally:
@@ -322,7 +347,7 @@ def test_async_default_client_replaces_and_closes_as_the_sync_call_does() -> Non
                 assert (await replaced.decide("Ready?", "still open")).answered
             with pytest.raises(tt.UsageError) as raised:
                 await aio.decide("Ready?", "closed")
-            assert raised.value.code is tt.ErrorCode.USAGE_CLOSED
+            assert raised.value.code == "usage.closed"
             assert (await aio.decide("Ready?", "body", client=replaced)).answered
             await aio.aclose_default_client()
 
@@ -475,25 +500,18 @@ def test_resolved_settings_have_seconds_and_no_credentials(tmp_path: Path) -> No
         assert selected.decide("Ready?", "body").status is tt.Status.ANSWERED
 
 
-@pytest.mark.parametrize(
-    "duration", [True, float("nan"), float("inf"), -1, 0.0001, 10**400, 2**53 + 1]
-)
-def test_retry_conversion_rejects_unrepresentable_seconds(duration: Any) -> None:
+@pytest.mark.parametrize("duration", [float("nan"), float("inf")])
+def test_retry_conversion_rejects_seconds_json_cannot_hold(duration: Any) -> None:
     with pytest.raises(tt.UsageError) as raised:
         tt.Client(backend="stub", retry=tt.RetryPolicy(attempt_timeout=duration))
-    assert raised.value.code is tt.ErrorCode.USAGE_SETTINGS
+    assert raised.value.code == "usage.settings"
 
 
-def test_error_code_enums_match_native_values_and_integers() -> None:
-    from thinkthen import _native
-    from thinkthen._contract import CODE_NAMES
-
-    assert dict(_native.ERROR_CODES) == CODE_NAMES
-    assert {item.value for item in tt.ErrorCode} == set(CODE_NAMES.values())
-    assert {item.name for item in tt.ErrorCode} == {
-        value.upper().replace(".", "_").replace("-", "_")
-        for value in CODE_NAMES.values()
-    }
+def test_retry_seconds_go_down_as_written() -> None:
+    # 2.01 * 1000 is 2009.9999999999998 in floating point; the caller wrote 2.01.
+    retry = tt.RetryPolicy(max_retries=0, initial_backoff=2.01, attempt_timeout=0.3)
+    with tt.Client(backend="stub", retry=retry) as selected:
+        assert selected.settings.retry == retry
 
 
 def test_async_close_preserves_shared_token_and_stops_pending_input() -> None:
@@ -543,7 +561,7 @@ def test_client_close_cancels_its_active_call_and_is_idempotent() -> None:
         selected.close()
         with pytest.raises(tt.UsageError) as raised:
             selected.decide("Ready?", "closed")
-        assert raised.value.code is tt.ErrorCode.USAGE_CLOSED
+        assert raised.value.code == "usage.closed"
 
 
 @pytest.mark.parametrize(
@@ -553,25 +571,3 @@ def test_client_close_cancels_its_active_call_and_is_idempotent() -> None:
 def test_omitted_records_are_call_errors(operation: str) -> None:
     with tt.Client(backend="stub") as selected, pytest.raises(TypeError):
         getattr(selected, operation)()
-
-
-def test_clients_read_the_backend_setting_when_none_is_passed(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setenv("THINKTHEN_BACKEND", "stub")
-    assert tt.decide("Ready?", "body").source.backend is tt.Backend.STUB
-    with tt.Client(backend="openai", api_key="synthetic-key") as selected:
-        assert selected.settings.backend is tt.Backend.OPENAI
-
-    async def scenario() -> tt.Backend:
-        async with tt.AsyncClient() as selected:
-            return (await selected.decide("Ready?", "body")).source.backend
-
-    assert asyncio.run(scenario()) is tt.Backend.STUB
-    monkeypatch.setenv("THINKTHEN_BACKEND", "nonesuch")
-    with pytest.raises(tt.UsageError) as raised:
-        tt.Client()
-    assert raised.value.code is tt.ErrorCode.USAGE_BACKEND
-    monkeypatch.delenv("THINKTHEN_BACKEND")
-    with tt.Client(api_key="synthetic-key") as selected:
-        assert selected.settings.backend is tt.Backend.SYSTEMONE

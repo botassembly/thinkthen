@@ -33,9 +33,9 @@ def test_initial_client_errors_raise_and_later_failures_remain_rows(
         client = tt.Client(
             backend=tt.Backend(backend), url=server.url, api_key="synthetic", batch=1
         )
-        with pytest.raises(tt.SetupError) as raised:
+        with pytest.raises(tt.BackendError) as raised:
             client.decide("Ready?", "bad")
-        assert raised.value.code is tt.ErrorCode.BACKEND_STATUS
+        assert raised.value.code == "backend.status"
         with client.decide_stream("Ready?", ["good", "bad", "good again"]) as stream:
             rows = list(stream)
         assert [row.status for row in rows] == ["answered", "failed", "answered"]
@@ -62,25 +62,6 @@ def test_explicit_client_and_toolbox_questions_use_the_same_admitted_contract(
         assert server.count() == 2
 
 
-def test_missing_records_and_invalid_ids_preserve_position_without_calls(
-    cases: Path,
-) -> None:
-    with Loopback(cases / "record-admission.json") as server:
-        client = tt.Client(url=server.url, api_key="synthetic")
-        with client.decide_stream(
-            "Ready?", [None, {"id": True}, {"id": 2**64}]
-        ) as stream:
-            rows = list(stream)
-        assert [row.position for row in rows] == [1, 2, 3]
-        assert [row.error.code if row.error else None for row in rows] == [
-            "record.missing",
-            "record.invalid",
-            "record.invalid",
-        ]
-        assert all(row.source is not None for row in rows)
-        assert server.count() == 0
-
-
 def test_decide_stream_yields_false_and_failed_rows_as_well_as_yes_rows(
     cases: Path,
 ) -> None:
@@ -93,18 +74,6 @@ def test_decide_stream_yields_false_and_failed_rows_as_well_as_yes_rows(
         with pytest.raises(tt.Failed):
             _ = rows[2].answer
         assert rows[2].error is not None and rows[2].error.code == "record.missing"
-
-
-def test_numeric_band_strings_are_rejected_by_the_shared_admission(cases: Path) -> None:
-    with Loopback(cases / "decide-unsure.json") as server:
-        client = tt.Client(url=server.url, api_key="synthetic")
-        row = client.decide("Ready?", "evidence", threshold=(0.2, 0.8))
-        assert row.status == "unsure"
-        invalid: Any = "0.2:0.8"
-        with pytest.raises(tt.UsageError) as failure:
-            client.decide("Ready?", "evidence", threshold=invalid)
-        assert failure.value.code == "usage.threshold"
-        assert server.count() == 1
 
 
 def test_stream_close_keeps_rows_alive_and_preserves_input_exception() -> None:

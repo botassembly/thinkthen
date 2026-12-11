@@ -7,10 +7,15 @@
 
 /sdk/python/thinkthen/_relation.py
 
-/sdk/typescript/errors.js
-/sdk/typescript/errors.d.ts
 /sdk/typescript/platforms.js
 
 /sdk/typescript/node_modules/
-# Function cell route scaffolds are regenerated from the matrix.
-/site/src/content/docs/function-cells/
+# Guide pages are written from docs/surfaces/ by site/scripts/guide-pages.mjs.
+/site/src/content/docs/guides/
+
+# Zig writes its build cache beside the files it formats or builds.
+**/.zig-cache/
+**/zig-out/
+
+# Swift writes its build folder beside the package it builds.
+**/.build/

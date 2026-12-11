@@ -1,5 +1,0 @@
-{
-  "anchor": "        client.annotateStream(questions, messages).collect { form ->",
-  "before": 0,
-  "after": 2
-}

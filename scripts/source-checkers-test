@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Prove preparation installs pinned Cargo checkers in ThinkThen's tools folder, past an older shared copy,
+and that runs sharing the machine's advisory folder neither collide nor need the network every time."""
+import os
+from pathlib import Path
+import shutil
+import signal
+import subprocess
+import tempfile
+import tomllib
+import unittest
+
+ROOT = Path(__file__).resolve().parent.parent
+PINS = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['metadata']['supply-chain']
+
+# Fake Cargo: `cargo install --locked --version V --root PREFIX NAME` writes a
+# checker at PREFIX/bin/NAME that reports V; every call is logged.
+CARGO = '''#!/bin/sh
+echo "cargo $*" >> "$CHECKER_LOG"
+# Like Cargo, `cargo NAME` runs the first cargo-NAME on the path.
+if [ "$1" != install ]; then name=$1; shift; exec "cargo-$name" "$@"; fi
+while [ "$#" -gt 1 ]; do
+    case "$1" in --version) version=$2 ;; --root) root=$2 ;; esac
+    shift
+done
+mkdir -p "$root/bin"
+case "$1" in cargo-deny) reported="cargo-deny $version" ;; *) reported=$version ;; esac
+cat > "$root/bin/$1" <<EOF
+#!/bin/sh
+echo "pinned $1 \\$*" >> "\\$CHECKER_LOG"
+[ "\\$1" = --version ] && echo "$reported"
+exit 0
+EOF
+chmod +x "$root/bin/$1"
+'''
+
+SHARED = '''#!/bin/sh
+echo "shared {name} $*" >> "$CHECKER_LOG"
+echo "{reported}"
+'''
+
+
+class PinnedCheckers(unittest.TestCase):
+    def run_script(self, *arguments):
+        return subprocess.run([str(ROOT / 'scripts' / arguments[0]), *arguments[1:]], env=self.env,
+                              capture_output=True, text=True)
+
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='source-checkers-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        shared = self.root / 'shared-bin'
+        shared.mkdir()
+        (shared / 'cargo').write_text(CARGO)
+        # Another team's older copies sit first on the path.
+        (shared / 'cargo-deny').write_text(SHARED.format(name='cargo-deny', reported='cargo-deny 0.19.4'))
+        (shared / 'cargo-machete').write_text(SHARED.format(name='cargo-machete', reported='0.8.0'))
+        for tool in shared.iterdir():
+            tool.chmod(0o755)
+        self.home = self.root / 'home'
+        self.home.mkdir()
+        self.log = self.root / 'calls.log'
+        self.log.touch()
+        self.env = {key: value for key, value in os.environ.items() if key != 'THINKTHEN_FLOOR_BUILD'}
+        self.env.update(HOME=str(self.home), CHECKER_LOG=str(self.log), PATH=f'{shared}:{os.environ["PATH"]}',
+                        THINKTHEN_ADVISORY_DB_ROOT=str(self.root / 'advisory-dbs'))
+
+    def folder(self, name):
+        return self.home / '.local/share/thinkthen-build-tools/source-checkers' / name / PINS[name]
+
+    def test_advisories_prepare_installs_the_pin_and_the_stage_uses_it(self):
+        prepared = self.run_script('rust-advisories', '--prepare')
+        # The fake checker fetches no database, so preparation stops there, after the version check.
+        self.assertIn('prepare the RustSec advisory database', prepared.stderr, prepared.stderr)
+        stage = self.run_script('rust-advisories')
+        self.assertIn('prepare the RustSec advisory database', stage.stderr, stage.stderr)
+        calls = self.log.read_text().splitlines()
+        self.assertEqual(calls, [
+            f'cargo install --locked --version {PINS["cargo-deny"]} --root {self.folder("cargo-deny")} cargo-deny',
+            'pinned cargo-deny --version', 'pinned cargo-deny fetch', 'pinned cargo-deny --version'])
+        self.assertTrue((self.folder('cargo-deny') / 'bin/cargo-deny').is_file())
+
+    def test_dependencies_prepare_installs_the_pin_once_and_the_stage_uses_it(self):
+        for _ in range(2):
+            prepared = self.run_script('rust-dependencies', '--prepare')
+            self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        stage = self.run_script('rust-dependencies')
+        self.assertEqual(stage.returncode, 0, stage.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            f'cargo install --locked --version {PINS["cargo-machete"]} --root {self.folder("cargo-machete")} cargo-machete',
+            'pinned cargo-machete --version', 'pinned cargo-machete --version',
+            'pinned cargo-machete --version', f'pinned cargo-machete {ROOT}'])
+
+    def test_an_unprepared_stage_names_the_folder_and_installs_nothing(self):
+        stage = self.run_script('rust-dependencies')
+        self.assertNotEqual(stage.returncode, 0)
+        self.assertIn(str(self.folder('cargo-machete') / 'bin/cargo-machete'), stage.stderr)
+        self.assertEqual(self.log.read_text(), '')
+
+    def test_a_different_version_in_the_pinned_folder_is_never_run(self):
+        for name, script, reported in (('cargo-deny', 'rust-advisories', 'cargo-deny 0.19.4'),
+                                       ('cargo-machete', 'rust-dependencies', '0.8.0')):
+            bin_folder = self.folder(name) / 'bin'
+            bin_folder.mkdir(parents=True)
+            (bin_folder / name).write_text(SHARED.format(name=name, reported=reported))
+            (bin_folder / name).chmod(0o755)
+            for arguments in ((script, '--prepare'), (script,)):
+                result = self.run_script(*arguments)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(f'remove {self.folder(name)} and prepare again', result.stderr)
+        self.assertEqual(self.log.read_text().splitlines(), [
+            'shared cargo-deny --version', 'shared cargo-deny --version',
+            'shared cargo-machete --version', 'shared cargo-machete --version'])
+
+
+# Fake cargo-deny for the shared advisory folder. Like the real one, `fetch`
+# locks the folder's Git repository and moves it to the latest advisories;
+# with HOLD set it keeps the lock until the test lets it go. With NETWORK=down
+# it fails as a timeout to GitHub does.
+DENY = '''#!/bin/sh
+case "$1" in
+--version) echo "cargo-deny {version}" ;;
+--manifest-path) echo "advisories ok" ;;
+fetch)
+    if [ "$NETWORK" = down ]; then
+        echo "fatal: unable to access 'https://github.com/RustSec/advisory-db/': Recv failure: Operation timed out" >&2
+        exit 1
+    fi
+    db="$THINKTHEN_ADVISORY_DB_ROOT/advisory-db-3157b0e258782691"
+    if [ ! -d "$db" ]; then
+        git clone -q "$SEED" "$db" && git -C "$db" remote set-url origin https://github.com/rustsec/advisory-db || exit 1
+    fi
+    if ! (set -C; : > "$db/.git/fetch.lock") 2>/dev/null; then
+        echo "fatal: Unable to create '$db/.git/index.lock': File exists." >&2
+        exit 1
+    fi
+    git -C "$db" checkout -q --detach main
+    if [ -n "$HOLD" ]; then echo holding > "$HOLD/holding"; read go < "$HOLD/go"; fi
+    rm "$db/.git/fetch.lock"
+    ;;
+esac
+'''
+
+# Git that fetches the origin from the local seed, never from the network.
+GIT = '''#!/bin/sh
+if [ "$1" = fetch ] && [ "$2" = origin ]; then shift 2; exec {git} fetch -q "$SEED" "$@"; fi
+exec {git} "$@"
+'''
+
+
+class SharedAdvisoryFolder(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory(prefix='advisory-folder-')
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        bin_folder = self.root / 'bin'
+        bin_folder.mkdir()
+        (bin_folder / 'git').write_text(GIT.format(git=shutil.which('git')))
+        (bin_folder / 'git').chmod(0o755)
+        self.env = {key: value for key, value in os.environ.items()
+                    if key not in ('THINKTHEN_FLOOR_BUILD', 'THINKTHEN_ADVISORY_MAX_AGE_DAYS')}
+        self.env.update(HOME=str(self.root / 'home'), PATH=f'{bin_folder}:{os.environ["PATH"]}',
+                        SEED=str(self.root / 'seed'), THINKTHEN_ADVISORY_DB_ROOT=str(self.root / 'advisory-dbs'),
+                        GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM='1')
+        # The pinned advisory revision is older than the latest one the download brings.
+        git = ['git', '-C', self.env['SEED'], '-c', 'user.name=test', '-c', 'user.email=test@example.com']
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.env['SEED']], env=self.env, check=True)
+        for message in ('pinned', 'latest'):
+            subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', message], env=self.env, check=True)
+        pinned = subprocess.check_output([*git, 'rev-parse', 'HEAD~1'], env=self.env, text=True).strip()
+        # The script under test runs from a copy whose Cargo.toml pins that revision.
+        self.tree = self.root / 'tree'
+        (self.tree / 'scripts').mkdir(parents=True)
+        for name in ('rust-advisories', 'source_checkers.py', 'runtime_floors.py', 'runtime-floors.json', 'tomllib.py'):
+            shutil.copy2(ROOT / 'scripts' / name, self.tree / 'scripts' / name)
+        (self.tree / 'Cargo.toml').write_text(
+            (ROOT / 'Cargo.toml').read_text().replace(PINS['advisory-revision'], pinned))
+        deny = (self.root / 'home/.local/share/thinkthen-build-tools/source-checkers/cargo-deny'
+                / PINS['cargo-deny'] / 'bin/cargo-deny')
+        deny.parent.mkdir(parents=True)
+        deny.write_text(DENY.format(version=PINS['cargo-deny']))
+        deny.chmod(0o755)
+        self.assertEqual(self.advisories('--prepare').returncode, 0)
+
+    def start(self, *arguments, **env):
+        return subprocess.Popen([str(self.tree / 'scripts/rust-advisories'), *arguments], env=dict(self.env, **env),
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def advisories(self, *arguments, **env):
+        return subprocess.run([str(self.tree / 'scripts/rust-advisories'), *arguments], env=dict(self.env, **env),
+                              capture_output=True, text=True)
+
+    def test_two_runs_at_once_on_one_folder_both_pass(self):
+        for second_arguments in (('--prepare',), ()):
+            with self.subTest(second=second_arguments or 'check'):
+                hold = Path(tempfile.mkdtemp(dir=self.root))
+                for name in ('holding', 'go'):
+                    os.mkfifo(hold / name)
+                first = self.start('--prepare', HOLD=str(hold))
+                # The first run is mid-download, holding the folder.
+                self.assertEqual((hold / 'holding').read_text(), 'holding\n')
+                second = self.start(*second_arguments)
+                seen = []
+                for line in second.stderr:
+                    seen.append(line)
+                    if 'waiting for another run' in line:
+                        break
+                with open(hold / 'go', 'w') as go:
+                    go.write('go\n')
+                second_out, second_err = second.communicate()
+                first_out, first_err = first.communicate()
+                self.assertEqual(first.returncode, 0, first_err)
+                self.assertEqual(second.returncode, 0, ''.join(seen) + second_err)
+                if not second_arguments:
+                    self.assertEqual(second_out.count('advisories ok'), 2, second_out)
+
+    def test_a_failed_download_uses_a_recent_cache_and_names_its_age(self):
+        downloaded = Path(self.env['THINKTHEN_ADVISORY_DB_ROOT']) / 'downloaded'
+        day = 86400
+        for age, limit, passes in ((3, None, True), (8, None, False), (8, '10', True)):
+            with self.subTest(age=age, limit=limit):
+                os.utime(downloaded, (downloaded.stat().st_atime, downloaded.stat().st_mtime - age * day))
+                env = {'NETWORK': 'down', **({'THINKTHEN_ADVISORY_MAX_AGE_DAYS': limit} if limit else {})}
+                prepared = self.advisories('--prepare', **env)
+                self.assertIn('the advisory database download failed', prepared.stderr)
+                if passes:
+                    self.assertEqual(prepared.returncode, 0, prepared.stderr)
+                    self.assertIn(f'using the cached download from {age}.0 days ago', prepared.stderr)
+                    stage = self.advisories()
+                    self.assertEqual(stage.returncode, 0, stage.stderr)
+                else:
+                    self.assertNotEqual(prepared.returncode, 0)
+                    self.assertIn(f'the cached download is {age}.0 days old, past the 7-day limit', prepared.stderr)
+                os.utime(downloaded)
+
+    def test_a_failed_download_without_a_cache_fails_and_says_why(self):
+        shutil.rmtree(self.env['THINKTHEN_ADVISORY_DB_ROOT'])
+        prepared = self.advisories('--prepare', NETWORK='down')
+        self.assertNotEqual(prepared.returncode, 0)
+        self.assertIn('the advisory database download failed', prepared.stderr)
+        self.assertIn('holds no earlier download', prepared.stderr)
+
+    def test_a_cache_of_unknown_or_impossible_age_or_an_unusable_limit_fails_and_says_why(self):
+        downloaded = Path(self.env['THINKTHEN_ADVISORY_DB_ROOT']) / 'downloaded'
+        os.utime(downloaded, (downloaded.stat().st_atime, downloaded.stat().st_mtime + 5 * 86400))
+        future = self.advisories('--prepare', NETWORK='down')
+        self.assertNotEqual(future.returncode, 0)
+        self.assertIn('dated 5.0 days in the future', future.stderr)
+        for limit in ('soon', 'nan', 'inf', '-1'):
+            with self.subTest(limit=limit):
+                refused = self.advisories('--prepare', THINKTHEN_ADVISORY_MAX_AGE_DAYS=limit)
+                self.assertNotEqual(refused.returncode, 0)
+                self.assertIn(f"THINKTHEN_ADVISORY_MAX_AGE_DAYS must be a number of days, 0 or more, not '{limit}'", refused.stderr)
+        downloaded.unlink()
+        unrecorded = self.advisories('--prepare', NETWORK='down')
+        self.assertNotEqual(unrecorded.returncode, 0)
+        self.assertIn('has no record of when it was downloaded', unrecorded.stderr)
+
+    def test_a_run_killed_mid_download_leaves_the_folder_usable(self):
+        hold = self.root / 'hold'
+        hold.mkdir()
+        os.mkfifo(hold / 'holding')
+        os.mkfifo(hold / 'go')
+        # The job runner kills the whole run, the download it started included.
+        killed = subprocess.Popen([str(self.tree / 'scripts/rust-advisories'), '--prepare'], env=dict(self.env, HOLD=str(hold)),
+                                  stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.assertEqual((hold / 'holding').read_text(), 'holding\n')
+        os.killpg(killed.pid, signal.SIGKILL)
+        killed.wait()
+        prepared = self.advisories('--prepare')
+        self.assertEqual(prepared.returncode, 0, prepared.stderr)
+        self.assertIn('left by an interrupted run', prepared.stderr)
+        self.assertNotIn('download failed', prepared.stderr)
+        self.assertEqual(self.advisories().returncode, 0)
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -19,7 +19,7 @@
     <EmbedUntrackedSources>false</EmbedUntrackedSources>
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <PackageId>Botassembly.ThinkThen</PackageId>
-    <Version>0.2.0</Version>
+    <Version>0.3.0</Version>
     <Description>Typed questions about records through ten functions.</Description>
     <RepositoryUrl>https://github.com/botassembly/thinkthen</RepositoryUrl>
     <RepositoryType>git</RepositoryType>

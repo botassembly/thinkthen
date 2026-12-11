@@ -89,7 +89,10 @@ static int stress_main(int argc, char **argv) {
     assert(argc == 10);
     thinkthen_client *client = NULL;
     thinkthen_error error = {.struct_size = sizeof error};
-    assert(thinkthen_client_open_json((const char *)argv[2], strlen(argv[2]), &client, &error) == THINKTHEN_OK);
+    thinkthen_settings *settings = NULL;
+    assert(thinkthen_settings_from_json((const char *)argv[2], strlen(argv[2]), &settings, &error) == THINKTHEN_OK);
+    assert(thinkthen_client_open(settings, &client, &error) == THINKTHEN_OK);
+    thinkthen_settings_free(settings);
     int cancel = strcmp(argv[1], "stress-cancel") == 0;
     size_t workers = cancel ? 1 : strtoull(argv[7], NULL, 10);
     assert(workers > 0);

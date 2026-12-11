@@ -1,6 +1,6 @@
 ---
 // The language packages, with the install line and requirements each language page shows.
-import site from '../data/site.json' with { type: 'json' };
+import site from '../lib/site.mjs';
 import { oneLine } from '../lib/facts.mjs';
 interface Props { compact?: boolean }
 const { compact = false } = Astro.props;

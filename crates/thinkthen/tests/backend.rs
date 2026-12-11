@@ -66,24 +66,25 @@ fn each_adapter_reads_only_its_own_key_and_address() {
             if address_source == "explicit" {
                 settings = settings.url(server.base());
             }
+            let (system_base, other_base, openai_base) = (
+                system.base().to_owned(),
+                other.base().to_owned(),
+                openai.base().to_owned(),
+            );
             let engine = settings
-                .engine(|name| match name {
+                .engine(move |name| match name {
                     "THINKTHEN_BACKEND" => Some(adapter.as_str().to_owned()),
                     "THINKTHEN_API_KEY" => Some("synthetic-system".to_owned()),
                     "OPENAI_API_KEY" => Some("synthetic-openai".to_owned()),
                     "THINKTHEN_URL" if address_source == "fallback" => None,
-                    "THINKTHEN_URL" if address_source == "explicit" => {
-                        Some(other.base().to_owned())
-                    }
-                    "THINKTHEN_URL" => Some(system.base().to_owned()),
+                    "THINKTHEN_URL" if address_source == "explicit" => Some(other_base.clone()),
+                    "THINKTHEN_URL" => Some(system_base.clone()),
                     "THINKTHEN_BASE_URL" if address_source == "fallback" => {
-                        Some(system.base().to_owned())
+                        Some(system_base.clone())
                     }
-                    "THINKTHEN_BASE_URL" => Some(other.base().to_owned()),
-                    "OPENAI_BASE_URL" if address_source == "explicit" => {
-                        Some(other.base().to_owned())
-                    }
-                    "OPENAI_BASE_URL" => Some(openai.base().to_owned()),
+                    "THINKTHEN_BASE_URL" => Some(other_base.clone()),
+                    "OPENAI_BASE_URL" if address_source == "explicit" => Some(other_base.clone()),
+                    "OPENAI_BASE_URL" => Some(openai_base.clone()),
                     _ => panic!("unexpected variable"),
                 })
                 .unwrap();
@@ -104,16 +105,22 @@ fn each_adapter_reads_only_its_own_key_and_address() {
 
 #[test]
 fn the_other_adapters_key_cannot_fill_a_missing_key() {
-    for (adapter, other_key) in [
-        (BackendName::SystemOne, "OPENAI_API_KEY"),
-        (BackendName::OpenAi, "THINKTHEN_API_KEY"),
+    for (adapter, own_key, other_key) in [
+        (
+            BackendName::SystemOne,
+            "THINKTHEN_API_KEY",
+            "OPENAI_API_KEY",
+        ),
+        (BackendName::OpenAi, "OPENAI_API_KEY", "THINKTHEN_API_KEY"),
     ] {
         let error = Settings::default()
             .with_backend(adapter)
-            .engine(|name| (name == other_key).then(|| "synthetic-other".to_owned()))
+            .engine(move |name| (name == other_key).then(|| "synthetic-other".to_owned()))
             .unwrap_err();
         assert_eq!(error.code().as_str(), "usage.key-missing");
         assert!(!error.to_string().contains("synthetic-other"));
+        // The message names the variable the caller must set.
+        assert!(error.to_string().contains(own_key), "{error}");
     }
 }
 

@@ -1,0 +1,245 @@
+---
+title: Improve a weak question with side questions
+sidebar:
+  label: Improve a question with side questions
+description: Walk the side-question loop on 240 public CIViC statements, from the plain question's mistakes to one held-out score, with saved answers so every experiment command replays offline.
+goal: The reader runs the whole side-question loop once on public data and knows how to read each report, when to prune, and why the held-out score is read only once.
+reader: A developer or coding agent with a weak yes-or-no question and a few hundred reviewed answers
+kind: how-to
+verified: 2026-12-04
+---
+
+At the end, you have side questions written from a question's own mistakes, a rule that combines them, and one honest score on statements the rule never saw. This page runs every step of the [experiment skill](/command-line/experiment-skill/) on public data.
+
+The statements are 240 clinical statements from [CIViC](https://civicdb.org), released under CC0. Each comes with the curator's direction: does it support the claim it was entered for, or not? The model sees only the statement, so it has to guess the claim, and the plain question gets about one in four wrong. 60 statements, one per paper, are held out.
+
+Copy [the example folder](https://github.com/botassembly/thinkthen/tree/main/site/examples/side-questions-civic) from a checkout and work in the copy, since the commands write files beside it. It holds the saved answers, so every `thinkthen experiment` command here runs with `--offline`, makes no model call and needs no key:
+
+```bash
+cp -r site/examples/side-questions-civic civic
+cd civic
+```
+
+To run the loop on your own statements, leave out `--offline`. The runs on this page were first made that way, with `--batch 20 --max-requests 12 --usage`.
+
+## 1. Write the labels
+
+`answers.jsonl` holds one `{"id": 21, "answer": true}` line per statement, and `question.json` the plain question. Turn them into a label file for that question:
+
+```bash
+thinkthen review labels answers.jsonl --output labels.jsonl \
+  --question "$(cat question.json)"
+```
+
+`held-out.json` lists the 60 held-out IDs, chosen before any model answer was read. Every step until the last one leaves them alone.
+
+## 2. Find why the plain question goes wrong
+
+Ask the plain question about the other 180 statements. This is the one command that asks the model. The folder already holds its answers in `plain.jsonl`, so skip it to stay offline: without a key it fails and leaves `plain.jsonl` empty.
+
+```bash
+jq -c --slurpfile h held-out.json \
+  'select(.id as $i | $h[0] | index($i) | not)' \
+  statements.jsonl > tuning.jsonl
+thinkthen decide "$(jq -r .question question.json)" \
+  tuning.jsonl --field /text --json \
+  --batch 50 --max-requests 6 --usage \
+  | jq -c '{id, answer, probability, text: .item.text}' \
+  > plain.jsonl
+```
+
+It took 4 requests and 32,291 input tokens.
+
+Put each answer beside its reviewed answer and keep the mistakes:
+
+```bash
+jq -c --slurpfile a answers.jsonl \
+  'INDEX($a[]; .id) as $g
+   | select(.answer != $g[.id | tostring].answer)' \
+  plain.jsonl > mistakes.jsonl
+jq -s -c 'group_by(.answer)
+  | map({said: .[0].answer, count: length})' mistakes.jsonl
+```
+
+```text
+[{"said":false,"count":17},{"said":true,"count":24}]
+```
+
+41 of the 180 are wrong: 24 wrong yeses and 17 missed yeses. Reading them shows the causes. Many wrong yeses report that the variant made no difference, or behaved like the unmutated gene:
+
+> 8662: BT-474 cell line expressing PIK3CA K111N was associated with similar sensitivity to trastuzumab as PIK3CA wild-type cell line SK-BR-3, at all concentrations tested (0-10 ug/mL).
+
+Many missed yeses only describe who carries a variant, or report an outcome for a group that mixes variants or patients:
+
+> 6620: Patients with ELSTs were identified and included in the International Endolymphatic Sac Tumor Registry. The registry contained 93 patients as of July 2014, and of those, 25 were sporadic, and 68 associated with VHL.
+
+Others name a resistance or a progression, which the plain question takes as not supporting, though resistance can be the very claim.
+
+## 3. Write side questions from the mistakes
+
+`round-1.json` asks the plain question, named `supports`, with seven side questions, one per cause: `no_difference`, `like_wild_type`, `resistance`, `descriptive`, `pooled`, `direct` and `mixed`. Each can be answered from the statement alone:
+
+```bash
+jq -r '.questions.like_wild_type.question' round-1.json
+```
+
+```text
+Does the statement say the variant behaved like the wild-type or unmutated form?
+```
+
+The file also names the statements, the labels, the held-out IDs and `"group_by": "/paper"`, which keeps the statements of one paper in the same part.
+
+## 4. Run and read the check part
+
+Each round's list is saved as `round-N.json`. Copy round 1 to `civic.json` and run it:
+
+```bash
+cp round-1.json civic.json
+thinkthen experiment run civic.json --offline > run-1.json
+jq -f summary.jq run-1.json
+```
+
+```text
+{
+  "part": "check",
+  "cases": 43,
+  "main": 77.2,
+  "combined": 87.8,
+  "gain": [
+    10.6,
+    1.6,
+    20.5
+  ],
+  "recommendation": "use_side_questions",
+  "negligible": [
+    "mixed",
+    "resistance"
+  ],
+  "wrong": 6
+}
+```
+
+`summary.jq` picks out what each round needs, in percent. On the 43 check statements, the plain question at its fitted bar gets 77.2% balanced accuracy and the rule 87.8%, a gain of 10.6 points with a 95% interval from +1.6 to +20.5. Two questions, `mixed` and `resistance`, carry almost no weight. Six check statements are still wrong:
+
+```bash
+jq -c '.fit.wrong[] | {id, gold, main_correct}' run-1.json
+```
+
+```text
+{"id":1394,"gold":true,"main_correct":false}
+{"id":1052,"gold":true,"main_correct":false}
+{"id":2193,"gold":true,"main_correct":false}
+{"id":3845,"gold":true,"main_correct":false}
+{"id":7375,"gold":false,"main_correct":false}
+{"id":270,"gold":true,"main_correct":false}
+```
+
+Three of them, 1394, 2193 and 3845, describe one or two patients whose tumor resisted a drug or progressed, and the curators marked each as supporting.
+
+## 5. Revise from the report
+
+Round 2 drops the two negligible questions and adds two for the misses: `case_report` (one or two patients) and `drug_resistance` (tumors or cells resisted a specific drug). Run it:
+
+```bash
+cp round-2.json civic.json
+thinkthen experiment run civic.json --offline > run-2.json
+jq -f summary.jq run-2.json
+```
+
+```text
+{
+  "part": "check",
+  "cases": 43,
+  "main": 77.2,
+  "combined": 86,
+  "gain": [
+    8.7,
+    -0.9,
+    19
+  ],
+  "recommendation": "drop_side_questions",
+  "negligible": [
+    "case_report",
+    "direct",
+    "drug_resistance",
+    "pooled"
+  ],
+  "wrong": 6
+}
+```
+
+Worse: 86% and an interval that crosses zero. The new questions carry no weight, and two old ones, `direct` and `pooled`, fell below the cutoff with them. When the first run was made with a key, this round asked only `case_report` and `drug_resistance`, and reused every other answer.
+
+## 6. Prune what carries no weight
+
+Go back to round 1 and remove only its two negligible questions. Every answer is saved, so this asks nothing:
+
+```bash
+cp round-3.json civic.json
+thinkthen experiment run civic.json --offline > run-3.json
+jq -f summary.jq run-3.json | jq -c '{combined, negligible}'
+```
+
+```text
+{"combined":87.8,"negligible":["direct"]}
+```
+
+The same 87.8% with five side questions instead of seven. Now `direct` carries almost no weight, so round 4 drops it too:
+
+```bash
+cp round-4.json civic.json
+thinkthen experiment run civic.json --offline > run-4.json
+jq -f summary.jq run-4.json | jq -c '{combined, negligible}'
+jq '.fit.rule.weights | map_values(. * 100 | round / 100)' \
+  run-4.json
+```
+
+```text
+{"combined":87.8,"negligible":[]}
+{
+  "descriptive": 0.23,
+  "like_wild_type": -0.35,
+  "no_difference": -0.19,
+  "pooled": 0.14,
+  "supports": 1.29
+}
+```
+
+Four side questions, the same check score, and every question carries weight. A yes to `like_wild_type` or `no_difference` makes "supports" less likely; a yes to `descriptive` or `pooled` makes it more likely. This is the list to freeze: the best check score, and the shortest list that reaches it.
+
+## 7. Freeze once and read the held-out score
+
+```bash
+thinkthen experiment freeze civic.json --offline > freeze.json
+jq -f summary.jq freeze.json
+```
+
+```text
+{
+  "part": "held_out",
+  "cases": 60,
+  "main": 82.6,
+  "combined": 93.1,
+  "gain": [
+    10.4,
+    -0.4,
+    21.3
+  ],
+  "recommendation": "drop_side_questions",
+  "negligible": []
+}
+```
+
+On the 60 held-out statements, the plain question gets 82.6% and the rule 93.1%, a gain of 10.4 points. But the interval runs from −0.4 to +21.3: 60 statements are too few to rule out no gain, so the recommendation is to keep the plain question. That is the result, and it stands. The list is not revised now, and the split is not changed to try again: a new held-out part would overlap the one already spent. A firmer answer needs more reviewed statements.
+
+Freeze marks the held-out part as spent, beside `labels.jsonl` and in your state folder, so this step replays once. To replay this example again, start from a fresh copy with `XDG_STATE_HOME` set to an empty folder.
+
+## Check the result
+
+- The cost: the four steps that asked the model, the plain question and rounds 1, 2 and the freeze, used 28 requests and 410,511 input tokens, $0.017 at Jev's price of $0.042 per million input tokens. Rounds 3 and 4 asked nothing.
+- The cost to use the rule: the freeze asked all 60 held-out statements every question, for $0.0023, so the rule costs $0.0376 per 1,000 statements. The plain question cost $0.0014 for 180, or $0.0075 per 1,000. The rule costs about five times as much, a little less at the same batch size, since the plain question was asked 50 statements per request and the rule 20. That buys a gain the held-out part couldn't confirm.
+- The rule is saved as `rule_file` in `freeze.json`. `thinkthen decide --rule` answers new statements with it, as the [command guide](/command-line/guide/#fit-side-questions-and-reuse-the-rule) shows.
+
+## Next
+
+The [experiment skill](/command-line/experiment-skill/) is the same loop written for a coding agent, with the rules it never breaks.

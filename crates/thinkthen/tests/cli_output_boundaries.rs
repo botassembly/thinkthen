@@ -61,20 +61,12 @@ fn unknown_option_uses_the_command_error_form() {
 }
 #[test]
 fn refused_connection_before_any_row_is_a_call_error() {
-    use socket2::{Domain, Socket, Type};
-    use std::net::{SocketAddr, TcpListener};
-    let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-    socket
-        .bind(&"127.0.0.1:0".parse::<SocketAddr>().unwrap().into())
-        .unwrap();
-    let address = socket.local_addr().unwrap().as_socket().unwrap();
-    // Keep the bound, non-listening port owned throughout the call.
-    let _reserved: TcpListener = socket.into();
+    let refused = loopback::UnavailableBackend::new().unwrap();
     let directory = tempfile::tempdir().unwrap();
     let destination = directory.path().join("answers.csv");
     for table in [false, true] {
         let mut command = support::command();
-        command.args(["decide", "Ready?", "--url", &format!("http://{address}")]);
+        command.args(["decide", "Ready?", "--url", refused.base()]);
         if table {
             command
                 .args([

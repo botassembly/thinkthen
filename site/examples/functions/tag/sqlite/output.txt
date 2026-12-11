@@ -1,2 +1,0 @@
-[{"position":1,"msg_id":1,"status":"answered","topic":"billing"},
-{"position":1,"msg_id":1,"status":"answered","topic":"shipping"}]

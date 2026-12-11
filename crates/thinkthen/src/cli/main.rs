@@ -1,7 +1,9 @@
 //! The command translates shell conventions to the typed library.
 mod audit;
+mod call;
 mod diff;
 mod execute;
+mod experiment;
 mod grammar;
 mod help;
 mod input;
@@ -11,6 +13,9 @@ mod options;
 mod question_options;
 mod recover;
 mod render;
+mod review;
+mod route;
+mod rule;
 mod saved_run;
 mod syntax;
 mod table;
@@ -22,6 +27,7 @@ use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
 pub(crate) fn main() -> ExitCode {
+    crate::config::warn_ignored();
     let matches = syntax::parse();
     let Some((function, args)) = matches.subcommand() else {
         return ExitCode::from(2);
@@ -51,7 +57,7 @@ pub(crate) fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let allowance = if matches!(function, "audit" | "diff" | "recover") {
+    let allowance = if matches!(function, "audit" | "diff" | "recover" | "review") {
         None
     } else {
         match options::request_limit(args) {
@@ -94,13 +100,15 @@ pub(crate) fn main() -> ExitCode {
     })
     .map_err(|_| local("the interrupt handler could not be installed"))
     .and_then(|()| execute::invocation(function, args, &cancel, &account));
-    account.settle();
+    account.settle(&crate::Cancel::default());
     if usage_requested && !options::switch(args, "quiet").unwrap_or(false) {
         #[derive(serde::Serialize)]
         struct Summary {
             kind: &'static str,
             status: &'static str,
             usage: crate::Usage,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            cost: Option<Option<f64>>,
         }
         let status = if cancel.is_cancelled() {
             "cancelled"
@@ -113,6 +121,7 @@ pub(crate) fn main() -> ExitCode {
             kind: "thinkthen.usage/1",
             status,
             usage: account.snapshot(),
+            cost: account.cost(),
         };
         if let Ok(text) = serde_json::to_string(&summary) {
             let _ = writeln!(io::stderr().lock(), "{text}");

@@ -2,7 +2,7 @@
 // Adds the social card and structured data for search engines to Starlight's own head.
 import Default from '@astrojs/starlight/components/Head.astro';
 import { markdownTwin } from '../lib/routes.mjs';
-import site from '../data/site.json';
+import site from '../lib/site.mjs';
 import product from '../../product.config.mjs';
 const { entry } = Astro.locals.starlightRoute;
 const d = entry.data;

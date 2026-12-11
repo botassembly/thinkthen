@@ -3,6 +3,7 @@ use super::{
     input::{Input, InputEvent},
     options::{self, Output},
 };
+use crate::analysis::capture::RunOutput;
 use crate::contract_driver::driver::{Driver, Event};
 use crate::results::{AnyRow, Outcome};
 use crate::{Cancel, Engine, Error, Request, Status};
@@ -21,10 +22,44 @@ pub(super) fn invocation(
     if function == "diff" {
         return super::diff::run(args, cancel);
     }
+    if function == "call" {
+        return super::call::run(args, cancel, account);
+    }
+    if function == "experiment" {
+        return super::experiment::run(args, cancel, account);
+    }
+    if function == "route" {
+        return super::route::run(args, cancel, account);
+    }
+    if function == "review" {
+        return super::review::run(args, cancel);
+    }
     if function == "recover" {
         return super::recover::run(args);
     }
     let output = Output::resolve(args)?;
+    let verbose_account;
+    let account = if output.verbose {
+        verbose_account = account.with_transport_diagnostic(|number, elapsed, error| {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "thinkthen: attempt {number} after {} ms: {}: {error}",
+                elapsed.as_millis(),
+                error.code().as_str()
+            );
+        });
+        &verbose_account
+    } else {
+        account
+    };
+    if let Some(rule) = args
+        .try_get_one::<String>("rule")
+        .ok()
+        .flatten()
+        .filter(|_| matches!(function, "decide" | "choose"))
+    {
+        return super::rule::run(args, function, rule, &output, cancel, account);
+    }
     let (input, target) = if function == "run" {
         let (target, files) = super::saved_run::target(args)?;
         (Input::from_files(function, args, files)?, Some(target))
@@ -56,15 +91,44 @@ pub(super) fn invocation(
     }
     let request = super::invocation::request(function, args)?;
     output.validate_function(request.question().function())?;
+    if input.images() {
+        request.question().check_image()?;
+    }
     if !input.table() && options::explicit(args, "into").is_some() {
         return super::jsonl::run(input, args, &request, &output, cancel, account);
     }
     let engine = options::client(args, account)?;
+    if input.images() {
+        engine.backend().check_image()?;
+    }
     if input.table() {
         super::table::run(&input, args, &request, &engine, cancel, output.quiet)
     } else {
-        stream(input, &output, &request, &engine, cancel)
+        stream(
+            input,
+            &output,
+            &request,
+            &engine,
+            cancel,
+            run_output(args),
+            None,
+        )
     }
+}
+
+pub(super) fn run_output(args: &ArgMatches) -> Option<RunOutput> {
+    args.get_one::<String>("save-run").map(|path| RunOutput {
+        path: path.into(),
+        meaning: options::explicit(args, "question-meaning"),
+    })
+}
+
+pub(super) fn stream_representation(selection: &[crate::Pointer]) -> String {
+    let fields = selection
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>();
+    format!("cli-record/v1:{fields:?}")
 }
 
 pub(super) fn stream(
@@ -73,6 +137,8 @@ pub(super) fn stream(
     request: &Request,
     engine: &Engine,
     cancel: &Cancel,
+    run_output: Option<RunOutput>,
+    rule: Option<&crate::analysis::Rule>,
 ) -> Result<u8, Error> {
     let originals = !output.quiet
         && !output.json
@@ -81,6 +147,7 @@ pub(super) fn stream(
             crate::Question::Filter(_) | crate::Question::Rank(_)
         );
     let mut originals = originals.then(super::render::Originals::new).transpose()?;
+    let single_image = input.images() && input.sources.len() == 1;
     let single_text = input.sources.len() == 1
         && input
             .sources
@@ -96,7 +163,11 @@ pub(super) fn stream(
             .sources
             .iter()
             .any(|(_, format)| *format != super::input::Format::Text);
-    let items = !output.quiet && output.json && keyed;
+    let keyed = keyed && !single_image;
+    let items = !output.quiet && output.json && !input.images() && (keyed || run_output.is_some());
+    let representation = run_output
+        .as_ref()
+        .map(|_| stream_representation(&input.selection));
     let mut input = super::input::StreamInput::new(input, cancel.clone())?;
     let engine = engine.clone().cancel(cancel.clone());
     // Rank reads as it asks, so with --top it holds only the best rows, and a
@@ -106,6 +177,9 @@ pub(super) fn stream(
     } else {
         Driver::open(&engine, request, crate::OffsetUnit::CodePoints)?
     };
+    call.capture_run(run_output, &engine, request, || {
+        representation.unwrap_or_default()
+    })?;
     let mut completion = Completion::default();
     let start = std::time::Instant::now();
     loop {
@@ -124,6 +198,10 @@ pub(super) fn stream(
                 InputEvent::Pending => {}
             },
             Event::Row(row) => {
+                let row = match rule {
+                    Some(rule) => rule.apply(row)?,
+                    None => row,
+                };
                 if !output.quiet && io::stderr().is_terminal() {
                     let _ = write!(io::stderr().lock(), "\r\x1b[2K");
                 }
@@ -185,6 +263,7 @@ pub(super) fn stream(
             start.elapsed().as_secs_f64()
         );
     }
+    call.save_run(cancel)?;
     Ok(completion.code(output.check))
 }
 

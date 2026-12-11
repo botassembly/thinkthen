@@ -9,9 +9,10 @@ private enum Decision: FunctionShape {
 }
 
 func checkPublicInterface() throws {
-  precondition(
-    Settings().backend.rawValue
-      == (ProcessInfo.processInfo.environment["THINKTHEN_BACKEND"] ?? "systemone"))
+  // Unset settings stay unset; the library chooses them.
+  let defaults =
+    try JSONSerialization.jsonObject(with: JSONEncoder().encode(Settings())) as? [String: Any]
+  precondition(Settings().backend == nil && defaults?.isEmpty == true)
   precondition(Settings(backend: .openAI).backend == .openAI)
   let cap = Settings(backend: .stub, maxRequests: UInt64.max)
   let capBytes = try JSONEncoder().encode(cap)

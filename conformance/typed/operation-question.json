@@ -1,0 +1,26 @@
+{
+  "name": "operation-question",
+  "request": {
+    "operation": "question",
+    "question": {
+      "function": "tag",
+      "question": "Topics?",
+      "labels": [
+        "billing",
+        "shipping"
+      ],
+      "threshold": 0.7
+    }
+  },
+  "expected": [
+    {
+      "function": "tag",
+      "labels": [
+        "billing",
+        "shipping"
+      ],
+      "question": "Topics?",
+      "threshold": 0.7
+    }
+  ]
+}

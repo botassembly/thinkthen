@@ -5,47 +5,41 @@ import (
 	tt "github.com/botassembly/thinkthen/sdk/go/thinkthen"
 	"os"
 	"regexp"
+	"slices"
 	"testing"
 )
 
-// Feature: public enum names and values follow the engine contract, never a binding list.
+// Feature: public function, status and backend names are the engine contract's names.
 func TestEnumsMatchEngineContract(t *testing.T) {
 	data, err := os.ReadFile(os.Getenv("THINKTHEN_CONTRACT"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Other contract members are not enum arrays.
+	var contract map[string][]struct{ Name string }
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
 		t.Fatal(err)
 	}
-	for key, name := range map[string]func(uint32) string{
-		"functions": func(v uint32) string { return tt.Function(v).String() },
-		"statuses":  func(v uint32) string { return tt.Status(v).String() },
-		"backends":  func(v uint32) string { return tt.Backend(v).String() },
-	} {
-		var values []struct {
-			Name  string
-			Value uint32
-		}
+	contract = map[string][]struct{ Name string }{}
+	for _, key := range []string{"functions", "statuses", "backends"} {
+		var values []struct{ Name string }
 		if err := json.Unmarshal(raw[key], &values); err != nil {
 			t.Fatal(err)
 		}
-		if len(values) == 0 {
-			t.Fatalf("empty %s contract", key)
+		contract[key] = values
+	}
+	public := map[string][]string{
+		"functions": {string(tt.FunctionDecide), string(tt.FunctionChoose), string(tt.FunctionTag), string(tt.FunctionScore), string(tt.FunctionFilter), string(tt.FunctionFind), string(tt.FunctionRecognize), string(tt.FunctionRelate), string(tt.FunctionRank), string(tt.FunctionAnnotate)},
+		"statuses":  {string(tt.Answered), string(tt.Unsure), string(tt.Failed)},
+		"backends":  {string(tt.SystemOne), string(tt.OpenAI), string(tt.Stub)},
+	}
+	for key, names := range public {
+		if len(contract[key]) != len(names) {
+			t.Fatalf("%s: contract has %d, Go has %d", key, len(contract[key]), len(names))
 		}
-		expected := make(map[uint32]string)
-		for _, entry := range values {
-			expected[entry.Value] = entry.Name
-		}
-		for value, expectedName := range expected {
-			if actual := name(value); actual != expectedName {
-				t.Fatalf("%s(%d): %q, want %q", key, value, actual, expectedName)
-			}
-		}
-		for value := uint32(0); value <= uint32(len(values)+1); value++ {
-			if _, found := expected[value]; !found && name(value) != "unknown" {
-				t.Fatalf("extra %s value %d", key, value)
+		for _, entry := range contract[key] {
+			if !slices.Contains(names, entry.Name) {
+				t.Fatalf("%s: Go lacks %q", key, entry.Name)
 			}
 		}
 	}

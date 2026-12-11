@@ -6,6 +6,7 @@ stopifnot(nzchar(url))
 
 expect_usage <- function(expression, code) {
   error <- tryCatch({ force(expression); NULL }, error = identity)
+  if (!identical(error$code, code)) stop("wanted ", code, ", got ", format(error$code), ": ", conditionMessage(error))
   stopifnot(inherits(error, "thinkthen_usage_error"), identical(error$code, code),
             nzchar(conditionMessage(error)),
             !any(grepl(secret, capture.output(str(error)), fixed = TRUE)))
@@ -50,25 +51,32 @@ for (backend in c("systemone", "openai")) {
     function() tt_decide(details = TRUE, "text", opaque, client = client),
     function() tt_decide(details = TRUE, "text", NA_character_, client = client),
     function() tt_decide(details = TRUE, "text", "Ready?", threshold = NA_real_, client = client),
-    function() tt_decide(details = TRUE, "text", "Ready?", threshold = c(.2, Inf), client = client),
     function() tt_decide(details = TRUE, "text", "Ready?", field = NA_character_, client = client),
     function() tt_choose(details = TRUE, "text", "Which?", choices = c("a", NA_character_), client = client),
     function() tt_tag(details = TRUE, "text", "Tags?", labels = NA_character_, client = client),
     function() tt_score(details = TRUE, "text", "How?", levels = list("low", opaque), client = client),
     function() tt_rank(details = TRUE, "text", "How?", levels = c("low", "high"), top = Inf, client = client),
-    function() tt_find(details = TRUE, "text", "Where?", threshold = NaN, client = client),
-    function() tt_recognize(details = TRUE, "text", kinds = c("person", NA_character_), client = client),
-    function() tt_relate(details = TRUE, "text", list(list(source = "person", target = "person", relation = opaque)), client = client),
-    function() tt_annotate(details = TRUE, "text", list(q = list(`function` = "decide", question = opaque)), client = client),
-    function() tt_question(list(q = list(`function` = "decide", question = NA_character_)), "q"),
-    function() tt_question(list(q = list(`function` = "decide", question = "Ready?", threshold = Inf)), "q"),
-    function() tt_question(list(q = list(`function` = "decide", question = "Ready?")), NA_character_),
-    function() tt_question(list(q = list(`function` = "decide", question = "Ready?")), opaque)
+    function() tt_recognize(details = TRUE, "text", kinds = c("person", NA_character_), client = client)
   )
   question_messages <- vapply(question_calls, function(call) {
     expect_usage(call(), "usage.question")
   }, character(1))
   stopifnot(length(unique(question_messages)) == 1L)
+
+  # A plain list where a typed question, toolbox or name belongs is an argument error,
+  # since its message must not claim the question could not be written.
+  box <- tt_toolbox(list(q = tt_decide_question("Ready?")))
+  argument_calls <- list(
+    function() tt_annotate(details = TRUE, "text", list(q = list(`function` = "decide", question = "Ready?")), client = client),
+    function() tt_question(list(q = list(`function` = "decide", question = "Ready?")), "q"),
+    function() tt_question(box, NA_character_),
+    function() tt_question(box, opaque),
+    function() tt_relate(details = TRUE, "text", list(list(source = "person", target = "person", relation = "works_for")), client = client)
+  )
+  argument_messages <- vapply(argument_calls, function(call) {
+    expect_usage(call(), "usage.argument")
+  }, character(1))
+  stopifnot(length(unique(argument_messages)) == 1L)
 
   # jsonlite represents an unclassed function as a sequence. Native validation
   # owns this representable value and keeps its semantic error message.

@@ -129,56 +129,6 @@ pub fn Outcome(comptime function: t.Function) type {
         pub fn isFailed(self: Self) bool {
             return self == .failed;
         }
-        /// Print the answer and probability, such as `true (0.97)`, `unsure (0.50)` or `failed record.missing: ...`.
-        pub fn format(self: Self, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-            switch (self) {
-                .failed => |failure| {
-                    try writer.writeAll("failed: ");
-                    try folded(failure.name(), writer);
-                    try writer.writeAll(": ");
-                    try folded(failure.message, writer);
-                },
-                .unsure => try writer.writeAll("unsure"),
-                .answered => |value| {
-                    const item = value.answer;
-                    switch (function) {
-                        .decide, .filter => try writer.writeAll(if (item) "true" else "false"),
-                        .choose => try folded(item, writer),
-                        .score, .rank => try writer.print("{d}", .{item}),
-                        .tag => for (item, 0..) |word, index| {
-                            if (index != 0) try writer.writeByte('\t');
-                            try folded(word, writer);
-                        },
-                        .find => if (item) |span| {
-                            try folded(span.text, writer);
-                        },
-                        .recognize => for (item, 0..) |name, index| {
-                            if (index != 0) try writer.writeByte('\t');
-                            try folded(name.kind, writer);
-                            try writer.writeAll(": ");
-                            try folded(name.text, writer);
-                            try writer.print(" ({d}..{d})", .{ name.start, name.end });
-                        },
-                        .relate => for (item, 0..) |relation, index| {
-                            if (index != 0) try writer.writeByte('\t');
-                            try folded(relation.source.text, writer);
-                            try writer.writeAll(" --");
-                            try folded(relation.relation, writer);
-                            try writer.writeAll("--> ");
-                            try folded(relation.target.text, writer);
-                        },
-                        .annotate => for (item.entries, 0..) |entry, index| {
-                            if (index != 0) try writer.writeByte('\t');
-                            try folded(entry.name, writer);
-                            try writer.writeByte('=');
-                            switch (entry.value) {
-                                inline else => |child| try child.format(writer),
-                            }
-                        },
-                    }
-                },
-            }
-        }
     };
 }
 /// One annotate question's outcome, by function.
@@ -275,9 +225,6 @@ pub fn Row(comptime function: t.Function) type {
         source: Source,
         /// The outcome. `switch` on it to handle answered, not sure and failed together.
         outcome: Outcome(function),
-        /// Rank's original input, copied from the engine into the row's arena. Other functions use void.
-        /// Saved canonical row JSON does not include original input bytes.
-        item: if (function == .rank) t.Record else void = if (function == .rank) .missing else {},
         const Self = @This();
         /// The row's status.
         pub fn status(self: Self) Status {
@@ -301,10 +248,6 @@ pub fn Row(comptime function: t.Function) type {
         /// True when the row failed.
         pub fn isFailed(self: Self) bool {
             return self.outcome.isFailed();
-        }
-        /// Print the outcome, such as `true (0.97)`.
-        pub fn format(self: Self, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-            return self.outcome.format(writer);
         }
         /// Read JSON, for `std.json.parseFromSlice`.
         pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!Self {
@@ -365,10 +308,4 @@ fn writeOutcome(comptime function: t.Function, value: Outcome(function), writer:
             };
         },
     }
-}
-fn folded(text: []const u8, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-    for (text) |byte| try writer.writeByte(switch (byte) {
-        '\r', '\n', '\t' => ' ',
-        else => byte,
-    });
 }

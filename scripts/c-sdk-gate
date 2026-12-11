@@ -2,10 +2,17 @@
 # Compile the installed C user API, then prove its boundary without a service.
 set -eu
 cd "$(dirname "$0")/.."
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
 root=$PWD
 scratch=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$scratch"; exit "$gate_status"' EXIT
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$scratch"; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
+step package
 scripts/c-package "$scratch/package"
 build_target=${CARGO_TARGET_DIR:-target}
 case "$build_target" in /*) ;; *) build_target="$root/$build_target" ;; esac
@@ -16,6 +23,7 @@ export PKG_CONFIG_PATH="$scratch/installed/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG
 # Consumers choose runtime lookup; pkg-config supplies only link dependencies.
 flags=$(pkg-config --cflags --libs thinkthen-c)
 case "$flags" in *rpath*) echo 'pkg-config must not choose runtime lookup' >&2; exit 1 ;; esac
+step readme
 mkdir "$scratch/readme"
 ln -s "$scratch/installed" "$scratch/readme/thinkthen"
 # The README example names no backend, so the environment picks the offline one.
@@ -26,6 +34,7 @@ if [ "${1:-}" = --readme-only ]; then exit 0; fi
 flags="$flags -Wl,-rpath,$(pkg-config --variable=libdir thinkthen-c)"
 # readme-example ran this program; the loader checks below reuse its binary.
 cc -std=c11 -Wall -Wextra -Werror "$scratch/readme/example.c" $flags -o "$scratch/example"
+step loopback
 if [ -n "${THINKTHEN_LOOPBACK:-}" ]; then
     test -x "$THINKTHEN_LOOPBACK"
 else
@@ -33,23 +42,29 @@ else
     THINKTHEN_LOOPBACK="$build_target/debug/loopback"
 fi
 export THINKTHEN_LOOPBACK
+step guide-examples
 python3 scripts/c-doc-examples "$scratch/doc-examples" "$flags"
+step consumers
 # Deliberately compile through the installed pkg-config surface, not source paths.
 cc -DNDEBUG -std=c11 -Wall -Wextra -Werror -pthread sdk/c/tests/consumer.c \
     $flags -o "$scratch/consumer"
 cc -DNDEBUG -std=c11 -Wall -Wextra -Werror -pthread sdk/c/tests/conformance.c \
     $flags -o "$scratch/conformance"
 
+step loader
 c_library=$(find "$scratch/installed/lib" -maxdepth 1 -type f -name 'libthinkthen.*' -print)
 case $(uname -s) in Darwin) c_attempted=$(pkg-config --variable=libdir thinkthen-c)/$(basename "$c_library") ;; *) c_attempted=$(basename "$c_library") ;; esac
 python3 scripts/loader-failure-check "$c_library" --attempted "$c_attempted" -- "$scratch/example"
+step boundaries
 cc -std=c11 -Wall -Wextra -Werror sdk/c/tests/original.c $flags -o "$scratch/original"
 "$scratch/original"
 python3 sdk/c/tests/installed_boundaries.py "$root" "$flags" "$c_library"
 mkdir "$scratch/home"
 unset THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BASE_URL THINKTHEN_BATCH
+step conformance
 python3 sdk/c/tests/toolbox.py "$scratch/consumer" "$root"
 HOME="$scratch/home" python3 sdk/c/tests/run.py "$scratch/consumer" "$THINKTHEN_LOOPBACK" "$scratch/conformance" "$root/conformance/typed/manifest.json"
+step cmake-consumer
 cmake -S sdk/c/tests -B "$scratch/cmake-consumer" \
     -DCMAKE_PREFIX_PATH="$scratch/installed" -DCMAKE_BUILD_TYPE=Release
 cmake --build "$scratch/cmake-consumer" --parallel 2

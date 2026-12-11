@@ -1,5 +1,0 @@
- msg_id |       topics       |  status  
---------+--------------------+----------
- 4      | {billing,shipping} | answered
-(1 row)
-

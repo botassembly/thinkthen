@@ -1,6 +1,7 @@
 #include <thinkthen/thinkthen.hpp>
 #include <thinkthen.h>
 #include <cassert>
+#include <chrono>
 #include <cstdint>
 #include <limits>
 #include <iostream>
@@ -27,6 +28,28 @@ static std::string code_name(std::error_code code) {
     return thinkthen_code_name(code.value());
 }
 
+/* The caller's enum for the shared saved-domain case: the saved choices are billing, shipping. */
+enum class Reversed { shipping, billing };
+template<> inline constexpr std::array<std::pair<Reversed, std::string_view>, 2> thinkthen::words<Reversed>{{{Reversed::shipping, "shipping"}, {Reversed::billing, "billing"}}};
+
+/* Shared driver protocol: select NAME as FUNCTION, print the refusal's code and message. */
+static int toolbox_select(int argc, char** argv) {
+    const auto tools = tt::toolbox::from_json(argv[2]);
+    const std::string_view name = argv[3], function = argv[4];
+    try {
+        if (function == "decide") (void)tools.select<tt::decide>(name);
+        else if (function == "choose" && argc == 5) (void)tools.select<tt::choose<>>(name);
+        else { assert(function == "choose" && argc == 7); (void)tools.select<tt::choose<Reversed>>(name); }
+        assert(false);
+    } catch (const tt::error& error) {
+        const auto prefix = code_name(error.code()) + ": ";
+        const std::string_view message = error.what();
+        assert(message.starts_with(prefix));
+        std::cout << code_name(error.code()) << '\n' << message.substr(prefix.size()) << '\n';
+    }
+    return 0;
+}
+
 /* Feature: required domains and separate record encodings are C++ types. */
 static void typed_signatures() {
     static_assert(std::is_same_v<decltype(thinkthen_row{}.function), thinkthen_function>);
@@ -50,7 +73,6 @@ static void typed_signatures() {
     static_assert(!std::is_default_constructible_v<tt::recognize>);
     static_assert(!std::is_default_constructible_v<tt::relate>);
     static_assert(!std::is_same_v<tt::text, tt::json_text>);
-    static_assert(std::is_same_v<tt::record, tt::owned_record>);
     static_assert(std::is_same_v<decltype(std::declval<const tt::row<tt::choose<>>&>().answer()),
                                  const std::string&>);
 }
@@ -72,8 +94,11 @@ static void native_argument_errors() {
     config.backend = static_cast<tt::backend>(999);
     try { tt::client rejected{config}; assert(false); }
     catch (const tt::error& error) { assert(error.code() == tt::errc::usage_backend); }
-    try { (void)tt::threshold::band(0.8, 0.2); assert(false); }
-    catch (const tt::error& error) { assert(error.code() == tt::errc::usage_threshold); }
+    // JSON cannot carry infinity or NaN; the library refuses them as it refuses any bar outside the rule.
+    for (const double bar : {std::numeric_limits<double>::infinity(), std::numeric_limits<double>::quiet_NaN()}) {
+        try { (void)tt::decide{"Ready?"}.threshold(bar); assert(false); }
+        catch (const tt::usage_error& error) { assert(error.code() == tt::errc::usage_threshold); }
+    }
 }
 
 /* Feature: a copied typed row retains answer and detail after native cleanup. */
@@ -102,7 +127,7 @@ static void callback_local_record() {
     tt::client owner(stub_settings());
     std::size_t reads = 0;
     auto rows = owner.decide_each(tt::decide{"Ready?"},
-        [&reads]() -> std::optional<tt::owned_record> {
+        [&reads]() -> std::optional<tt::record> {
             if (reads++ != 0) return std::nullopt;
             std::string local = "{\"id\":18446744073709551615,\"body\":\"quoted \\\"text\\\"\"}";
             return tt::owned_json_text{std::move(local)};
@@ -110,7 +135,7 @@ static void callback_local_record() {
     std::size_t count = 0;
     for (const auto& row : rows) {
         assert(row.status() == tt::status::answered);
-        assert(row.id_json() == "18446744073709551615");
+        assert(std::get<std::uint64_t>(row.id()) == std::numeric_limits<std::uint64_t>::max());
         assert(row.answered());
         ++count;
     }
@@ -122,7 +147,7 @@ static void callback_local_record() {
 static void owned_collection() {
     auto rows = [] {
         tt::client owner(stub_settings());
-        std::vector<tt::owned_record> local;
+        std::vector<tt::record> local;
         local.emplace_back(tt::owned_json_text{"{\"id\":-9223372036854775808,\"body\":\"alpha\"}"});
         local.emplace_back(tt::owned_json_text{"{\"id\":\"second\",\"body\":\"beta\"}"});
         return owner.decide_each(tt::decide{"Ready?"}, std::move(local));
@@ -131,15 +156,15 @@ static void owned_collection() {
     for (auto& row : rows) retained.push_back(std::move(row));
     assert(retained.size() == 2);
     assert(retained[0].position() == 1 && retained[1].position() == 2);
-    assert(retained[0].id_json() == "-9223372036854775808");
-    assert(retained[1].id_json() == "\"second\"");
+    assert(std::get<std::int64_t>(retained[0].id()) == std::numeric_limits<std::int64_t>::min());
+    assert(std::get<std::string>(retained[1].id()) == "second");
     assert(retained[0].answered() && retained[1].answered());
 }
 
 /* Feature: missing records and invalid ids stay typed failed rows. */
 static void record_failures() {
     tt::client owner(stub_settings());
-    auto missing_rows = owner.decide_each(tt::decide{"Ready?"},std::vector<tt::owned_record>{tt::missing_record{}});
+    auto missing_rows = owner.decide_each(tt::decide{"Ready?"},std::vector<tt::record>{tt::missing_record{}});
     const auto missing = std::move(*missing_rows.next());
     assert(missing.status() == tt::status::failed);
     assert(!missing.probability());
@@ -147,7 +172,7 @@ static void record_failures() {
     assert(missing.error());
     assert(code_name(missing.error()->code()) == "record.missing");
     auto invalid_rows = owner.decide_each(tt::decide{"Ready?"},
-        std::vector<tt::owned_record>{tt::owned_json_text{"{\"id\":{\"nested\":1},\"body\":\"evidence\"}"}});
+        std::vector<tt::record>{tt::owned_json_text{"{\"id\":{\"nested\":1},\"body\":\"evidence\"}"}});
     const auto invalid = std::move(*invalid_rows.next());
     assert(invalid.status() == tt::status::failed);
     assert(invalid.error());
@@ -169,7 +194,7 @@ static void moved_owners() {
     }
     assert(host_error);
     auto first = owner.decide_each(tt::decide{"Ready?"},
-        std::vector<tt::owned_record>{tt::owned_text{"evidence"}});
+        std::vector<tt::record>{tt::owned_text{"evidence"}});
     auto moved = std::move(first);
     first.cancel_handle().request_cancel();
     assert(first.begin() == first.end());
@@ -184,7 +209,7 @@ static void source_exception() {
     bool propagated = false;
     try {
         auto rows = owner.decide_each(tt::decide{"Ready?"},
-            []() -> std::optional<tt::owned_record> { throw std::domain_error("source sentinel"); });
+            []() -> std::optional<tt::record> { throw std::domain_error("source sentinel"); });
         for (const auto& row : rows) { (void)row; assert(false); }
     } catch (const std::domain_error& error) {
         assert(std::string(error.what()) == "source sentinel");
@@ -208,7 +233,7 @@ static void snapshots_and_names() {
     assert(unnamed.answer() == named.answer());
     assert(std::holds_alternative<tt::rank<>>(tools.select("rank")));
     try { (void)tools.select<tt::decide>("color"); assert(false); }
-    catch (const tt::error& error) { assert(error.code() == tt::errc::usage_name); }
+    catch (const tt::error& error) { assert(error.code() == tt::errc::usage_function); }
     const auto cut = original.threshold(0.8);
     assert(owner.choose(cut, tt::text{"evidence"}).source().question_identity != unnamed.source().question_identity);
     assert(owner.choose(original, tt::text{"evidence"}).source().question_identity == unnamed.source().question_identity);
@@ -255,7 +280,7 @@ static void saved_toolbox(const char* json) {
     try { (void)tools.select("missing"); assert(false); }
     catch (const tt::error& error) { assert(code_name(error.code()) == "usage.name"); }
     try { (void)tools.select<tt::filter>("topic"); assert(false); }
-    catch (const tt::error& error) { assert(code_name(error.code()) == "usage.name"); }
+    catch (const tt::error& error) { assert(code_name(error.code()) == "usage.function"); }
     std::cout << saved;
 }
 int main(int argc, char** argv) {
@@ -268,12 +293,35 @@ int main(int argc, char** argv) {
         std::cout << "cpp\n";
         return 0;
     }
+    if (argc >= 5 && std::string_view(argv[1]) == "toolbox-select") return toolbox_select(argc, argv);
     if (argc == 3 && std::string_view(argv[1]) == "toolbox-invalid") {
         try { (void)tt::toolbox::from_json(argv[2]); assert(false); }
         catch (const tt::error& error) { const auto prefix=code_name(error.code())+": ";
             const std::string_view message=error.what();assert(message.starts_with(prefix));
             // Shared admission driver protocol carries code and native message separately.
             std::cout << code_name(error.code()) << '\n' << message.substr(prefix.size()) << '\n'; }
+        return 0;
+    }
+    if (argc == 2 && std::string_view(argv[1]) == "throughput") {
+        // Rows per second on the stub backend, for records held and records made as they go.
+        tt::client owner(stub_settings());
+        std::vector<std::string> texts;
+        for (int n = 1; n <= 20000; ++n) texts.push_back("record " + std::to_string(n));
+        const auto measure = [&](auto&& rows) {
+            const auto start = std::chrono::steady_clock::now();
+            std::size_t count = 0;
+            for (const auto& row : rows) { assert(row.answered()); ++count; }
+            assert(count == texts.size());
+            return static_cast<double>(count) / std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        };
+        const auto held = measure(owner.decide_each(tt::decide{"Ready?"}, texts));
+        std::size_t next = 0;
+        const auto made = measure(owner.decide_each(tt::decide{"Ready?"}, [&]() -> std::optional<tt::record> {
+            if (next == texts.size()) return std::nullopt;
+            return tt::owned_text{texts[next++]};
+        }));
+        std::cout << "C++ stub throughput on 20000 rows: " << static_cast<long>(held) << " rows/s held, "
+                  << static_cast<long>(made) << " rows/s made as they go\n";
         return 0;
     }
     if (argc == 3 && std::string_view(argv[1]) == "toolbox") {

@@ -1,0 +1,25 @@
+{
+  "name": "operation-usage",
+  "request": {
+    "operation": "usage"
+  },
+  "expected": [
+    {
+      "active_attempts": 0,
+      "active_calls": 0,
+      "attempts": 0,
+      "connection_retries": 0,
+      "input_tokens": {
+        "reported": 0,
+        "unknown_attempts": 0
+      },
+      "output_tokens": {
+        "reported": 0,
+        "unknown_attempts": 0
+      },
+      "request_body_bytes": 0,
+      "responses": 0,
+      "status_retries": 0
+    }
+  ]
+}

@@ -1,0 +1,230 @@
+#!/usr/bin/env python3
+"""Check that every gate stage runs with fresh ThinkThen folders and keeps the tools' own.
+
+Each case builds a stand-in for a developer's home: a broken configuration file, a
+freeze-lock state folder and a loader cache, beside the settings and caches other
+tools keep there. It then runs a probe through scripts/gate-stage, as the gate does,
+and through scripts/test_home.py alone, and reads where the probe would find
+ThinkThen's files: the XDG folder when it is set, else its place under HOME, as
+crates/thinkthen/src/config.rs reads them.
+"""
+import json
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+
+SCRIPTS = Path(__file__).resolve().parent
+# A test harness that builds a child's environment from a list of names, such as
+# ('PATH', 'HOME', ...), keeps HOME, so without the XDG folders the child reads
+# ~/.config/thinkthen. Every such list in a language's tests must pass them on.
+CHILD_LIST = re.compile(r"""['"]PATH['"],\s*['"]HOME['"]|%w\[\s*PATH\s+HOME\b""")
+CHILD_ROOTS = ('sdk/', 'databases/', 'conformance/')
+FOLDER_NAMES = ('XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME')
+PROBE = r'''
+import json, os
+from pathlib import Path
+home = Path(os.environ['HOME'])
+def folder(variable, default):
+    return Path(os.environ.get(variable) or home / default)
+config, state, cache = folder('XDG_CONFIG_HOME', '.config'), folder('XDG_STATE_HOME', '.local/state'), folder('XDG_CACHE_HOME', '.cache')
+def text(path):
+    return path.read_text() if path.is_file() else None
+print(json.dumps({
+    'home': str(home),
+    'folders': [str(config), str(state), str(cache)],
+    'config': (config / 'thinkthen').exists(),
+    'state': (state / 'thinkthen').exists(),
+    'cache': (cache / 'thinkthen').exists(),
+    'git': text(config / 'git/config'),
+    'thinkthen_custom': text(config / 'thinkthen-custom'),
+    'uv': text(cache / 'uv/marker'),
+    'pip': text(state / 'pip/marker'),
+}))
+(config / 'thinkthen').mkdir()
+(config / 'thinkthen/config.json').write_text('{}')
+(state / 'thinkthen/frozen').mkdir(parents=True)
+'''
+DEVELOPER_CONFIG = '{ "backend": '
+
+
+def developer_home(root):
+    """A home whose ThinkThen files would break any test that read them."""
+    home = root / 'developer'
+    files = {
+        '.config/thinkthen/config.json': DEVELOPER_CONFIG,
+        '.local/state/thinkthen/frozen/lock': 'held',
+        '.cache/thinkthen/native/stale': 'stale',
+        '.config/git/config': 'git',
+        '.config/thinkthen-custom': 'kept',
+        '.cache/uv/marker': 'uv',
+        '.local/state/pip/marker': 'pip',
+        '.cargo/bin/marker': 'cargo',
+    }
+    for path, text in files.items():
+        (home / path).parent.mkdir(parents=True, exist_ok=True)
+        (home / path).write_text(text)
+    return home
+
+
+def run(home, command, **variables):
+    environment = {name: value for name, value in os.environ.items() if not name.startswith('XDG_')}
+    environment.update(HOME=str(home), TMPDIR=str(home.parent), **variables)
+    return subprocess.run(command, capture_output=True, text=True, env=environment, timeout=60)
+
+
+def check(name, result, home, problems):
+    if result.returncode != 0:
+        problems.append(f'{name}: exit {result.returncode}: {result.stderr.strip()}')
+        return None
+    seen = json.loads(result.stdout.splitlines()[-1])
+    expected = {'home': str(home), 'config': False, 'state': False, 'cache': False,
+                'git': 'git', 'thinkthen_custom': 'kept', 'uv': 'uv', 'pip': 'pip'}
+    for key, value in expected.items():
+        if seen[key] != value:
+            problems.append(f'{name}: {key} is {seen[key]!r}, expected {value!r}')
+    for folder in seen['folders']:
+        if Path(folder).is_relative_to(home):
+            problems.append(f'{name}: the probe read ThinkThen files under the developer home, {folder}')
+        if Path(folder).exists():
+            problems.append(f'{name}: the fresh folder {folder} was left behind')
+    if (home / '.config/thinkthen/config.json').read_text() != DEVELOPER_CONFIG:
+        problems.append(f'{name}: the probe changed the developer configuration file')
+    if [path.name for path in (home / '.local/state/thinkthen/frozen').iterdir()] != ['lock']:
+        problems.append(f'{name}: the probe changed the developer freeze-lock state')
+    return seen
+
+
+def broken_outside(root, problems):
+    """--broken-outside runs a command in a home whose ThinkThen files are broken."""
+    home = root / 'plain'
+    for path in ('.cargo/bin/marker', '.config/git/config', '.local/bin/tool'):
+        (home / path).parent.mkdir(parents=True, exist_ok=True)
+        (home / path).write_text('kept')
+    probe = r'''
+import json, os
+from pathlib import Path
+home = Path(os.environ['HOME'])
+print(json.dumps({
+    'outside': home != Path(os.environ['REAL_HOME']),
+    'xdg': [name for name in os.environ if name in ('XDG_CONFIG_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME')],
+    'config': (home / '.config/thinkthen/config.json').read_text(),
+    'state_is_file': (home / '.local/state/thinkthen/frozen').is_file(),
+    'kept': [(home / path).read_text() for path in ('.cargo/bin/marker', '.config/git/config', '.local/bin/tool')],
+}))
+'''
+    result = run(home, [sys.executable, str(SCRIPTS / 'test_home.py'), '--broken-outside', sys.executable, '-c', probe],
+                 REAL_HOME=str(home), XDG_CONFIG_HOME=str(home / '.config'))
+    if result.returncode != 0:
+        problems.append(f'broken-outside: exit {result.returncode}: {result.stderr.strip()}')
+        return
+    seen = json.loads(result.stdout.splitlines()[-1])
+    expected = {'outside': True, 'xdg': [], 'config': '{ "backend": ', 'state_is_file': True,
+                'kept': ['kept', 'kept', 'kept']}
+    if seen != expected:
+        problems.append(f'broken-outside: saw {seen}, expected {expected}')
+
+
+def child_lists(problems):
+    """Every name list that keeps HOME for a child also keeps the three XDG folders."""
+    listed = subprocess.run(['git', 'ls-files', '-z', *CHILD_ROOTS], cwd=SCRIPTS.parent, capture_output=True,
+                            check=True).stdout.decode()
+    for name in filter(None, listed.split('\0')):
+        path = SCRIPTS.parent / name
+        if path.suffix not in ('.py', '.rb') or not path.is_file():
+            continue
+        text = path.read_text(errors='replace')
+        lines = text.splitlines()
+        for match in CHILD_LIST.finditer(text):
+            number = text.count('\n', 0, match.start()) + 1
+            # The folders may be named a few lines before, or later in a list the formatter wrapped.
+            nearby = ' '.join(lines[max(number - 4, 0):number + 12])
+            missing = [variable for variable in FOLDER_NAMES if variable not in nearby]
+            if missing:
+                problems.append(f'{name}:{number}: a child environment keeps HOME without {", ".join(missing)}')
+
+
+def hang(home, problems):
+    """A stage that never ends fails by name at its limit times its scale: four over the
+    cargo jobs the booking allows, or THINKTHEN_GATE_LIMIT_SCALE when it is set."""
+    command = [sys.executable, str(SCRIPTS / 'gate-stage'), '1', 'hang', 'sleep', '600']
+    environment = {name: value for name, value in os.environ.items() if name != 'THINKTHEN_GATE_LIMIT_SCALE'}
+    environment['HOME'] = str(home)
+    for jobs, scale, limit in (('2', None, 2), ('1', '3', 3)):
+        environment['CARGO_BUILD_JOBS'] = jobs
+        if scale:
+            environment['THINKTHEN_GATE_LIMIT_SCALE'] = scale
+        try:
+            stage = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+        except subprocess.TimeoutExpired:
+            problems.append('gate-stage: a hanging stage ran past its limit')
+            return
+        if stage.returncode != 124 or f'Timed out gate stage: hang (limit {limit} seconds)' not in stage.stdout:
+            problems.append(f'gate-stage: a hanging stage with {jobs} cargo jobs and scale {scale} gave '
+                            f'{stage.returncode} and {stage.stdout.strip()!r}')
+    environment['THINKTHEN_GATE_LIMIT_SCALE'] = '0'
+    stage = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=60)
+    if stage.returncode != 2 or 'THINKTHEN_GATE_LIMIT_SCALE' not in stage.stderr:
+        problems.append(f'gate-stage: limit scale 0 gave {stage.returncode} and {stage.stderr.strip()!r}')
+
+
+def build_folder(problems):
+    """A release check removes only an ignored build folder inside its checkout: never the
+    checkout, its parent, .git, a source folder, or a folder a link or .. leads outside."""
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch).resolve()
+        outside, checkout = root / 'outside', root / 'checkout'
+        (outside / 'kept').mkdir(parents=True)
+        (checkout / 'scripts').mkdir(parents=True)
+        (checkout / 'src').mkdir()
+        (checkout / 'src/lib.rs').write_text('')
+        (checkout / '.gitignore').write_text('/target/\n/link/\n')
+        (checkout / 'scripts/build-folder-remove').write_bytes((SCRIPTS / 'build-folder-remove').read_bytes())
+        (checkout / 'link').symlink_to(outside)
+        subprocess.run(['git', 'init', '-q'], cwd=checkout, check=True)
+        subprocess.run(['git', 'add', '.gitignore', 'src/lib.rs'], cwd=checkout, check=True)
+        for folder in ('..', '.', '', str(checkout) + '//', '.git', 'src', 'link', 'link/kept', 'target/../..', '../outside'):
+            (checkout / 'target/debug').mkdir(parents=True, exist_ok=True)
+            done = subprocess.run(['sh', 'scripts/build-folder-remove', folder], cwd=checkout,
+                                  capture_output=True, text=True)
+            gone = [path.name for path in (outside / 'kept', checkout / '.git', checkout / 'src/lib.rs') if not path.exists()]
+            if done.returncode or 'Kept build folder' not in done.stdout or gone:
+                problems.append(f'build-folder-remove {folder!r} gave {done.returncode}, {done.stdout.strip()!r}; removed {gone}')
+                return
+        done = subprocess.run(['sh', 'scripts/build-folder-remove', 'target'], cwd=checkout, capture_output=True, text=True)
+        if done.returncode or (checkout / 'target').exists() or 'Removed build folder' not in done.stdout:
+            problems.append(f'build-folder-remove target gave {done.returncode} and {done.stdout.strip()!r}')
+
+
+def main():
+    problems = []
+    child_lists(problems)
+    build_folder(problems)
+    with tempfile.TemporaryDirectory() as scratch:
+        root = Path(scratch).resolve()
+        home = developer_home(root)
+        stage = run(home, [sys.executable, str(SCRIPTS / 'gate-stage'), '60', 'probe', sys.executable, '-c', PROBE])
+        first = check('gate-stage', stage, home, problems)
+        alone = run(home, [sys.executable, str(SCRIPTS / 'test_home.py'), sys.executable, '-c', PROBE])
+        second = check('test_home.py', alone, home, problems)
+        if first and second and first['folders'] == second['folders']:
+            problems.append('two runs shared one set of folders')
+        status = run(home, [sys.executable, str(SCRIPTS / 'gate-stage'), '60', 'exit', 'sh', '-c', 'exit 3'])
+        if status.returncode != 3:
+            problems.append(f'gate-stage: a stage exiting 3 gave {status.returncode}')
+        hang(home, problems)
+        broken_outside(root, problems)
+        left = sorted(path.name for path in root.iterdir() if path.name not in ('developer', 'plain'))
+        if left:
+            problems.append(f'left behind in the temporary folder: {left}')
+    for problem in problems:
+        print('FAIL ' + problem)
+    if problems:
+        raise SystemExit(1)
+    print("Every stage reads fresh ThinkThen folders, keeps the tools' own, and cleans up")
+
+
+if __name__ == '__main__':
+    main()

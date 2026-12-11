@@ -378,34 +378,34 @@ public sealed partial class ThinkThenClient
     [RequiresUnreferencedCode("Provide JsonTypeInfo for trimmed applications.")]
     [RequiresDynamicCode("Provide JsonTypeInfo for AOT applications.")]
     public IAsyncEnumerable<TRecord> FilterAsync<TRecord>(string question, IAsyncEnumerable<TRecord> records, FilterOptions? options=null, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),records,Serialize<TRecord>,name,cancellationToken),cancellationToken);
+        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),records,Serialize<TRecord>,name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs filter with typed results and original records.</summary>
     [RequiresUnreferencedCode("Provide JsonTypeInfo for trimmed applications.")]
     [RequiresDynamicCode("Provide JsonTypeInfo for AOT applications.")]
     public IAsyncEnumerable<TRecord> FilterAsync<TRecord>(FilterQuestion question, IAsyncEnumerable<TRecord> records, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(question,records,Serialize<TRecord>,name,cancellationToken),cancellationToken);
+        Keep(Run(question,records,Serialize<TRecord>,name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs filter with typed results and original records.</summary>
     [RequiresUnreferencedCode("Provide JsonTypeInfo for trimmed applications.")]
     [RequiresDynamicCode("Provide JsonTypeInfo for AOT applications.")]
     public IAsyncEnumerable<TRecord> FilterAsync<TRecord>(string question, IEnumerable<TRecord> records, FilterOptions? options=null, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),Input(records),Serialize<TRecord>,name,cancellationToken),cancellationToken);
+        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),Input(records),Serialize<TRecord>,name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs filter with typed results and original records.</summary>
     [RequiresUnreferencedCode("Provide JsonTypeInfo for trimmed applications.")]
     [RequiresDynamicCode("Provide JsonTypeInfo for AOT applications.")]
     public IAsyncEnumerable<TRecord> FilterAsync<TRecord>(FilterQuestion question, IEnumerable<TRecord> records, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(question,Input(records),Serialize<TRecord>,name,cancellationToken),cancellationToken);
+        Keep(Run(question,Input(records),Serialize<TRecord>,name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs filter with typed results and original records.</summary>
     public IAsyncEnumerable<TRecord> FilterWithMetadataAsync<TRecord>(string question, IAsyncEnumerable<TRecord> records, JsonTypeInfo<TRecord> recordTypeInfo, FilterOptions? options=null, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),records,record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken),cancellationToken);
+        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),records,record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs filter with typed results and original records.</summary>
     public IAsyncEnumerable<TRecord> FilterWithMetadataAsync<TRecord>(FilterQuestion question, IAsyncEnumerable<TRecord> records, JsonTypeInfo<TRecord> recordTypeInfo, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(question,records,record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken),cancellationToken);
+        Keep(Run(question,records,record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs filter with typed results and original records.</summary>
     public IAsyncEnumerable<TRecord> FilterWithMetadataAsync<TRecord>(string question, IEnumerable<TRecord> records, JsonTypeInfo<TRecord> recordTypeInfo, FilterOptions? options=null, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),Input(records),record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken),cancellationToken);
+        Keep(Run(FilterQuestion.Create(question,options,cancellationToken),Input(records),record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs filter with typed results and original records.</summary>
     public IAsyncEnumerable<TRecord> FilterWithMetadataAsync<TRecord>(FilterQuestion question, IEnumerable<TRecord> records, JsonTypeInfo<TRecord> recordTypeInfo, string? name=null, CancellationToken cancellationToken=default) =>
-        Keep(Run(question,Input(records),record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken),cancellationToken);
+        Keep(Run(question,Input(records),record=>JsonSerializer.SerializeToUtf8Bytes(record,Admission.Required(recordTypeInfo)),name,cancellationToken,keptAndFailed:true),cancellationToken);
     /// <summary>Runs choose with typed results and original records.</summary>
     [RequiresUnreferencedCode("Provide JsonTypeInfo for trimmed applications.")]
     [RequiresDynamicCode("Provide JsonTypeInfo for AOT applications.")]

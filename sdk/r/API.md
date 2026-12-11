@@ -35,7 +35,9 @@ rules <- list(tt_rule("person", "company", "works_for"))
 
 ## Clients
 
-`tt_client()` accepts `backend`, `api_key`, `url`, `model`, `batch` and `retry`. Backend names derive from the engine registry. An omitted backend reads raw `THINKTHEN_BACKEND`; an explicit backend wins. Other omitted settings use engine defaults. `tt_retry()` accepts named `max_retries`, `initial_backoff_ms` and `attempt_timeout_ms`. Counts and durations must be whole integers.
+`tt_client()` accepts `backend`, `api_key`, `url`, `model`, `batch` and `retry`. The library checks the backend name; R lists `systemone`, `openai` and `stub` as the levels of the `backend` factor in results. An omitted backend lets the library read `THINKTHEN_BACKEND`; an explicit backend wins. Other omitted settings use engine defaults. `tt_retry()` accepts named `max_retries`, `initial_backoff_ms` and `attempt_timeout_ms`; the library checks them when a client opens. Counts and durations must be whole integers.
+
+`tt_call(request, client = NULL)` runs any operation the library offers from a named list naming `operation`, such as `list(operation = "describe")`, and returns each result as plain R lists.
 
 `local_tt_client(client)` installs a default for its calling scope. `with_tt_client(client, code)` installs one while evaluating `code`. Both restore the previous default on exit. Neither closes the borrowed client. An omitted client uses a lazily created package default.
 
@@ -57,7 +59,7 @@ Detail entries are typed per function. Label detail holds named probabilities. S
 
 `NULL` as the collection means zero records. `list(NULL)` and atomic NA elements are missing records. They make no backend request and return failed rows with `record.missing`. Unsupported record conversion and invalid IDs retain their positions as failed rows. Failed scalar answers use typed NA. Failed list answers use NULL without losing rows. Answered empty collections retain their prototypes.
 
-Details retain every state without stopping. Plain calls stop at the end with `thinkthen_failed` if any record, form, or form entry failed. It also inherits `thinkthen_no_answer` and `thinkthen_error`. Its `rows` holds one failure per affected input, in position order; `outcomes` holds every result. A parent failure takes precedence over its children, then the first failed child in engine name order represents the record. Filter also carries `kept`. The message has one `failed: code: message` line per affected record.
+Details retain every state without stopping. Plain calls stop at the end with `thinkthen_failed` if any record, form, or form entry failed. It also inherits `thinkthen_no_answer` and `thinkthen_error`. Its `rows` holds one failure per affected input, in position order; `outcomes` holds every result, except from filter. A parent failure takes precedence over its children, then the first failed child in engine name order represents the record. Filter carries `kept` instead of `outcomes`. The message has one line per affected record, the library's text for that row, such as `failed: code: message`.
 
 Not sure is a typed `NA`. A plain call quietly signals `thinkthen_unsure`, also a `thinkthen_no_answer`, with `rows` and `outcomes`. It is a condition rather than an error: an unhandled signal has no default action. Catch `thinkthen_no_answer` around the call to send not sure and failed to the same place. Base R’s `if (NA)` stops, while `isTRUE(NA)` is false; do not use `isTRUE()` to turn a missing answer into a decision.
 
@@ -65,7 +67,7 @@ Not sure is a typed `NA`. A plain call quietly signals `thinkthen_unsure`, also 
 
 Call mistakes use `thinkthen_usage_error`; a client that cannot start uses `thinkthen_setup_error`. Cancellation uses `thinkthen_cancelled_error`; Esc and Ctrl-C stop the call. All are under `thinkthen_error`, and retain the engine’s shared code and message. Printing answers and details never requests an answer or raises a no-answer condition.
 
-`tt_details_write(details, path)` saves canonical JSON Lines, including states and exact IDs, and omitting `item` and absent optional values. Saved span offsets count Unicode characters from zero with an exclusive end; host offsets count from one and include the end. An answered absent find is an empty span (`text = ""`, missing offsets), distinct from an unsure span whose fields are all missing.
+`tt_details_write(details, path)` saves each row's saved JSON from the library as one line, in the table's order, including states and exact IDs, and omitting `item` and absent optional values. Saved span offsets count Unicode characters from zero with an exclusive end; host offsets count from one and include the end. An answered absent find is an empty span (`text = ""`, missing offsets), distinct from an unsure span whose fields are all missing.
 
 ## Table helpers
 

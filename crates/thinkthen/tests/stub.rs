@@ -1,38 +1,7 @@
 #![cfg(test)]
 //! Public backend construction and key-based repeatability.
 
-use thinkthen::{BackendName, Decide, OffsetUnit, Record, Request, Settings, Threshold};
-
-#[test]
-fn every_library_construction_matches_the_shared_stub_rows() {
-    use serde_json::Value;
-    let cases: Vec<Value> =
-        serde_json::from_str(include_str!("../../../construction/stub.json")).unwrap();
-    let mut failures = Vec::new();
-    for case in cases {
-        let engine = Settings::from_json(&case["client"].to_string())
-            .unwrap()
-            .engine(|name| panic!("the stub consulted variable {name}"))
-            .unwrap();
-        let request = Request::from_json(&case["request"].to_string()).unwrap();
-        let call = engine
-            .open_request(&request, OffsetUnit::CodePoints)
-            .unwrap();
-        call.sender().close();
-        let actual = call
-            .rows()
-            .map(|row| serde_json::to_value(row.unwrap()).unwrap())
-            .collect::<Vec<_>>();
-        if Value::Array(actual.clone()) != case["expected"] {
-            failures.push(serde_json::json!({"request":case["request"],"actual":actual}));
-        }
-    }
-    assert!(
-        failures.is_empty(),
-        "construction rows: {}",
-        Value::Array(failures)
-    );
-}
+use thinkthen::{BackendName, Decide, Record, Settings, Threshold};
 
 #[test]
 fn annotation_stub_answers_use_each_questions_own_content_and_evidence() {

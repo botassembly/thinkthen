@@ -16,8 +16,17 @@ use serde_json::{Value, json};
 use support::reported;
 
 fn run(server: &Loopback, args: &[&str], batch: Option<&str>, input: &[u8]) -> Output {
+    // A 503 case checks row codes and the exit, not resend waits.
+    let config = tempfile::tempdir().unwrap();
+    std::fs::create_dir(config.path().join("thinkthen")).unwrap();
+    std::fs::write(
+        config.path().join("thinkthen/config.json"),
+        r#"{"retry": {"max_retries": 0}}"#,
+    )
+    .unwrap();
     let mut command = support::command();
     command
+        .env("XDG_CONFIG_HOME", config.path())
         .arg("decide")
         .arg("Is it a refund request?")
         .args(args)

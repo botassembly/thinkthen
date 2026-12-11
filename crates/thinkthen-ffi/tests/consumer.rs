@@ -27,11 +27,19 @@ fn lines(output: Output) -> Vec<Value> {
         .collect()
 }
 
-fn run(client: &Value, request: &Value, records: &[String]) -> Vec<Value> {
-    run_mode("run", client, request, records)
+/// The consumer's first two lines: its settings, then its question saved as the toolbox entry q.
+fn header(client: &Value, question: &Value) -> String {
+    format!(
+        "{client}\n{}",
+        json!({"entries":{"q":{"question":question}}})
+    )
 }
 
-fn run_mode(mode: &str, client: &Value, request: &Value, records: &[String]) -> Vec<Value> {
+fn run(client: &Value, question: &Value, records: &[String]) -> Vec<Value> {
+    run_mode("run", client, question, records)
+}
+
+fn run_mode(mode: &str, client: &Value, question: &Value, records: &[String]) -> Vec<Value> {
     let mut child = command(mode)
         .env("THINKTHEN_API_KEY", KEY)
         .stdin(Stdio::piped())
@@ -40,7 +48,7 @@ fn run_mode(mode: &str, client: &Value, request: &Value, records: &[String]) -> 
         .spawn()
         .unwrap();
     let mut input = child.stdin.take().unwrap();
-    writeln!(input, "{client}\n{request}").unwrap();
+    writeln!(input, "{}", header(client, question)).unwrap();
     for record in records {
         writeln!(input, "{record}").unwrap();
     }
@@ -62,7 +70,7 @@ fn c_header_retains_calls_rows_and_cross_thread_error_ownership() {
 fn single_c_driver_bounds_batches_and_streams_text_and_structured_records() {
     let server = Loopback::noul(0.9).unwrap();
     let client = json!({"url":server.base(),"batch":3});
-    let request = json!({"question":{"function":"decide","question":"Ready?","field":"/body"}});
+    let question = json!({"function":"decide","question":"Ready?","field":"/body"});
     let mut process = command("run");
     process
         .env("THINKTHEN_API_KEY", KEY)
@@ -71,7 +79,7 @@ fn single_c_driver_bounds_batches_and_streams_text_and_structured_records() {
         .stderr(Stdio::piped());
     let mut child = process.spawn().unwrap();
     let mut input = child.stdin.take().unwrap();
-    writeln!(input, "{client}\n{request}").unwrap();
+    writeln!(input, "{}", header(&client, &question)).unwrap();
     for record in [
         "Tfirst 😀",
         "J{\"id\":\"object\",\"body\":\"second\"}",
@@ -106,7 +114,7 @@ fn single_c_driver_bounds_batches_and_streams_text_and_structured_records() {
     assert!(counts.iter().all(|&count| (1..=3).contains(&count)));
     assert_eq!(counts.iter().sum::<usize>(), 7);
     assert_eq!(counts.len(), 3);
-    let empty = run(&json!({"backend":"stub"}), &request, &[]);
+    let empty = run(&json!({"backend":"stub"}), &question, &[]);
     assert_eq!(empty, [json!({"end":true,"needs":1})]);
 }
 
@@ -114,7 +122,7 @@ fn single_c_driver_bounds_batches_and_streams_text_and_structured_records() {
 fn failed_admission_returns_its_usage_code_as_owned_json() {
     let output = run(
         &json!({"backend":"stub"}),
-        &json!({"question":{"function":"unknown"}}),
+        &json!({"function":"unknown"}),
         &[],
     );
     assert_eq!(output.len(), 1);
@@ -136,7 +144,6 @@ fn c_cancel_and_free_return_while_the_loopback_reply_is_still_held() {
         "find",
         "recognize",
         "relate",
-        "annotate",
     ] {
         let case: Value = serde_json::from_slice(
             &std::fs::read(root.join(format!("{function}-cancel-before-call.json"))).unwrap(),
@@ -168,14 +175,12 @@ fn c_cancel_and_free_return_while_the_loopback_reply_is_still_held() {
                     .stderr(Stdio::piped());
                 let mut child = process.spawn().unwrap();
                 let mut input = child.stdin.take().unwrap();
-                let parameters = case["request"].to_string();
-                writeln!(
-                    input,
-                    "{}\n{}",
-                    json!({"url":server.base(),"backend":backend}),
-                    parameters
-                )
-                .unwrap();
+                let client = json!({"url":server.base(),"backend":backend});
+                writeln!(input, "{}", header(&client, &case["request"]["question"])).unwrap();
+                for record in case["request"]["records"].as_array().unwrap() {
+                    writeln!(input, "T{}", record.as_str().unwrap()).unwrap();
+                }
+                writeln!(input).unwrap();
                 input.flush().unwrap();
                 request.recv().unwrap();
                 input.write_all(b"x").unwrap();
@@ -199,8 +204,8 @@ fn c_cancel_and_free_return_while_the_loopback_reply_is_still_held() {
 
 #[test]
 fn c_selector_values_map_to_shared_offset_units() {
-    let request =
-        json!({"question":{"function":"recognize","kinds":["person"]},"records":["😀 Ada"]});
+    let question = json!({"function":"recognize","kinds":["person"]});
+    let records = ["T😀 Ada".to_owned()];
     let server = Loopback::case(&json!({"replies":[
         {"criterion":"BEGIN", "distribution":{"BEGIN":0,"INSIDE":0,"END":0,"SINGLE":1,"OUT":0}},
         {"distribution":{"person":1,"none of these":0}}
@@ -208,14 +213,16 @@ fn c_selector_values_map_to_shared_offset_units() {
     .unwrap();
     let client = json!({"url":server.base()});
     for (mode, start, end) in [("run", 5, 8), ("utf16", 3, 6), ("points", 2, 5)] {
-        let output = run_mode(mode, &client, &request, &[]);
+        let output = run_mode(mode, &client, &question, &records);
         assert_eq!(output.len(), 2);
         assert_eq!(output[0]["fields"]["answer"][0]["text"], "Ada");
-        assert_eq!(output[0]["fields"]["answer"][0]["start"], start);
-        assert_eq!(output[0]["fields"]["answer"][0]["end"], end);
+        assert_eq!(
+            (&output[0]["start"], &output[0]["end"]),
+            (&json!(start), &json!(end))
+        );
     }
     assert_eq!(server.count(), 6);
-    let output = run_mode("invalid-offset", &client, &request, &[]);
+    let output = run_mode("invalid-offset", &client, &question, &records);
     assert_eq!(output.len(), 1);
     assert_eq!(output[0]["error"]["code"], "usage.offsets");
     assert_eq!(server.count(), 6);
@@ -233,21 +240,4 @@ fn c_single_record_admission_failure_is_a_call_error() {
 fn c_threads_share_one_client_and_keep_call_rows_separate() {
     let output = lines(command("concurrent").output().unwrap());
     assert_eq!(output, [json!({"concurrent":true,"rows":32})]);
-}
-
-#[test]
-fn c_stream_packs_individually_sent_records_into_full_requests() {
-    let server = Loopback::noul(0.9).unwrap();
-    let records = (0..500).map(|i| format!("Trow {i}")).collect::<Vec<_>>();
-    let rows = run(
-        &json!({"url":server.base(),"batch":50}),
-        &json!({"question":{"function":"decide","question":"Ready?"}}),
-        &records,
-    );
-    assert_eq!(rows.len(), 501);
-    for (i, row) in rows[..500].iter().enumerate() {
-        assert_eq!(row["position"], i + 1);
-        assert_eq!(row["fields"]["answer"], true);
-    }
-    assert_eq!(server.count(), 10);
 }

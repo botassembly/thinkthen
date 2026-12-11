@@ -1,0 +1,125 @@
+{
+  "name": "record-selected-empty",
+  "request": {
+    "question": {
+      "function": "decide",
+      "question": "Ready?",
+      "field": "/text"
+    },
+    "records": [
+      {
+        "text": "one"
+      },
+      {
+        "text": ""
+      },
+      {
+        "text": "  "
+      },
+      {
+        "text": {}
+      },
+      {
+        "text": []
+      },
+      {
+        "text": null
+      },
+      {
+        "text": "[]"
+      },
+      {
+        "text": "{}"
+      },
+      {
+        "text": false
+      },
+      {
+        "text": 0
+      }
+    ]
+  },
+  "replies": [
+    {
+      "probability": 0.9
+    }
+  ],
+  "expected": [
+    {
+      "function": "decide",
+      "position": 1,
+      "status": "answered",
+      "answer": true,
+      "probability": 0.9
+    },
+    {
+      "function": "decide",
+      "position": 2,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 3,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 4,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 5,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 6,
+      "status": "failed",
+      "error": {
+        "code": "record.missing"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 7,
+      "status": "answered",
+      "answer": true,
+      "probability": 0.9
+    },
+    {
+      "function": "decide",
+      "position": 8,
+      "status": "answered",
+      "answer": true,
+      "probability": 0.9
+    },
+    {
+      "function": "decide",
+      "position": 9,
+      "status": "answered",
+      "answer": true,
+      "probability": 0.9
+    },
+    {
+      "function": "decide",
+      "position": 10,
+      "status": "answered",
+      "answer": true,
+      "probability": 0.9
+    }
+  ],
+  "requests": 1
+}

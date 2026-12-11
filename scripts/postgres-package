@@ -5,7 +5,6 @@ cd "$(dirname "$0")/.."
 scripts/header-contract-check
 . scripts/native-build-env
 [ "$#" = 1 ] || { echo 'usage: scripts/postgres-package OUTPUT_DIRECTORY' >&2; exit 2; }
-job=${PM_JOB:-local}
 root=$PWD
 mkdir -p "$1"
 output=$(cd "$1" && pwd)

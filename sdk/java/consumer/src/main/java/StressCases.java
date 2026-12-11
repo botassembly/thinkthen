@@ -50,7 +50,7 @@ public final class StressCases {
         var stream = client.decideStream("Ready?", records(sample.get("records").intValue(), 0, 0));
         try (var pool=Executors.newVirtualThreadPerTaskExecutor()) {
             var pending=pool.submit(() -> { try { stream.findFirst();throw new AssertionError("cancelled stream returned a row"); } catch(CancellationException expected) {
-                ConsumerCases.check(expected.getCause() instanceof ThinkThenException cause && cause.code()==ErrorCode.LOCAL_CANCELLED,"cancel lost engine code");
+                ConsumerCases.check(expected.getCause() instanceof ThinkThenException cause && cause.code().equals("local.cancelled"),"cancel lost engine code");
             } });
             var input=new java.io.BufferedReader(new java.io.InputStreamReader(System.in,java.nio.charset.StandardCharsets.UTF_8));
             ConsumerCases.equal(input.readLine(),"cancel","stress control event");

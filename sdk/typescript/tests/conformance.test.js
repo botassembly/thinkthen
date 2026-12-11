@@ -2,12 +2,76 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { pathToFileURL } from "node:url";
+import { setFlagsFromString } from "node:v8";
+import { runInNewContext } from "node:vm";
 import { sdk, backend } from "./support.js";
 import { streamFor, expectedRows, hostValue, assertKept } from "./contract.js";
 import { fixtureJson } from "./canonical.js";
 
 const directory = new URL("../../../conformance/typed/", import.meta.url);
 const manifest = JSON.parse(await readFile(new URL("manifest.json", directory), "utf8"));
+
+// Feature: a filter over records made one at a time frees each record the call has settled, so it
+// holds only the records in flight and the failed ones. Each record is an object the driver
+// watches with a weak reference, counted after a forced collection.
+setFlagsFromString("--expose-gc");
+const collect = runInNewContext("gc");
+for (const file of manifest.source_cases) {
+  for (const selected of manifest.backends) {
+    test(`source case: ${selected} ${file}`, async () => {
+      const fixture = JSON.parse(await readFile(new URL(file, directory), "utf8"));
+      const { source, expected } = fixture;
+      const server = await backend({replies: fixture.replies});
+      const client = new sdk.Client({...hostSettings({...manifest.client, ...fixture.client, backend: selected}), url: server.url, apiKey: "test-only"});
+      const made = [];
+      let peak = 0;
+      // A turn of the loop first, so no reference read in this one keeps a record alive.
+      const alive = async () => {
+        await new Promise(resolve => setImmediate(resolve));
+        collect();
+        return made.filter(record => record.deref() !== undefined).length;
+      };
+      async function* records() {
+        for (let n = 1; n <= source.count; n++) {
+          peak = Math.max(peak, await alive());
+          const empty = source.empty_every !== undefined && n % source.empty_every === source.empty_from;
+          const record = {text: empty ? "" : source[n % 2 === 1 ? "odd" : "even"].replace("{n}", String(n))};
+          made.push(new WeakRef(record));
+          yield record;
+        }
+      }
+      const kept = client.filter(fixture.request.question.question, records(), {field: "/text"});
+      // Read in a function of its own, so its finished frame keeps no record alive for held_after.
+      const read = async () => {
+        let count = 0;
+        try {
+          for await (const item of kept) {
+            assert.ok(item.text.startsWith("keep"), item.text);
+            count++;
+            peak = Math.max(peak, await alive());
+          }
+        } catch (error) {
+          if (!(error instanceof sdk.FailedError)) throw error;
+          assert.equal(error.code, expected.error);
+          for (const row of error.rows) {
+            assert.equal(row.item.text, expected.failed_item, `failed row ${row.position} record`);
+            assert.match(String(row), new RegExp(`^failed: ${expected.error}: `));
+          }
+          return {count, failed: error.rows.map(row => row.position)};
+        }
+        return {count, failed: []};
+      };
+      let count, failed;
+      try { ({count, failed} = await read()); }
+      finally { await kept.return(); await client.close(); await server.close(); }
+      assert.equal(count, expected.kept);
+      assert.deepEqual(failed, expected.failed);
+      assert.ok(peak <= expected.max_held, `${peak} records held at once`);
+      assert.equal(await alive(), expected.held_after);
+      console.log(`TypeScript source case ${file} on ${selected}: at most ${peak} held`);
+    });
+  }
+}
 
 // Feature: regenerated function contracts translate identically for both backend wires.
 for (const file of manifest.cases) {
@@ -52,6 +116,24 @@ for (const file of manifest.cases) {
       } finally { await client?.close(); await server.close(); }
     });
   }
+}
+// Feature: a row prints the core's text, the same in every language; one shared case per function.
+// A filter shows its records, so its failed rows print in the source cases above, and a form
+// prints in answers.test.js.
+const printedRows = {"decide-precision.json": [1, "true"], "choose-tie.json": [1, "z"],
+  "tag-batching.json": [1, "billing\tshipping"], "score-weighted.json": [1, "0.8"], "rank-top-failures.json": [2, "1"],
+  "find-unicode.json": [1, " 答🙂 "], "recognize-name.json": [1, "person: Ada (0..3)"], "relate-rounds.json": [1, "Ada --works_for--> Acme"]};
+for (const [file, [position, text]] of Object.entries(printedRows)) {
+  test(`printed row: ${file}`, async () => {
+    const fixture = fixtureJson(await readFile(new URL(file, directory), "utf8"));
+    const server = await backend({replies: fixture.replies});
+    const client = new sdk.Client({...hostSettings({...manifest.client, ...fixture.client, backend: manifest.backends[0]}), url: server.url, apiKey: "test-only"});
+    try {
+      const row = (await streamFor(client, fixture.request).toArray()).find(row => row.position === position);
+      assert.equal(String(row), text);
+      assert.equal(`${row}`, text);
+    } finally { await client.close(); await server.close(); }
+  });
 }
 function assertRow(actual, expected, backend, model) {
   assert.equal(actual.source.backend, backend);
@@ -117,6 +199,24 @@ for (const fixture of admissions) {
   });
 }
 
+// Feature: a toolbox selection is refused in the library's code and words, as in every language.
+const refusals = JSON.parse(await readFile(new URL("../../../conformance/public-contract/layer-refusals.json", import.meta.url), "utf8"));
+for (const fixture of refusals.cases) {
+  // TypeScript selects no enum-typed question, and reads forms and answers
+  // through the library, so it raises no layer site itself.
+  // A saved case reads its own toolbox through TypeScript's saved read.
+  const applies = fixture.boundary !== "layer" && fixture.select.labels === undefined;
+  test(`shared layer refusal: ${fixture.name}`, {skip: applies ? false : "TypeScript makes no such refusal itself"}, () => {
+    const entries = Object.fromEntries(Object.entries(fixture.boundary === "saved" ? fixture.toolbox : refusals.toolbox).map(([name, question]) => [name, {question}]));
+    assert.throws(() => new sdk.Toolbox(sdk.parseToolbox(JSON.stringify({entries})))[fixture.select.function](fixture.select.name), error => {
+      assert.ok(error instanceof sdk.ThinkThenError);
+      assert.equal(error.code, fixture.code);
+      assert.equal(error.message, fixture.messages?.typescript ?? fixture.message);
+      return true;
+    });
+  });
+}
+
 // Feature: canonical settings and saved execution options reach the public host API.
 const optionsCases = JSON.parse(await readFile(new URL("../../../construction/options.json", import.meta.url), "utf8"));
 for (const fixture of optionsCases) {
@@ -137,17 +237,15 @@ for (const fixture of optionsCases) {
   });
 }
 
-// Feature: native error families select the installed public exception factory.
-test("registry families select exact public error classes", async () => {
-  const registry = JSON.parse(await readFile(new URL(manifest.registry, directory), "utf8"));
-  const {engineError} = await import(new URL("./bridge.js", pathToFileURL(process.env.THINKTHEN_NODE_PACKAGE)));
-  for (const entry of registry.codes) {
-    const expected = entry.name === "local.cancelled" ? sdk.CancelledError
-      : entry.name === "usage.key-missing" || entry.name === "usage.abi" ? sdk.SetupError
-      : entry.family === "usage" ? sdk.UsageError : entry.family === "internal" ? sdk.InternalError : sdk.SetupError;
-    const error = engineError({code: entry.name, family: entry.family, message: "fixture error"});
-    assert.equal(error.constructor, expected, entry.name);
-    assert.equal(error.code, entry.name);
+// Feature: the class the core names selects the public error type; the code is the core's text.
+test("the core's class selects the public error type", async () => {
+  const {nativeError} = await import(new URL("./bridge.js", pathToFileURL(process.env.THINKTHEN_NODE_PACKAGE)));
+  const types = {usage: sdk.UsageError, setup: sdk.SetupError, backend: sdk.BackendError, record: sdk.FailedError,
+    cancelled: sdk.CancelledError, internal: sdk.InternalError};
+  for (const entry of sdk.describe().codes) {
+    const error = nativeError(new Error(JSON.stringify({...entry, message: "fixture error"})));
+    assert.equal(error.constructor, types[entry.class], entry.code);
+    assert.equal(error.code, entry.code);
     assert.equal(error.message, "fixture error");
   }
 });

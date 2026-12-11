@@ -1,70 +1,92 @@
 const std = @import("std");
-const c = @import("c");
-const native = @import("native.zig");
+const g = @import("general.zig");
 const d = @import("diagnostic.zig");
 const q = @import("questions.zig");
 const A = std.mem.Allocator;
 pub const Toolbox = struct {
     owned: *std.heap.ArenaAllocator,
-    handle: ?*c.thinkthen_toolbox,
     definitions: std.json.Value,
     entries: []const q.NamedQuestion,
     saved: []const u8,
+    /// Read a saved toolbox through the library, which admits each question.
     pub fn fromJson(allocator: A, json: []const u8, diag: ?*d.Diagnostic) d.Error!Toolbox {
         d.clear(diag);
-        try d.ready(diag);
-        var handle: ?*c.thinkthen_toolbox = null;
-        var err = d.emptyError();
-        try d.check(native.function("thinkthen_toolbox_from_json")(json.ptr, json.len, &handle, &err), &err, diag);
-        errdefer native.function("thinkthen_toolbox_free")(handle);
-        var buffer: c.thinkthen_buffer = .{};
-        try d.check(native.function("thinkthen_toolbox_definitions_json")(handle, &buffer, &err), &err, diag);
-        defer native.function("thinkthen_buffer_free")(&buffer);
         const arena = try allocator.create(std.heap.ArenaAllocator);
         arena.* = .init(allocator);
         errdefer {
             arena.deinit();
             allocator.destroy(arena);
         }
-        const definitions = std.json.parseFromSliceLeaky(std.json.Value, arena.allocator(), d.bytes(buffer), .{ .allocate = .alloc_always }) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.Internal;
-        var canonical: c.thinkthen_buffer = .{};
-        try d.check(native.function("thinkthen_toolbox_to_json")(handle, &canonical, &err), &err, diag);
-        defer native.function("thinkthen_buffer_free")(&canonical);
-        var toolbox: Toolbox = .{ .owned = arena, .handle = handle, .definitions = definitions, .entries = &.{}, .saved = try arena.allocator().dupe(u8, d.bytes(canonical)) };
-        const entries = try arena.allocator().alloc(q.NamedQuestion, definitions.object.count());
-        var iterator = definitions.object.iterator();
+        const a = arena.allocator();
+        // Naming Zig lets the library word a refusal's hint with Zig's functions.
+        const request = try std.json.Stringify.valueAlloc(a, .{ .operation = "toolbox", .language = "zig", .saved = json }, .{});
+        var stream = try g.Stream.open(null, null, request, diag);
+        defer stream.deinit();
+        const bytes = switch (try stream.next(diag)) {
+            .result => |bytes| bytes,
+            else => return d.incompatible(diag),
+        };
+        const Saved = struct { questions: std.json.Value, saved: []const u8 };
+        const result = std.json.parseFromSliceLeaky(Saved, a, bytes, .{ .allocate = .alloc_always, .ignore_unknown_fields = true }) catch |failure|
+            return if (failure == error.OutOfMemory) error.OutOfMemory else d.incompatible(diag);
+        if (result.questions != .object) return d.incompatible(diag);
+        var toolbox: Toolbox = .{ .owned = arena, .definitions = result.questions, .entries = &.{}, .saved = result.saved };
+        const entries = try a.alloc(q.NamedQuestion, result.questions.object.count());
+        var iterator = result.questions.object.iterator();
         var index: usize = 0;
         while (iterator.next()) |entry| : (index += 1) {
             entries[index].name = entry.key_ptr.*;
-            const function = entry.value_ptr.object.get("function").?.string;
+            const function = (entry.value_ptr.object.get("function") orelse return d.incompatible(diag)).string;
             inline for (@typeInfo(q.EntryQuestion).@"union".field_names) |function_name| if (std.mem.eql(u8, function, function_name)) {
-                entries[index].question = @unionInit(q.EntryQuestion, function_name, try toolbox.select(q.QuestionType(@field(@import("types.zig").Function, function_name)), entry.key_ptr.*, diag));
+                entries[index].question = @unionInit(q.EntryQuestion, function_name, try build(q.QuestionType(@field(@import("types.zig").Function, function_name)), a, entry.value_ptr.*));
             };
         }
         toolbox.entries = entries;
         return toolbox;
     }
     pub fn deinit(self: *Toolbox) void {
-        native.function("thinkthen_toolbox_free")(self.handle);
-        self.handle = null;
         const allocator = self.owned.child_allocator;
         self.owned.deinit();
         allocator.destroy(self.owned);
     }
+    /// The library selects the question, so a missing name, another function, or saved words
+    /// that are not exactly the enum's members in order are refused in its words, as in every
+    /// language.
     fn select(self: Toolbox, comptime Q: type, name: []const u8, diag: ?*d.Diagnostic) d.Error!Q {
         d.clear(diag);
         const a = self.owned.allocator();
-        var selected: ?*c.thinkthen_question = null;
-        var err = d.emptyError();
-        try d.check(native.function("thinkthen_toolbox_select_as")(self.handle, name.ptr, name.len, nativeFunction(Q.function), &selected, &err), &err, diag);
-        defer native.function("thinkthen_question_free")(selected);
-        const value = self.definitions.object.get(name) orelse return error.Internal;
-        if (comptime @hasDecl(Q, "Choice")) if (Q.Choice != []const u8) {
+        const labels: ?[]const []const u8 = comptime if (@hasDecl(Q, "Choice")) (if (Q.Choice != []const u8) blk: {
             const names = @typeInfo(Q.Choice).@"enum".field_names;
-            var words: [names.len][*c]const u8 = undefined;
-            inline for (names, 0..) |word, index| words[index] = word.ptr;
-            try d.check(native.function("thinkthen_question_expect_choices")(selected, &words, words.len, &err), &err, diag);
+            var words: [names.len][]const u8 = undefined;
+            for (names, 0..) |word, index| words[index] = word;
+            const final = words;
+            break :blk &final;
+        } else null) else null;
+        const Selection = struct { name: []const u8, function: []const u8, labels: ?[]const []const u8 };
+        const scratch = self.owned.child_allocator;
+        const request = try std.json.Stringify.valueAlloc(scratch, .{
+            .operation = "toolbox",
+            .language = "zig",
+            .questions = self.definitions,
+            .save = false,
+            .select = Selection{ .name = name, .function = @tagName(Q.function), .labels = labels },
+        }, .{ .emit_null_optional_fields = false });
+        defer scratch.free(request);
+        var stream = try g.Stream.open(null, null, request, diag);
+        defer stream.deinit();
+        const bytes = switch (try stream.next(diag)) {
+            .result => |bytes| bytes,
+            else => return d.incompatible(diag),
         };
+        const Selected = struct { questions: std.json.Value };
+        const result = std.json.parseFromSliceLeaky(Selected, a, bytes, .{ .allocate = .alloc_always, .ignore_unknown_fields = true }) catch |failure|
+            return if (failure == error.OutOfMemory) error.OutOfMemory else d.incompatible(diag);
+        if (result.questions != .object) return d.incompatible(diag);
+        const value = result.questions.object.get(name) orelse return d.incompatible(diag);
+        return build(Q, a, value);
+    }
+    /// The host question from a question as the library admitted it.
+    fn build(comptime Q: type, a: A, value: std.json.Value) d.Error!Q {
         var result: Q = undefined;
         inline for (@typeInfo(Q).@"struct".field_names, @typeInfo(Q).@"struct".field_attrs) |field, attrs| {
             const T = @FieldType(Q, field);
@@ -75,12 +97,7 @@ pub const Toolbox = struct {
             if (comptime std.mem.eql(u8, field, "entries")) {
                 @field(result, field) = value.object.get("questions").?;
             } else if (comptime std.mem.eql(u8, field, "descriptions")) {
-                const key = switch (Q.function) {
-                    .choose => "choices",
-                    .tag => "labels",
-                    else => "levels",
-                };
-                const words = value.object.get(key).?.array.items;
+                const words = value.object.get(wordsKey(Q.function)).?.array.items;
                 if (Q.Choice == []const u8) {
                     var descriptions: std.json.ArrayHashMap([]const u8) = .{};
                     for (words) |word| if (word == .object) {
@@ -96,12 +113,7 @@ pub const Toolbox = struct {
                     }
                 }
             } else if (comptime std.mem.eql(u8, field, "choices")) {
-                const key = switch (Q.function) {
-                    .choose => "choices",
-                    .tag => "labels",
-                    else => "levels",
-                };
-                const words = value.object.get(key).?.array.items;
+                const words = value.object.get(wordsKey(Q.function)).?.array.items;
                 const labels = try a.alloc([]const u8, words.len);
                 for (words, labels) |word, *label| label.* = if (word == .string) word.string else word.object.get("name").?.string;
                 @field(result, field) = labels;
@@ -125,17 +137,11 @@ pub const Toolbox = struct {
         for (self.entries) |entry| if (std.mem.eql(u8, entry.name, name)) return entry.question;
         return null;
     }
-    /// Build a dynamically named form through the shared question admission.
+    /// A form of every question in the toolbox, named as saved. The library checks it when a call opens.
     pub fn annotation(self: Toolbox, allocator: A, diag: ?*d.Diagnostic) d.Error!q.DynamicAnnotate {
+        _ = allocator;
         d.clear(diag);
-        const question: q.DynamicAnnotate = .{ .entries = self.definitions };
-        const encoded = try std.json.Stringify.valueAlloc(allocator, question, .{ .emit_null_optional_fields = false });
-        defer allocator.free(encoded);
-        var handle: ?*c.thinkthen_question = null;
-        var err = d.emptyError();
-        try d.check(native.function("thinkthen_question_from_json")(encoded.ptr, encoded.len, &handle, &err), &err, diag);
-        native.function("thinkthen_question_free")(handle);
-        return question;
+        return .{ .entries = self.definitions };
     }
     pub fn decide(self: Toolbox, name: []const u8, diag: ?*d.Diagnostic) d.Error!q.Decide {
         return self.select(q.Decide, name, diag);
@@ -165,12 +171,10 @@ pub const Toolbox = struct {
         return self.select(q.Rank(E), name, diag);
     }
 };
-fn nativeFunction(comptime function: @import("types.zig").Function) c.thinkthen_function {
-    const uppercase = comptime blk: {
-        const name = @tagName(function);
-        var result: [name.len]u8 = undefined;
-        for (name, 0..) |byte, index| result[index] = std.ascii.toUpper(byte);
-        break :blk result;
+fn wordsKey(comptime function: @import("types.zig").Function) []const u8 {
+    return switch (function) {
+        .choose => "choices",
+        .tag => "labels",
+        else => "levels",
     };
-    return @field(c, "THINKTHEN_FUNCTION_" ++ uppercase);
 }

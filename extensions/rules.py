@@ -9,7 +9,11 @@ FUNCTIONS = {row['properties']['function']['const']: row
              for row in REQUEST['$defs']['RawQuestion']['oneOf']}
 SETTINGS = {key: (False, value) for key, value in CLIENT['properties'].items()
             if key not in ('api_key', 'url', 'retry', 'max_requests')}
-SETTINGS.update({key: (True, value) for key, value in CLIENT['$defs']['Retry']['properties'].items()})
+RETRY = CLIENT['$defs']['Retry']['properties']
+# A retry duration in seconds is another spelling of its _ms twin, which SQL already
+# exposes as a whole number; one with no _ms twin stays and must be handled.
+SETTINGS.update({key: (True, value) for key, value in RETRY.items()
+                 if not (key.endswith('_seconds') and key.removesuffix('_seconds') + '_ms' in RETRY)})
 
 
 def arguments(function):
@@ -24,11 +28,12 @@ def arguments(function):
 
 def header():
     lines = ['/* Generated from published schemas during packaging. */']
-    lines.append('static int tt_setting(const char *key) {')
+    # Inline, so a database that reads only some of them compiles without an unused-function warning.
+    lines.append('static inline int tt_setting(const char *key) {')
     for key, (retry, definition) in SETTINGS.items():
         kind = 1 if key in ('backend', 'model') else 2
         lines.append('if (!strcmp(key, ' + json.dumps(key) + ')) return ' + str(kind + 2 * retry) + ';')
-    lines.extend(['return 0;', '}', 'static int tt_argument(const char *function, const char *name) {'])
+    lines.extend(['return 0;', '}', 'static inline int tt_argument(const char *function, const char *name) {'])
     for function in FUNCTIONS:
         names = sorted(arguments(function))
         lines.append('if (!strcmp(function, ' + json.dumps(function) + ')) return ' + ' || '.join('!strcmp(name, ' + json.dumps(name) + ')' for name in names) + ';')

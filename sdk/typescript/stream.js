@@ -1,171 +1,205 @@
 // @ts-check
-import { isProxy } from "node:util/types";
-import { CancelledError, engineError, hostValue, nativeError, loadNative } from "./bridge.js";
-import { encodeRecord } from "./bridge.js";
-import { result as project } from "./answers.js";
-/** @typedef {import('./bridge.js').NativeClient} NativeClient */
-/** @typedef {import('./bridge.js').Operation} Operation */
-/** @typedef {import('./bridge.js').Reply} Reply */
-/** @typedef {import('./index.d.ts').AnyRow} Row */
-/** @typedef {{row: Row, position: number, id: {kind: string, value?: string}, canonical: string}} Packet */
-/** @typedef {{packet: Packet, reply: Reply}} Event */
-/** @param {string} text @returns {Packet} */
-function packet(text) {
-  const parsed = /** @type {unknown} */(JSON.parse(text));
-  const value = /** @type {Packet} */(parsed);
-  if (!Number.isSafeInteger(value.position)) throw engineError(null);
-  if (value.id.kind !== "absent") {
-    const integer = value.id.kind === "string" ? undefined : BigInt(/** @type {string} */(value.id.value));
-    const id = integer === undefined ? value.id.value : Number.isSafeInteger(Number(integer)) ? Number(integer) : integer;
-    value.row = /** @type {Row} */({...value.row, id});
-  }
-  value.row = /** @type {Row} */(hostValue(value.row));
-  return value;
-}
+import { CancelledError, encodeRecord, layerError, nativeError, parse } from "./bridge.js";
+/** @typedef {import('./bridge.js').NativeCall} NativeCall */
+/** @typedef {import('./index.d.ts').RecordInput} RecordInput */
+/** @typedef {Iterable<unknown> | AsyncIterable<unknown>} Source */
+/** @typedef {Extract<import('./index.d.ts').Judgment, {status:'failed'}>} FailedRow */
+/** @typedef {import('./answers.js').Original} Original */
+/** @typedef {{rejected: boolean, value?: IteratorResult<unknown>, error?: unknown, promise: Promise<void>}} Pull one record being fetched */
+
 /**
- * @param {NativeClient} client @param {string} request
- * @param {Iterable<import('./index.d.ts').RecordInput> | AsyncIterable<import('./index.d.ts').RecordInput>} records
- * @param {AbortSignal | undefined} signal @param {string} name @param {() => Promise<void>} release
+ * @typedef {object} Options
+ * @property {AbortSignal} [signal] cancels the call
+ * @property {() => Promise<void>} release runs once when the stream has closed
+ * @property {(value: unknown, original: Original | undefined) => unknown} [result] each result as the caller sees it, given the record at its position
+ * @property {boolean} [kept] a filter's: show no failed row, but keep its record for the error that names it
+ */
+
+const DONE = Object.freeze({done: /** @type {const} */(true), value: undefined});
+
+/**
+ * Wait before asking a call again: the next turns of Node's loop first, since
+ * a record just sent is usually answered within microseconds, then 1, 2, 4, 8
+ * and 16 ms, then 20 ms each time. Nothing waits on a thread, so Node's file
+ * and DNS work keep libuv's pool.
+ * @param {number} tries how many reads in a row found nothing
+ * @returns {Promise<void>}
+ */
+function pause(tries) {
+  return new Promise(resolve => {
+    if (tries < TURNS) setImmediate(resolve);
+    else setTimeout(resolve, Math.min(2 ** (tries - TURNS), 20));
+  });
+}
+/** Loop turns a read waits before it waits on a timer. */
+const TURNS = 64;
+
+/**
+ * One general call as an async iterator. Each read asks the call for its next
+ * result; when the call has room for a record, the next record comes from
+ * `records`. While that record is fetched the read waits for it, so a row that
+ * finishes meanwhile comes when the record arrives or the input ends.
+ * The call opens on the first read, so a stream that is never read costs nothing.
+ * @param {(hold: (held: Original[]) => void) => NativeCall | undefined} open opens the call; it may hand over the records the request carries, or open nothing when the signal aborted @param {Source | undefined} records @param {Options} options
  * @returns {import('./index.d.ts').RowStream<unknown>}
  */
-export function stream(client, request, records, signal, name, release) {
-  const rank = name === "rank";
-  /** @type {Iterator<import('./index.d.ts').RecordInput> | AsyncIterator<import('./index.d.ts').RecordInput> | undefined} */
-  let iterator;
-  /** @type {Operation | undefined} */ let operation;
-  /** @type {Event[]} */ const events = [];
-  /** @type {Map<number, {item: import('./index.d.ts').RecordInput, idBigInt: boolean}>} */ const originals = new Map();
-  /** @type {(() => void) | undefined} */ let wake;
-  /** @type {(() => void) | undefined} */ let completed;
-  /** @type {Promise<void> | undefined} */ let completion;
+export function stream(open, records, {signal, release, result = value => value, kept = false}) {
+  /** @type {NativeCall | undefined} */ let call;
+  /** @type {Iterator<unknown> | AsyncIterator<unknown> | undefined} */ let iterator;
+  /** @type {Pull | undefined} */ let pull;
+  /** @type {Map<number, Original>} */ const originals = new Map();
+  /** @type {Map<number, Original>} */ const failed = new Map();
+  let position = 0, freed = 0, idle = 0, stopped = false, aborted = false, inputEnded = false;
+  /** @type {{error: unknown} | undefined} */ let failure;
   /** @type {Promise<void> | undefined} */ let cleaning;
-  /** @type {Reply | undefined} */ let acknowledgement;
-  let started = false, stopped = false, ended = false, inputEnded = false, position = 0;
-  let reading = false, pulling = false, submitted = 0;
-  // Rank publishes after input closes (contract_driver/execute.rs::rank), so
-  // its pending pull owns no output that could keep Node alive.
-  const outputPending = () => name !== "rank" && submitted > 0;
-  let failed = false;
-  /** @type {unknown} */ let failure;
-  const notify = () => { wake?.(); wake = undefined; };
-  /** @param {unknown} error */
-  const fail = error => { if (!failed && !stopped) { failed = true; failure = error; } stopped = true; operation?.cancel(); notify(); void cleanup(); };
-  const abort = () => {
-    try { loadNative().rejectCancellation(); }
-    catch (error) { const native = nativeError(error); fail(new CancelledError({ code: native.code, message: native.message }, { cause: signal?.reason })); }
+  /** @type {() => void} */ let interrupt = () => {};
+  const interrupted = new Promise(resolve => { interrupt = () => { resolve(undefined); }; });
+  // Another read, a return or an abort may stop the stream while this one waits.
+  const isStopped = () => stopped;
+
+  /** @param {unknown} value @returns {number | undefined} */
+  const at = value => value !== null && typeof value === "object" && "position" in value && typeof value.position === "number" ? value.position : undefined;
+  /**
+   * The row with the record at its position, which it takes; undefined for a filter's failed row,
+   * whose record waits for the error.
+   * @param {unknown} value @returns {{value: unknown} | undefined}
+   */
+  const take = value => {
+    const where = at(value);
+    const original = where === undefined ? undefined : originals.get(where);
+    if (where !== undefined) originals.delete(where);
+    if (kept && where !== undefined && /** @type {{status?: unknown}} */(value).status === "failed") {
+      if (original) failed.set(where, original);
+      return undefined;
+    }
+    return {value: result(value, original)};
   };
-  function cleanup() {
+  /** @param {unknown[]} rows */
+  const failedRows = rows => /** @type {FailedRow[]} */(rows.map(row => {
+    const where = at(row);
+    return result(row, where === undefined ? undefined : failed.get(where) ?? originals.get(where));
+  }));
+
+  function cancelled() {
+    try { return layerError("local.cancelled"); }
+    catch (error) {
+      const core = /** @type {import('./bridge.js').ThinkThenError} */(error);
+      return new CancelledError({code: core.code, message: core.message}, {cause: signal?.reason});
+    }
+  }
+  function onAbort() {
+    if (stopped) return;
+    aborted = true;
+    failure = {error: cancelled()};
+    void stop();
+  }
+  /** Stop the call, free it, and return the source once. */
+  function stop() {
     if (cleaning) return cleaning;
     stopped = true;
-    signal?.removeEventListener("abort", abort);
-    operation?.reference();
-    operation?.cancel();
-    acknowledgement?.("", false); acknowledgement = undefined;
-    for (const event of events.splice(0)) event.reply("", false);
-    notify();
-    // Start iterator return immediately, independently of an outstanding next.
-    const returned = Promise.resolve().then(async () => {
-      if (!inputEnded && iterator?.return) await iterator.return();
-    });
-    // A generator queues return behind next. Abort still requests its return,
-    // but only joins native completion; observe a late source rejection.
-    void returned.catch(() => {});
+    interrupt();
+    signal?.removeEventListener("abort", onAbort);
+    call?.cancel();
+    // A generator answers return only after its pending next; abort does not wait for it.
+    const returned = Promise.resolve().then(async () => { if (!inputEnded && iterator?.return) await iterator.return(); });
+    returned.catch(() => {});
     cleaning = (async () => {
-      try { await Promise.all([signal?.aborted ? undefined : returned, completion]); }
-      catch (error) { if (!failed) { failed = true; failure = error; } }
-      finally { operation?.unreference(); operation?.close(); operation = undefined; iterator = undefined; originals.clear(); await release(); }
+      try { call?.close(); await (aborted ? undefined : returned); }
+      catch (error) { failure ??= {error}; }
+      finally { iterator = undefined; pull = undefined; originals.clear(); failed.clear(); await release(); }
     })();
     return cleaning;
   }
-  /** @type {import('./bridge.js').Callback} */
-  const callback = (error, kind, data, reply) => {
-    if (kind === "done") {
-      ended = true;
-      if (data && !stopped) { failed = true; failure = engineError(/** @type {unknown} */(JSON.parse(data)), name); }
-      reply("", false); completed?.(); notify(); return;
-    }
-    if (error) { reply("", false); fail(nativeError(error)); return; }
-    if (stopped) { reply("", false); return; }
-    if (kind === "row") {
-      try { events.push({packet: packet(data), reply}); submitted--; notify(); }
-      catch (error) { reply("", false); fail(error); }
-      return;
-    }
-    pulling = true;
-    void (async () => {
+  function startPull() {
+    /** @type {Pull} */
+    const fetching = {rejected: false, promise: Promise.resolve()};
+    fetching.promise = (async () => {
       try {
-        iterator ??= Symbol.asyncIterator in records ? records[Symbol.asyncIterator]() : records[Symbol.iterator]();
-        if (!outputPending()) operation?.unreference();
-        const item = await iterator.next();
-        pulling = false;
-        if (!isStopped() && reading) operation?.reference();
-        if (isStopped() || item.done) { inputEnded ||= item.done === true; reply("", false); return; }
-        submitted++;
-        const original = {item: item.value, idBigInt: false};
-        originals.set(++position, original);
-        try {
-          const encoded = typeof item.value === "string" ? {data: item.value} : encodeRecord(item.value);
-          if (encoded.missing) reply(encoded.data, false, false, "", "", true);
-          else if (encoded.idKind === undefined) reply(encoded.data, typeof item.value === "string");
-          else { original.idBigInt = true; reply(encoded.data, false, false, encoded.idKind, encoded.idValue); }
-        }
-        catch { reply("", false, true); }
-      } catch (error) { pulling = false; reply("", false); fail(error); }
+        const source = /** @type {Source} */(records);
+        iterator ??= Symbol.asyncIterator in source ? source[Symbol.asyncIterator]() : source[Symbol.iterator]();
+        fetching.value = await iterator.next();
+      } catch (error) { fetching.rejected = true; fetching.error = error; }
     })();
-  };
-  function isStopped() { return stopped; }
-  function start() {
-    started = true;
-    if (signal?.aborted) { abort(); return; }
-    signal?.addEventListener("abort", abort, { once: true });
-    completion = new Promise(resolve => { completed = resolve; });
-    try {
-      const finite = !rank && !isProxy(records) && Array.isArray(records) && Object.getPrototypeOf(records) === Array.prototype
-        && !Object.hasOwn(records, Symbol.iterator) && !(Symbol.asyncIterator in records);
-      operation = finite ? client.startFinite(request, callback) : client.start(request, callback);
-    } catch (error) { completed?.(); fail(nativeError(error)); }
+    return fetching;
+  }
+  /** Take the records the request carries, at positions 1, 2, ..., in place of the source. @param {Original[]} held */
+  function hold(held) {
+    for (const original of held) originals.set(++position, original);
+    records = undefined;
+  }
+  /** Send the fetched record, or end input. @param {NativeCall} open @param {Pull} fetched */
+  function feed(open, fetched) {
+    pull = undefined;
+    if (fetched.rejected) throw fetched.error;
+    if (fetched.value?.done) { inputEnded = true; open.endInput(); return; }
+    const item = /** @type {RecordInput} */(fetched.value?.value);
+    const {text, isText, exactId} = encodeRecord(item);
+    originals.set(++position, {item, exactId});
+    try { open.send(text, isText); } catch (error) { throw nativeError(error); }
+  }
+  /** @returns {Promise<{value: unknown} | undefined>} */
+  async function advance() {
+    if (!call) {
+      if (signal?.aborted) { onAbort(); return undefined; }
+      try { call = open(hold); } catch (error) { throw nativeError(error); }
+      // No call opened: the signal aborted while the records were read.
+      if (!call) { onAbort(); return undefined; }
+      signal?.addEventListener("abort", onAbort, {once: true});
+    }
+    for (;;) {
+      if (isStopped()) return undefined;
+      if (pull) {
+        // Nothing waits on Node's pool meanwhile, so a source that never answers lets Node exit.
+        const fetching = pull;
+        await Promise.race([fetching.promise, interrupted]);
+        if (!isStopped()) feed(call, fetching);
+        continue;
+      }
+      /** @type {string | null} */ let step;
+      try { step = call.receiveNow(); }
+      catch (error) { throw nativeError(error, failedRows); }
+      // A row takes its own record first, since the count of settled records includes it.
+      const row = step === null || step === "end" || step === "input" ? undefined : take(parse(step));
+      for (const settled = call.settled(); freed < settled; freed++) originals.delete(freed + 1);
+      if (step === null) { await Promise.race([pause(idle++), interrupted]); continue; }
+      idle = 0;
+      if (isStopped()) continue;
+      if (step === "end") return undefined;
+      if (step === "input") {
+        if (records === undefined) { inputEnded = true; call.endInput(); }
+        else pull = startPull();
+        continue;
+      }
+      if (row) return row;
+    }
   }
   async function next() {
-    reading = true;
-    if (!started && !stopped) start();
-    if (!stopped && !ended) {
-      if (pulling && !outputPending()) operation?.unreference();
-      else operation?.reference();
-    }
-    acknowledgement?.("", false); acknowledgement = undefined;
-    for (;;) {
-      if (stopped || ended && events.length === 0) {
-        reading = false;
-        await cleanup();
-        if (failed) { failed = false; throw failure; }
-        return {done: true, value: undefined};
+    if (!stopped) {
+      try {
+        const read = await advance();
+        if (read) return {done: false, value: read.value};
+      } catch (error) {
+        if (!isStopped()) failure = {error};
       }
-      const event = events.shift();
-      if (event) {
-        acknowledgement = event.reply;
-        reading = false;
-        operation?.unreference();
-        const original = originals.get(event.packet.position);
-        const row = original?.idBigInt && event.packet.id.value !== undefined
-          ? /** @type {Row} */({...event.packet.row, id: BigInt(event.packet.id.value)}) : event.packet.row;
-        const item = original?.item;
-        originals.delete(event.packet.position);
-        return { done: false, value: project(row, event.packet.canonical, item) };
-      }
-      await new Promise(resolve => { wake = () => { resolve(undefined); }; });
     }
+    await stop();
+    const thrown = failure;
+    failure = undefined;
+    if (thrown) throw thrown.error;
+    return DONE;
   }
-  let queue = Promise.resolve();
-  const result = {
-    [Symbol.asyncIterator]() { return this; },
+  // Reads run one at a time, in the order they were asked for.
+  /** @type {Promise<unknown>} */ let queue = Promise.resolve();
+  const iterable = {
+    [Symbol.asyncIterator]() { return iterable; },
     next() {
       const pending = queue.then(next);
-      queue = pending.then(() => {}, () => {});
+      queue = pending.catch(() => {});
       return pending;
     },
-    async return() { await cleanup(); return {done: true, value: undefined}; },
-    async [Symbol.asyncDispose]() { await result.return(); },
-    async toArray() { const rows = []; for await (const row of result) rows.push(row); return rows; },
+    async return() { await stop(); return DONE; },
+    async [Symbol.asyncDispose]() { await iterable.return(); },
+    async toArray() { const rows = []; for await (const row of iterable) rows.push(row); return rows; },
   };
-  return result;
+  return /** @type {import('./index.d.ts').RowStream<unknown>} */(/** @type {unknown} */(iterable));
 }

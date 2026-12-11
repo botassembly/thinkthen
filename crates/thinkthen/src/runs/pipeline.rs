@@ -4,7 +4,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::process::{Command, ExitStatus, Stdio};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::Duration;
 
 use crate::core::local;
@@ -39,13 +39,14 @@ pub(crate) enum RunCompletion {
     Cancelled,
 }
 
-struct State {
+struct State<'a> {
     cancel: Cancel,
     caller: Cancel,
+    table: &'a crate::BackendTable,
     failure: Mutex<Option<RunCompletion>>,
     record_failure: Mutex<Option<Error>>,
 }
-impl State {
+impl State<'_> {
     fn fail(&self, failure: RunCompletion) {
         if let Ok(mut first) = self.failure.lock()
             && first.is_none()
@@ -75,6 +76,7 @@ pub(crate) fn execute(
     let state = State {
         cancel: Cancel::default(),
         caller: cancel,
+        table: &client.table,
         failure: Mutex::new(None),
         record_failure: Mutex::new(None),
     };
@@ -158,7 +160,7 @@ pub(crate) fn execute(
     }
 }
 
-fn forward(input: Input, output: Output, state: &State) {
+fn forward(input: Input, output: Output, state: &State<'_>) {
     while !state.cancel.is_cancelled() {
         match input.recv_timeout(POLL) {
             Ok(Ok(line)) if line.trim().is_empty() => {}
@@ -182,7 +184,7 @@ fn function(
     client: &Engine,
     input: Input,
     output: Output,
-    state: &State,
+    state: &State<'_>,
     final_step: bool,
     consume_filter: bool,
 ) {
@@ -294,7 +296,7 @@ fn function(
             None => {}
         }
     }
-    call.cancel();
+    call.cancellation().cancel();
 }
 
 /// The admitted original item on a terminal row, as one JSON value.
@@ -322,7 +324,7 @@ fn shell(
     final_step: bool,
     input: Input,
     output: Output,
-    state: &State,
+    state: &State<'_>,
 ) {
     let Some(program) = args.first() else {
         return;
@@ -333,7 +335,7 @@ fn shell(
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit());
-    for key in crate::backend::BackendTable::default().key_variables() {
+    for key in state.table.key_variables() {
         if !env.iter().any(|name| name == key) {
             command.env_remove(key);
         }
@@ -444,19 +446,10 @@ fn shell(
     });
 }
 
-fn send(output: &Output, mut line: String, state: &State) -> bool {
-    while !state.cancel.is_cancelled() {
-        match output.try_send(Ok(line)) {
-            Ok(()) => return true,
-            Err(TrySendError::Full(Ok(value))) => {
-                line = value;
-                std::thread::park_timeout(POLL);
-            }
-            Err(TrySendError::Disconnected(_)) => return false,
-            Err(TrySendError::Full(Err(_))) => return false,
-        }
-    }
-    false
+/// Wait for the next stage to take the line. Every stage stops on cancellation
+/// and drops its receiver, which wakes a waiting send at once.
+fn send(output: &Output, line: String, state: &State<'_>) -> bool {
+    !state.cancel.is_cancelled() && output.send(Ok(line)).is_ok()
 }
 
 fn filtered_item(line: &str) -> Option<String> {

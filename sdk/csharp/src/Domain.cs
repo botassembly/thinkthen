@@ -1,3 +1,4 @@
+using System.Reflection;
 using System.Text.Json;
 namespace ThinkThen;
 internal static class Domain
@@ -10,48 +11,39 @@ internal static class Domain
 }
 internal static class Domain<T> where T:struct,Enum
 {
+    // The enum's members in declaration order: reflection keeps metadata order, where
+    // Enum.GetValues sorts by value.
+    internal static readonly T[] Members = typeof(T).GetFields(BindingFlags.Public | BindingFlags.Static)
+        .Select(field => (T)field.GetValue(null)!).ToArray();
+    // The enum's words in declaration order, as a saved question must hold them.
+    internal static readonly string[] Words = Members.Select(member => Domain.Word(member)).ToArray();
     internal static T Read(string word)
     {
-        foreach (var member in Enum.GetValues<T>()) if (Domain.Word(member)==word) return member;
-        throw new UsageException(new(ErrorCode.UsageArgument,$"Enum {typeof(T).Name} has no member for {word}"));
+        foreach (var member in Members) if (Domain.Word(member)==word) return member;
+        throw Errors.Site("usage.question", "answer_label");
+    }
+    // A question written from the enum holds every member in declaration order, so C# can
+    // select it back as the enum; the library words the refusal.
+    internal static string[] Exact(IReadOnlyList<T> values)
+    {
+        ArgumentNullException.ThrowIfNull(values);
+        // A value with no named member is the caller's argument mistake, refused first.
+        foreach (var value in values) _ = Domain.Member(value);
+        if (!values.SequenceEqual(Members)) throw Errors.Site("usage.question", "saved_domain");
+        return Words;
     }
 }
+// A row's text as the library prints it, from the row's saved JSON.
 internal static class ResultText
 {
-    internal static string Leaf(string value) => value.Replace('\r',' ').Replace('\n',' ').Replace('\t',' ');
-    private static string Number(double value)
+    internal static unsafe string Print(IRowValue row)
     {
-        string text=value.ToString("R",System.Globalization.CultureInfo.InvariantCulture);
-        int exponent=text.IndexOf('E');
-        if(exponent<0) return text;
-        string sign=text[0]=='-' ? "-" : "";
-        string mantissa=text[sign.Length..exponent];
-        int point=mantissa.IndexOf('.');
-        int offset=(point<0 ? mantissa.Length : point)+int.Parse(text[(exponent+1)..],System.Globalization.CultureInfo.InvariantCulture);
-        string digits=mantissa.Replace(".","");
-        if(offset<=0) return sign+"0."+new string('0',-offset)+digits;
-        if(offset>=digits.Length) return sign+digits+new string('0',offset-digits.Length);
-        return sign+digits[..offset]+"."+digits[offset..];
-    }
-    internal static string Print(IRowValue row)
-    {
-        if (row is IFailed failed) return $"failed: {Leaf(failed.Error.Code)}: {Leaf(failed.Error.Message)}";
-        if (row.IsUnsure) return "unsure";
-        object? answer=row.OwnAnswer;
-        string Join(System.Collections.IEnumerable values,Func<object,string> print) => string.Join("\t",values.Cast<object>().Select(print));
-        return row.Function switch
-        {
-            Function.Decide or Function.Filter => answer is true ? "true" : "false",
-            Function.Choose => Leaf(Domain.Word(answer!)),
-            Function.Tag => Join((System.Collections.IEnumerable)answer!,value=>Leaf(Domain.Word(value))),
-            Function.Score => Number((double)answer!),
-            Function.Rank => Convert.ToString(answer,System.Globalization.CultureInfo.InvariantCulture)!,
-            Function.Find => answer is TextSpan span ? Leaf(span.Text) : "",
-            Function.Recognize => Join((System.Collections.IEnumerable)answer!,value=> { var entity=(Entity)value; return $"{Leaf(entity.Kind)}: {Leaf(entity.Text)} ({entity.Mention.Span.SavedStart}..{entity.Mention.Span.SavedEnd})"; }),
-            Function.Relate => Join((System.Collections.IEnumerable)answer!,value=> { var relation=(FoundRelation)value; return $"{Leaf(relation.Source.Text)} --{Leaf(relation.Relation)}--> {Leaf(relation.Target.Text)}"; }),
-            Function.Annotate => string.Join("\t",((IAnnotations)answer!).Entries.OrderBy(pair=>pair.Key,QuestionNameOrder.Instance).Select(pair=>$"{Leaf(pair.Key)}={Print((IRowValue)pair.Value)}")),
-            _ => throw Json.Abi()
-        };
+        using var saved=new MemoryStream();
+        using(var writer=new Utf8JsonWriter(saved)) { if(row.Canonical.ValueKind!=JsonValueKind.Undefined) row.Canonical.WriteTo(writer); else RowJson.Write(writer,row); }
+        Native.Require();
+        var text=default(Buffer); var error=default(Buffer);
+        fixed(byte* data=saved.GetBuffer()) { if(Native.RowString(data,(nuint)saved.Length,ref text,ref error)!=Native.Ok) throw Errors.From(Native.Take(ref error)); }
+        return System.Text.Encoding.UTF8.GetString(Native.Take(ref text));
     }
 }
 

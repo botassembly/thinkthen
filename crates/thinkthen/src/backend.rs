@@ -4,6 +4,9 @@ use std::fmt;
 
 use crate::core::{Adapter, Error, ErrorKind};
 
+const SYSTEMONE_KEY: &str = "THINKTHEN_API_KEY";
+const OPENAI_KEY: &str = "OPENAI_API_KEY";
+
 pub(crate) const DEFAULT_BACKEND: &str = crate::BackendName::SystemOne.as_str();
 
 /// An API key. Its `Debug` form shows nothing of it.
@@ -53,20 +56,22 @@ pub(crate) struct BackendEntry {
     address: String,
     address_variables: &'static [&'static str],
     key_variable: String,
+    configured: bool,
     default_model: String,
     limits: crate::Limits,
+    price: Option<crate::BackendPrice>,
+    images: Option<bool>,
 }
 
 impl BackendEntry {
     /// Describe a named backend without resolving credentials.
     #[must_use]
-    pub(crate) fn new(
+    fn new(
         name: impl Into<String>,
         adapter: Adapter,
         address: impl Into<String>,
         key_variable: impl Into<String>,
         default_model: impl Into<String>,
-        limits: crate::Limits,
     ) -> Self {
         Self {
             name: name.into(),
@@ -74,8 +79,42 @@ impl BackendEntry {
             address: address.into(),
             address_variables: &[],
             key_variable: key_variable.into(),
+            configured: false,
             default_model: default_model.into(),
-            limits,
+            limits: limits(Some(adapter)),
+            price: None,
+            images: None,
+        }
+    }
+    pub(crate) fn configured(
+        name: String,
+        adapter: Adapter,
+        address: String,
+        key_variable: String,
+        model: String,
+        price: Option<crate::BackendPrice>,
+        images: Option<bool>,
+    ) -> Self {
+        let mut entry = Self::new(name, adapter, address, key_variable, model);
+        entry.price = price;
+        entry.images = images;
+        entry.configured = true;
+        entry
+    }
+
+    /// Replace the built-in per-request token charge when the file sets one.
+    pub(crate) fn request_tokens(mut self, tokens: Option<usize>) -> Self {
+        if tokens.is_some() {
+            self.limits.request_tokens = tokens;
+        }
+        self
+    }
+
+    fn format(&self) -> crate::BackendName {
+        match self.adapter {
+            Some(Adapter::SystemOne) => crate::BackendName::SystemOne,
+            Some(Adapter::OpenAi) => crate::BackendName::OpenAi,
+            None => crate::BackendName::Stub,
         }
     }
 }
@@ -84,36 +123,26 @@ impl BackendEntry {
 #[derive(Debug, Clone)]
 pub(crate) struct BackendTable {
     entries: Vec<BackendEntry>,
+    default: String,
+    retry: Option<crate::Retry>,
 }
 
 impl Default for BackendTable {
-    #[expect(clippy::expect_used, reason = "built-in bounds are nonzero constants")]
     fn default() -> Self {
-        use std::num::NonZeroUsize;
-        let limits = crate::Limits {
-            request_bytes: NonZeroUsize::new(96_000).expect("nonzero"),
-            questions: None,
-            options: NonZeroUsize::new(255),
-        };
         let mut systemone = BackendEntry::new(
             DEFAULT_BACKEND,
             Adapter::SystemOne,
             "https://api.typesafe.ai/v1",
-            "THINKTHEN_API_KEY",
-            "jev-1.13.0",
-            limits,
+            SYSTEMONE_KEY,
+            "jev-1.14.0",
         );
         systemone.address_variables = &["THINKTHEN_URL", "THINKTHEN_BASE_URL"];
         let mut openai = BackendEntry::new(
             crate::BackendName::OpenAi.as_str(),
             Adapter::OpenAi,
             "https://api.openai.com/v1",
-            "OPENAI_API_KEY",
+            OPENAI_KEY,
             "gpt-6-luna",
-            crate::Limits {
-                questions: NonZeroUsize::new(400),
-                ..limits
-            },
         );
         openai.address_variables = &["OPENAI_BASE_URL"];
         let stub = BackendEntry {
@@ -122,12 +151,36 @@ impl Default for BackendTable {
             address: "stub".to_owned(),
             address_variables: &[],
             key_variable: String::new(),
+            configured: false,
             default_model: "stub".to_owned(),
-            limits,
+            limits: limits(None),
+            price: None,
+            images: None,
         };
         Self {
             entries: vec![systemone, openai, stub],
+            default: DEFAULT_BACKEND.to_owned(),
+            retry: None,
         }
+    }
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "the built-in request limit is a nonzero constant"
+)]
+fn limits(adapter: Option<Adapter>) -> crate::Limits {
+    use std::num::NonZeroUsize;
+    crate::Limits {
+        request_bytes: NonZeroUsize::new(96_000).expect("nonzero"),
+        questions: if adapter == Some(Adapter::OpenAi) {
+            NonZeroUsize::new(400)
+        } else {
+            None
+        },
+        options: NonZeroUsize::new(255),
+        // Measured on Jev 1.14 for ticket 0875; see `sdlc/planning/jev-ledger.md`.
+        request_tokens: (adapter == Some(Adapter::SystemOne)).then_some(260),
     }
 }
 
@@ -144,12 +197,67 @@ impl crate::BackendName {
 }
 
 impl BackendTable {
-    #[cfg(feature = "command")]
-    pub(crate) fn key_variables(&self) -> impl Iterator<Item = &str> {
-        self.entries
+    pub(crate) fn insert(&mut self, mut entry: BackendEntry) {
+        if let Some(previous) = self.entries.iter_mut().find(|old| old.name == entry.name) {
+            if previous.adapter == entry.adapter {
+                entry.address_variables = previous.address_variables;
+            }
+            *previous = entry;
+        } else {
+            self.entries.push(entry);
+        }
+    }
+
+    /// A built-in remote route's format, address, key variable and model.
+    pub(crate) fn built_in(&self, name: &str) -> Option<(Adapter, &str, &str, &str)> {
+        let entry = self
+            .entries
             .iter()
-            .map(|entry| entry.key_variable.as_str())
-            .filter(|name| !name.is_empty())
+            .find(|entry| entry.name == name && !entry.configured)?;
+        Some((
+            entry.adapter?,
+            &entry.address,
+            &entry.key_variable,
+            &entry.default_model,
+        ))
+    }
+
+    pub(crate) fn set_default(&mut self, name: String) -> Result<(), Error> {
+        self.entry(&name)?;
+        self.default = name;
+        Ok(())
+    }
+
+    pub(crate) fn default_name(&self) -> &str {
+        &self.default
+    }
+
+    /// The configuration file's retry policy for clients that set none.
+    pub(crate) const fn retry(&self) -> Option<crate::Retry> {
+        self.retry
+    }
+
+    pub(crate) fn set_retry(&mut self, retry: crate::Retry) {
+        self.retry = Some(retry);
+    }
+
+    pub(crate) fn format(&self, name: &str) -> Result<crate::BackendName, Error> {
+        self.entry(name).map(BackendEntry::format)
+    }
+
+    pub(crate) fn key_variables(&self) -> impl Iterator<Item = &str> {
+        [SYSTEMONE_KEY, OPENAI_KEY].into_iter().chain(
+            self.entries
+                .iter()
+                .filter(|entry| entry.configured)
+                .map(|entry| entry.key_variable.as_str()),
+        )
+    }
+
+    /// The configured price and model of one named backend.
+    pub(crate) fn priced(&self, name: &str) -> Result<(Option<crate::BackendPrice>, &str), Error> {
+        self.entry(name)
+            .map(|entry| (entry.price, entry.default_model.as_str()))
     }
 
     pub(crate) fn resolve_route(
@@ -169,8 +277,9 @@ impl BackendTable {
                         .iter()
                         .find_map(|name| variable(name))
                 })
+                .map(|address| validate_url(&address).map(|_| address))
+                .transpose()?
                 .unwrap_or_else(|| entry.address.clone());
-            validate_url(&base)?;
             Some(Remote {
                 base,
                 key: None,
@@ -181,10 +290,12 @@ impl BackendTable {
         };
         Ok(Backend {
             name: entry.name.clone(),
-            backend_name: name.parse()?,
+            backend_name: entry.format(),
             remote,
             model: model.to_owned(),
             limits: entry.limits,
+            price: entry.price,
+            images: entry.images,
         })
     }
 
@@ -216,18 +327,32 @@ impl BackendTable {
         Ok(())
     }
 
-    /// Select a backend and effective model without resolving credentials or addresses.
-    ///
-    /// # Errors
-    /// Returns a usage error if the backend name is unknown.
-    #[cfg(feature = "native")]
-    pub(crate) fn selection<'a>(
+    pub(crate) fn environment_model(
+        &self,
+        name: &str,
+        variable: &impl Fn(&str) -> Option<String>,
+    ) -> Result<Option<String>, Error> {
+        Ok(if self.entry(name)?.configured {
+            variable("THINKTHEN_MODEL")
+        } else {
+            None
+        })
+    }
+
+    #[cfg(feature = "layer")]
+    pub(crate) fn model<'a>(
         &'a self,
         name: &str,
         model: Option<&'a str>,
-    ) -> Result<(&'a str, &'a str), Error> {
-        let (entry, model) = self.selected(name, model)?;
-        Ok((&entry.name, model))
+    ) -> Result<&'a str, Error> {
+        self.selected(name, model).map(|(_, model)| model)
+    }
+
+    fn entry(&self, name: &str) -> Result<&BackendEntry, Error> {
+        self.entries
+            .iter()
+            .find(|entry| entry.name == name)
+            .ok_or_else(|| crate::BackendName::unknown(name))
     }
 
     fn selected<'a>(
@@ -235,20 +360,7 @@ impl BackendTable {
         name: &str,
         model: Option<&'a str>,
     ) -> Result<(&'a BackendEntry, &'a str), Error> {
-        let entry = self
-            .entries
-            .iter()
-            .find(|entry| entry.name == name)
-            .ok_or_else(|| {
-                Error::new(
-                    ErrorKind::Backend,
-                    crate::core::diagnostic::requirement(
-                        "backend",
-                        "a name in the backend table",
-                        "an unknown name (contents redacted)",
-                    ),
-                )
-            })?;
+        let entry = self.entry(name)?;
         let model = if entry.adapter.is_none() {
             &entry.default_model
         } else {
@@ -266,6 +378,8 @@ pub(crate) struct Backend {
     remote: Option<Remote>,
     model: String,
     limits: crate::Limits,
+    price: Option<crate::BackendPrice>,
+    images: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -305,12 +419,34 @@ impl Backend {
         &self.model
     }
 
+    pub(crate) fn price(&self) -> Option<crate::BackendPrice> {
+        self.price
+    }
+
     pub(crate) fn name(&self) -> &str {
         &self.name
     }
     pub(crate) fn limits(&self) -> crate::Limits {
         self.limits
     }
+    pub(crate) fn check_image(&self) -> Result<(), Error> {
+        if self
+            .remote
+            .as_ref()
+            .is_some_and(|remote| remote.adapter.accepts_images(&self.model, self.images))
+        {
+            Ok(())
+        } else {
+            Err(Error::from_contract(
+                crate::Code::RecordInvalid,
+                format!(
+                    "the {} backend does not accept image evidence with the selected model",
+                    self.name
+                ),
+            ))
+        }
+    }
+
     pub(crate) fn wire_adapter(&self) -> Adapter {
         self.remote
             .as_ref()

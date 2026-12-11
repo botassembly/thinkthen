@@ -7,13 +7,15 @@ from testing import child_environment
 
 surface, consumer, extension = sys.argv[1:]
 if surface == 'duckdb':
+    # A failed row's code comes from the host as text; a statement's error is named here.
     statements = ["SET thinkthen_backend='stub'",
-                  "SELECT * FROM thinkthen_decide((SELECT NULL::VARCHAR AS record),'Ready?')",
+                  "SELECT * FROM thinkthen_decide((SELECT 'x' AS record),'Ready?',threshold := 'high')",
                   'SET thinkthen_max_retries=4']
     commands = statements
 elif surface == 'sqlite':
+    # A failed row's code comes from the host as text; a statement's error is named here.
     statements = ["SELECT thinkthen_set('backend','stub')",
-                  "SELECT * FROM thinkthen_decide('SELECT NULL AS record','Ready?')",
+                  "SELECT * FROM thinkthen_decide('SELECT ''x'' AS record','Ready?') WHERE threshold = 'high'",
                   "SELECT thinkthen_set('max_retries',4)"]
     commands = [dict(sql=statement, parameters=[]) for statement in statements]
 else:

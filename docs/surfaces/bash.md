@@ -405,11 +405,18 @@ decide and filter take `--yes-means` and `--no-means`. choose, tag, score and ra
 
 ## Records and fields
 
-A record is a piece of text or a JSON value. `--from` says how a file is cut into records:
+A record can hold text, a JSON value, or an image. `--from` says how a file is cut into records:
 
 - `--from text`: the whole file is one record.
 - `--from lines`: each line that is not blank is one record.
 - `--from jsonl`: each line is one JSON value.
+- `--from image`: each positional PNG or JPEG file or URL is one image record.
+
+Use images with decide, choose, tag or score on the System One backend. Jev 1.13 and 1.14 accept images; a backend in your configuration file accepts them when it sets `"images": true`. Each image may be up to 16 MiB. TypeSafe also requires each side to be between 280 and 1568 pixels. For a URL, ThinkThen downloads the image over HTTPS before sending it to Jev. HTTP is accepted for loopback URLs. The download does not send the backend key or follow redirects.
+
+For example, run `thinkthen decide 'Is there a red square?' --from image --model jev-1.14.0 square.png`.
+
+Use `Image::new` and `Record::image` to pass image bytes from Rust. A canonical JSON request can also contain `image_records`, an array of standard padded base64 file contents. Those images are evaluated after any initial JSON records.
 
 A file named `.jsonl` is read as JSON Lines. Otherwise filter, rank and annotate read lines, and every other function reads the whole file as one text. Say `--from` whenever a pipe's format matters. With no file, the command reads standard input.
 
@@ -501,7 +508,7 @@ thinkthen decide 'Does the customer request a refund?' \
   --text 'Please refund my order.' --usage
 ```
 
-`--usage` prints one line of JSON on standard error when the command ends: attempts, retries, bytes sent, and tokens in and out as the service reported them. Standard output is unchanged.
+`--usage` prints one line of JSON on standard error when the command ends: attempts, retries, bytes sent, and tokens in and out as the service reported them, and `cost` in dollars when the backend has a price in the [configuration file](https://thinkthen.dev/configuration/), or `null` when the command sent to backends with different prices. Standard output is unchanged.
 
 ## Cancel
 
@@ -532,37 +539,191 @@ Every message on standard error starts with `thinkthen:` and a code, such as `th
 
 Under `set -o pipefail`, a pipeline returns the command's exit code even when `jq` or `while` comes after it.
 
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 crate’s command source](https://static.crates.io/crates/thinkthen/thinkthen-0.1.2.crate). Every result now prints, `--check` turns the answer into the exit code, and several options have new names. That release already has `--field` and `--backend`.
-
-| 0.1 | Now |
-| --- | --- |
-| `--true`, `--false` | `--yes-means`, `--no-means` |
-| `--threshold 0.2:0.8` | `--low 0.2 --high 0.8` |
-| `--lines` | `--from lines` |
-| `--details` on a plain call | `--json` |
-| `--option billing`, `--option 'billing=charges'` | `--choice billing`, and `--describe 'billing=charges'` |
-| `--label 'billing=charges'` | `--label billing`, and `--describe 'billing=charges'` |
-| find picked one record out of many | find picks one line inside each record. Send the candidates as one record, one per line |
-| Answers were cached between runs | Each run asks the service again. Save the rows to reuse them |
-
 ## Check saved answers against labels
+
+[Current audit arguments and flags](https://thinkthen.dev/reference/options/#audit).
 
 `thinkthen audit` grades rows you have saved against labels you trust. It reads no key and calls no model.
 
 ```bash
 thinkthen decide 'Does the customer request a refund?' messages.jsonl \
-  --field /text --json > outcomes.jsonl
+  --field /text --json --save-run run.json \
+  --question-meaning 'The customer requests a refund.' > outcomes.jsonl
+
+thinkthen review export outcomes.jsonl --manifest run.json --output review.csv
+# Fill the reviewed_answer column, then save the sheet.
+thinkthen review import review.csv --manifest run.json --output labels.jsonl
 
 thinkthen audit outcomes.jsonl --manifest run.json --key labels.jsonl
 ```
 
-`run.json` names the question, the backend, the model and every record `id` you expected. `labels.jsonl` holds one label per line, such as `{"case_id":"a1","question_identity":"...","gold":true}`. The `question_identity` is in each saved row's `source`.
+Use a new path for each output, and choose `review.xlsx` for an Excel workbook. The sheet shows records, statuses and model answers. Fill only `reviewed_answer`, leaving it blank for records you haven't reviewed. Use `true` or `false` for decide and filter, the option label for choose, and a JSON span such as `{"start":0,"end":12}` or `null` for find. Find offsets follow the saved run's convention. The command line saves zero-based Unicode code point offsets with the end excluded.
 
-audit prints one JSON report: how many answers were right, how many records were not sure, failed or missing, and how the probabilities compare with the labels in ten bins. Not sure, failed and missing stay separate counts and are never scored as "no". It works on saved decide, choose and find rows. A poor score still exits 0, because the audit itself worked.
+`--save-run` writes the function, exact question and bar, backend, model, and expected record IDs. It works with all ten functions and single-function toolbox entries. For repeated runs, give the records stable JSON `id` values. A record without an ID gets its input position when saving a run, so reuse those IDs only with the same record order.
+
+Keep `--question-meaning` the same when you rephrase the same question. The reviewed labels then grade each wording, bar and model for that question. The default meaning is the question text. The labels are JSON Lines, with one record ID, question key, and answer per line. Older manifests and their exact execution keys still work.
+
+When you already know the answers, `thinkthen review labels` writes the label file without a run or a sheet. It reads one `{"id": 7, "answer": true}` line per record, with answers in the same forms as the sheet's, and takes the question as JSON and `--question-meaning` as for a run:
+
+```bash
+thinkthen review labels answers.jsonl --output labels.jsonl \
+  --question '{"function": "decide", "question": "Does the customer request a refund?"}' \
+  --question-meaning 'The customer requests a refund.'
+```
+
+Audit prints one JSON report with counts of correct, wrong, not sure, failed and missing results, plus probability calibration. It grades decide, filter, choose and find. A poor score still exits 0 because the audit itself worked.
+
+The three fitting examples use one [BANKING77 fixture](https://github.com/botassembly/thinkthen/tree/main/site/examples/audit-fitting). From a checkout, run them in `site/examples/audit-fitting`. The fixture contains 32 saved answers to an ATM question, with 16 messages reserved for checking the fit.
+
+### Fit a threshold on reviewed answers
+
+Fit a bar for the saved ATM question. The report recommends 0.75. It answers all 16 held-out messages correctly, up from 8 at the current bar of 0.50.
+
+```bash
+thinkthen audit current.jsonl --manifest current-run.json \
+  --key current-labels.jsonl --fit-threshold \
+  --holdout held-out.json
+```
+
+Supply held-out IDs as a JSON array. Without that file, audit uses a seeded split and holds out a fifth of the groups, rounded up. By default each case is its own group. Use a JSON Pointer such as `--group-by /item/document_id` to keep related cases together, and `--seed` to choose a repeatable assignment. The group field must be present for each reviewed case.
+
+Audit fits one model and question at a time. It tries cuts from 0.01 to 1.00 in steps of 0.01 and chooses by training balanced accuracy, then accuracy, then proximity to 0.5. Use `--fit-band --max-error 0.05` with decide to find the band that answers the most training cases with at most 5% wrong among the answers. Alternatively, `--fit-band --min-coverage 0.9` requires answers on at least 90% of reviewed training cases. Ties favor fewer errors, then cuts nearer 0.5. Held-out scores show the default, saved and fitted thresholds. Audit recommends the fit only when the lower bound of the paired 95% held-out interval for balanced accuracy is above zero. The interval draws whole groups, so with fewer than six held-out groups audit recommends `too_few_groups` instead: on so few groups, a gain in every one of them comes by chance too often to count.
+
+Every fit reports the saved model identifier. Use a pinned model when collecting answers. A moving name such as `jev-latest` requires an explicit `--allow-alias`.
+
+For decide and filter, a saved probability can be scored at the new bar. Missing probabilities and predictions that still land in the not-sure range count as incorrect. For choose, fitting measures whether the bar accepts correct winners and rejects incorrect winners. Only cases with a saved winner can be scored, so use a low bar when collecting choose results for a fit.
+
+### Compare wordings on reviewed answers
+
+Compare the ATM wording with a shorter version on the same messages. The shorter wording answers all 16 held-out messages correctly, up from 8, so `recommended_wording` is 1. The current wording is index 0.
+
+```bash
+thinkthen audit current.jsonl --manifest current-run.json \
+  --key current-labels.jsonl --holdout held-out.json \
+  --compare-wording rewrite.jsonl rewrite-run.json
+```
+
+Repeat `--compare-wording` to score more candidates. Use decide, filter or choose runs of the same records with the same model, input fields and thresholds. For choose, keep the option labels the same. Use runs with the same `--question-meaning` and one label file for that meaning. For older manifests, supply the current wording's key and ensure the reviewed answers apply to every wording.
+
+When you supply multiple candidates, audit uses the reviewed cases outside the held-out part to pick a wording by balanced accuracy, then accuracy. The current wording wins a tie. If a candidate wins, audit confirms only that candidate against the current wording on the held-out IDs. Audit counts failed, not-sure and missing predictions as incorrect. The paired 95% bootstrap intervals use 1,000 draws of the same held-out cases for both runs, drawing entire groups when you set `--group-by`. Audit recommends a different wording only when its balanced accuracy gain and the lower bound of that interval are both above zero.
+
+### Fit side questions and reuse the rule
+
+Save typed JSON Lines from [annotate](https://thinkthen.dev/functions/annotate/) with a named main decide question and one or more side decide questions. Use the annotate form's identity in the manifest and the key. The reviewed yes/no answers in the key grade the named main question.
+
+On this fixture, the main question at its fitted bar already answers all 16 held-out messages correctly, so the report recommends dropping the side questions.
+
+```bash
+thinkthen audit form.jsonl --manifest form-run.json \
+  --key form-labels.jsonl --holdout held-out.json \
+  --fit-side-questions main --save-rule fitted.json
+```
+
+This form pairs the ATM question with questions about details such as fees and retained cards. Use a new path for `--save-rule` each time.
+
+Audit reserves a quarter of the remaining training groups, rounded up, as a check part. It clips each probability to the range 0.0001 to 0.9999 and converts it to log odds. It centers and scales the log odds using only training cases with all required probabilities, then fits an L2 logistic regression. Audit chooses its strength on the check part and compares the chosen rule with the main question at its fitted cut on the held-out part. Failed or missing probabilities count as incorrect on the held-out part. The report shows the weights, both held-out scores and the paired gain. Audit recommends using the side questions only when the held-out balanced accuracy gain and its 95% interval's lower bound are above zero.
+
+The rule file records the feature form, the weights and intercept for the clipped log odds, and the identity of the form, backend and model. The weights and intercept already account for the training scale. To apply it to new results, use the same form and model. This example reuses the fixture and writes one prediction for each of its 32 messages.
+
+```bash
+thinkthen audit form.jsonl --apply-side-rule fitted.json \
+  > predictions.jsonl
+```
+
+Each output line contains the original ID and position, the combined probability and the yes/no answer. If a required probability is missing, the answer and probability are both null. Application reads saved results and the rule file offline.
+
+To use a rule on new records as they arrive, give it to decide in place of a question. Decide asks the rule's main and side questions together, one request per batch, and prints one ordinary decide result per record, with the combined answer and probability:
+
+```bash
+thinkthen decide --rule fitted.json new-messages.jsonl --json
+```
+
+Use the backend and model the rule was fitted with; decide refuses another. Each result's `source.question_identity` names the rule, so saved results show which rule answered. A record whose form is missing a required probability fails with that question's error. `--check`, `--text`, `--name` and `--field` work as usual; the rule fixes the bar, so `--threshold`, `--low`, `--high`, `--yes-means` and `--no-means` are refused. Rules saved before the rule file recorded its questions can be applied only to saved results.
+
+### Run a side-question experiment
+
+[Current experiment arguments and flags](https://thinkthen.dev/reference/options/#experiment).
+
+`thinkthen experiment` runs the whole side-question loop from one JSON file, so a coding agent can propose questions, run them and read one report. It asks the main and side questions together through the configured backend, saves the answers, fits the rule and scores it.
+
+```json
+{
+  "main": "refund",
+  "questions": {
+    "refund": {"function": "decide", "question": "Does the customer request a refund?"},
+    "charged_twice": {"function": "decide", "question": "Was the customer charged twice?"},
+    "angry": {"function": "decide", "question": "Is the customer angry?"}
+  },
+  "field": "/text",
+  "records": "messages.jsonl",
+  "labels": "labels.jsonl",
+  "split": {"held_out": [41, 42, 43, 44, 45, 46, 47, 48, 49, 50]},
+  "eval": "audit"
+}
+```
+
+```bash
+thinkthen experiment run refund.json --batch 20 --usage
+# Revise the side questions and run again, then score the held-out part once.
+thinkthen experiment freeze refund.json
+```
+
+- `main` names the decide or choose question the reviewed answers grade. `questions` is an [annotate](https://thinkthen.dev/functions/annotate/) form with one to twenty side questions, each a decide question.
+- `records` is a JSON Lines file whose records have stable `id` values. It must not carry the reviewed answers: a record with a `gold` or `reviewed_answer` member is refused. Paths are relative to the experiment file.
+- `labels` is a label file such as `review import` writes for the main question. Its meaning is the main question's text, or `question_meaning` when the file sets one. [`review labels`](#check-saved-answers-against-labels) writes one straight from a list of answers. `labels` may also be a list of label files, such as `["labels.jsonl", "held-out-labels.jsonl"]`, so the held-out answers can sit in a file of their own that you never open.
+- `split` names held-out IDs, or a `seed` and an optional `group_by` JSON Pointer into each record, as audit's split does. `min_groups`, 6 by default, is the fewest groups a scored part needs before its gain is judged.
+- `eval` is `"audit"` for the built-in fit, or `{"program": ["python3", "score.py"], "env": []}` for your own eval program. The program is stopped after `timeout_ms`, 600000 (ten minutes) by default.
+
+A program can run the experiment through the general call, `thinkthen call REQUEST.json` or a library's own call, without these commands. `{"operation": "labels", "question": {"function": "decide", "question": "Does the customer request a refund?"}, "answers": [{"id": 7, "answer": true}]}` gives the lines `review labels` writes, as a list under `labels`; write them one per line as the label file. Give the plain main question, and `question_meaning` when the experiment file sets one. Then `{"operation": "experiment", "action": "run", "spec": "refund.json"}` runs a step, and `"action": "freeze"` scores the held-out part. A label keyed for another question is refused with the `question_identity` the experiment expected.
+
+`run` asks only the training and check records and reports the check part. `scored_part` names the part every score and the recommendation in `fit` were judged on, and `scored_cases` counts its records. The report shows the main question at its fitted cut, the combined rule, the paired gain and a keep-or-drop recommendation, or `too_few_groups` when the part has fewer groups than `min_groups`. The rule shows each question's weight, and `negligible_weight` lists questions whose weight is smaller than `negligible_cutoff` in either direction, so you can drop them and save their cost. The cutoff is 0.05 unless the experiment file sets `"negligible_weight"`. `wrong` lists the check records the combined rule gets wrong, each with its reviewed answer, the rule's probability, whether the main question alone was right, and every question's `probability` under its name in `answers`, as `rows.jsonl` holds it under `answer`, so you can see what a new side question must tell apart. The report also counts the records asked and reused, names the questions it asked in `asked_questions`, and includes the request and token usage and, when the backend has a price in the [configuration file](https://thinkthen.dev/configuration/), the cost in dollars. For a decide or a choose main question alike, the rule's strength is chosen on the check part, so the check-part scores `run` reports flatter the rule; the held-out score `freeze` reports is the one to trust.
+
+Answers are saved in a folder beside the experiment file, named for the file without its extension: `refund.json` saves in `refund.experiment`. When you revise the list, a later run reuses each saved answer to a question whose wording, backend and model are unchanged, and asks only the new or reworded questions, and only for records that are missing or had a failed question. The answers to an earlier list are kept in the folder's `rounds` folder, so going back to an earlier wording asks nothing. Answers received before `--max-requests` or an interruption stops a step are saved too. `--offline` uses only saved answers and makes no model call. `--max-requests` limits the send attempts.
+
+`freeze` asks the held-out records, scores the current list and rule on them once, and saves the rule in the experiment folder as `rule-KEY.json`, named in the report's `rule_file`. Serve it on new records with `thinkthen decide --rule`, or `thinkthen choose --rule` when the main question chooses. Its `fit` has the same members as `run`'s, judged on the held-out part, without `wrong`. A second freeze of the same held-out records graded by the same labels is refused, even with a revised list, a copied or renamed experiment file or a copied label file: the scored parts are recorded both in a folder beside each label file, named for it with `.frozen`, such as `labels.frozen`, and in `thinkthen/frozen` in your state folder (`$XDG_STATE_HOME`, or `~/.local/state`). If any question fails for a held-out record, freeze scores nothing and exits with status 6, so you can run it again. Freeze makes every check that needs no held-out answer first, so a refused file, an eval program that cannot start or a disk error before scoring leaves the held-out part unspent. Once scoring starts the held-out part is used up, even if your eval program then fails, so try the program with `run` first. The refusal of a second freeze says whether the first one finished scoring or only claimed the part.
+
+When `main` names a choose question, the reviewed answers are choices, in a label file written for the plain choose question with the same text and choices. The rule gives each choice a score: an intercept, plus a weight times the log of each choice's probability in the main question's answer, plus a weight times each side question's log odds. It is fitted as an L2 softmax regression, its strength chosen on the check part, and picks the choice with the highest score. The report compares it with the main question's own choice, the one it rates highest, so `fit` has no `main_threshold`. The rule's `choices` holds each choice's `intercept` and its `main` and `side` weights. `negligible_weight` lists side questions whose weight is below the cutoff for every choice, and each record in `wrong` has its reviewed choice, the rule's `answer` and the main question's `main_answer`. `thinkthen choose --rule` prints one choose result per record, with the rule's probability for every choice in `detail`; `--threshold`, `--choice` and `--describe` are refused.
+
+An eval program runs in the experiment file's folder, like a toolbox shell step, and needs `--allow-shell`. It reads one JSON line per reviewed case with its `id`, `part` (`training`, `check`, or at freeze also `held_out`), `gold` and saved `row`, and prints one JSON value, which the report includes as `eval`. It receives no backend key unless `env` lists the key's variable.
+
+### Route records between backends
+
+[Current route arguments and flags](https://thinkthen.dev/reference/options/#route).
+
+A routing experiment fits a rule that picks which configured backend answers each record, trading accuracy against cost. Name two or more backends from the [configuration file](https://thinkthen.dev/configuration/) as candidates, each with a price. Put a `route` object in the experiment file in place of `main`, `questions` and `eval`:
+
+```json
+{
+  "route": {
+    "question": {"function": "decide", "question": "Is the order urgent?"},
+    "candidates": ["cheap", "strong"],
+    "capabilities": {"express": {"function": "decide", "question": "Is it an express order?"}}
+  },
+  "field": "/text",
+  "records": "orders.jsonl",
+  "labels": "labels.jsonl",
+  "split": {"held_out": [33, 34, 35, 36, 37, 38, 39, 40]}
+}
+```
+
+```bash
+thinkthen experiment run orders.json --backend cheap --usage
+thinkthen experiment freeze orders.json --backend cheap
+thinkthen route orders.experiment/rule-KEY.json new-orders.jsonl > routed.jsonl
+```
+
+- `"policy": "cascade"` uses two candidates: the first answers every record, and records whose probability falls in a band go to the second. The band is the cheapest one within `tolerance` of the best training accuracy. Leave out `capabilities` for a cascade.
+- The default `"policy": "tree"` asks the `capabilities` questions through `--backend` with [annotate](https://thinkthen.dev/functions/annotate/), then fits a tree up to `depth` levels deep (default 2, at most 4) on their probabilities. Each leaf picks the cheapest candidate within `tolerance` (default 0.01, one point) of the leaf's best accuracy. A record without every capability answer goes to the candidate that is best on all training records.
+- The experiment learns which candidates answered each record correctly by asking each candidate the question, within `--max-requests`, and comparing with the labels. Or give a JSON Lines file as `"correct"`, one `{"id": 7, "correct": ["strong"]}` per record, and no candidate is asked. Then each record costs a candidate its price per call.
+- Each candidate's cost per record is measured from its requests at its configured price and kept with its saved answers. A tree's rule also pays for its capability questions on every record, so `--backend` needs a configured price too.
+
+The report scores the rule on the check part during `run` and on the held-out part at `freeze`. It shows the rule's accuracy and cost per record, each candidate's, the best random mix of two candidates that costs no more than the rule, the rule's gain over that mix, and how many records went to each candidate. `scored_part` names the part. During `run`, `wrong` lists the check records the rule routes to a candidate that answers wrong, each with its reviewed answer, where it went, which candidates were right, and its capability probabilities. `rule_definition` is the rule itself.
+
+`thinkthen route RULE [FILE...]` reads JSON Lines records, picks a backend for each with the rule, and asks it the question, one request per batch for each backend. Each output line is a decide result with a `route` member naming the backend. The rule names backends from the configuration file and the models they had; route refuses a backend whose model has changed.
 
 ## Compare saved answers
+
+[Current diff arguments and flags](https://thinkthen.dev/reference/options/#diff).
 
 `thinkthen diff` shows what moving a bar would change, from the probabilities you already saved. It calls no model.
 

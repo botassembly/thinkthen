@@ -3,11 +3,21 @@
 # to select prepared compilers and runtimes.
 # These are build paths, never library runtime search paths.
 export PYTHONDONTWRITEBYTECODE=1
-if [ -n "${PM_JOB_CORES:-}" ]; then
-    CARGO_BUILD_JOBS=${PM_JOB_CORES%%.*}
+# The cores Relay's job runner gave this job, its share of the machine.
+if [ -n "${RELAY_JOB_CORES:-}" ]; then
+    CARGO_BUILD_JOBS=$RELAY_JOB_CORES
+    CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS%%.*}
     [ "$CARGO_BUILD_JOBS" -ge 1 ] || CARGO_BUILD_JOBS=1
     RUST_TEST_THREADS=$CARGO_BUILD_JOBS
-    export CARGO_BUILD_JOBS RUST_TEST_THREADS
+    # The language tools size their own workers to the whole machine (ticket 0958).
+    # Go: -p, its parallel builds and test binaries, defaults to GOMAXPROCS (go help build).
+    # .NET: MSBuild's -maxcpucount, which dotnet build passes, and the AOT compiler
+    # default to Environment.ProcessorCount, which DOTNET_PROCESSOR_COUNT sets.
+    # Python 3.13: os.cpu_count(), which the guide checks' worker pools read.
+    # Swift, Zig and Node's test runner take flags from CARGO_BUILD_JOBS in their gates;
+    # Make and CMake read MAKEFLAGS, which Relay's job runner sets.
+    GOMAXPROCS=$CARGO_BUILD_JOBS DOTNET_PROCESSOR_COUNT=$CARGO_BUILD_JOBS PYTHON_CPU_COUNT=$CARGO_BUILD_JOBS
+    export CARGO_BUILD_JOBS RUST_TEST_THREADS GOMAXPROCS DOTNET_PROCESSOR_COUNT PYTHON_CPU_COUNT
 fi
 export RUSTC_WRAPPER= RUSTC_WORKSPACE_WRAPPER=
 

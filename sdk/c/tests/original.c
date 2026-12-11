@@ -5,7 +5,7 @@
 #include <assert.h>
 #include <string.h>
 
-/* Feature: each filter output owns original input bytes and an independent snapshot. */
+/* Feature: each filter output owns its original input bytes after the call is freed. */
 int main(void) {
     thinkthen_error error = {.struct_size = sizeof error};
     thinkthen_settings *settings = NULL;
@@ -31,7 +31,6 @@ int main(void) {
     thinkthen_question_free(question);
     thinkthen_client_free(client);
     struct output { thinkthen_row row; unsigned char suffix[16]; } outputs[5] = {0};
-    thinkthen_value *snapshot = NULL;
     for (size_t i = 0; i < 5; ++i) {
         outputs[i].row.struct_size = sizeof outputs[i];
         memset(outputs[i].suffix, 0xa5, sizeof outputs[i].suffix);
@@ -40,7 +39,6 @@ int main(void) {
         if (i == 0) assert(outputs[i].row.status == THINKTHEN_STATUS_UNSURE);
         else assert(outputs[i].row.status == THINKTHEN_STATUS_FAILED);
     }
-    assert(thinkthen_row_values(&outputs[2].row, &snapshot, &error) == THINKTHEN_OK);
     thinkthen_row terminal = {.struct_size = sizeof terminal};
     assert(thinkthen_call_next(call, &terminal, &error) == THINKTHEN_END);
     thinkthen_call_free(call);
@@ -61,11 +59,6 @@ int main(void) {
         assert(outputs[i].row.struct_size == size);
         for (size_t j = 0; j < sizeof outputs[i].suffix; ++j) assert(outputs[i].suffix[j] == 0xa5);
     }
-    thinkthen_record_view original = {0};
-    assert(thinkthen_value_original(snapshot, &original, &error) == THINKTHEN_OK);
-    assert(original.kind == THINKTHEN_RECORD_JSON && original.len == sizeof json - 1);
-    assert(memcmp(original.data, json, original.len) == 0);
-    thinkthen_value_free(snapshot);
     thinkthen_row_free(&terminal);
     thinkthen_error_free(&error);
     return 0;

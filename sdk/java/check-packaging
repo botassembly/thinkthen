@@ -26,6 +26,6 @@ with tempfile.TemporaryDirectory() as temporary:
         with zipfile.ZipFile(archive) as jar:
             extension = 'java' if name == 'java' else 'kt'
             package = 'dev/thinkthen/' + ('' if name == 'java' else 'kotlin/')
-            generated = folder / 'target/generated-sources/contracts' / package / ('ErrorCode.' + extension)
-            assert jar.read(package + 'ErrorCode.' + extension) == generated.read_bytes(), name
-print('JVM publishable metadata and generated ErrorCode sources passed')
+            source = folder / ('src/main/java' if name == 'java' else 'src/main/kotlin') / package / ('ThinkThen.' + extension)
+            assert jar.read(package + 'ThinkThen.' + extension) == source.read_bytes(), name
+print('JVM publishable metadata and sources passed')

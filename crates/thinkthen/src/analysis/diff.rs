@@ -1,4 +1,11 @@
 //! Saved runs use audit admission and compare explicit outcomes without inference.
+#![cfg_attr(
+    not(feature = "command"),
+    allow(
+        dead_code,
+        reason = "only the command compares saved runs; audit shares SavedRun"
+    )
+)]
 use super::{
     AuditOptions, AuditReport, Cases, Gold, GoldCase, Manifest, Metric, admit_cases, correctness,
     evaluate, id_key, invalid,
@@ -9,75 +16,75 @@ use std::collections::BTreeSet;
 
 /// One saved group, retaining every status and original probability.
 #[derive(Debug, Clone)]
-pub struct SavedRun {
+pub(crate) struct SavedRun {
     /// Full original execution metadata and expected inventory.
-    pub manifest: Manifest,
+    pub(crate) manifest: Manifest,
     /// Saved current typed rows, including failed and unsure outcomes.
-    pub rows: Vec<AnyRow>,
+    pub(crate) rows: Vec<AnyRow>,
 }
 /// Explicit authorization to pair two question versions by case ID.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct QuestionMapping {
+pub(crate) struct QuestionMapping {
     /// Left engine question identity.
-    pub left: String,
+    pub(crate) left: String,
     /// Corresponding right engine question identity.
-    pub right: String,
+    pub(crate) right: String,
 }
 /// Case-level transitions preserve missing rows rather than synthesizing none.
 #[derive(Debug, Clone, Serialize)]
-pub struct CaseDiff {
+pub(crate) struct CaseDiff {
     /// Exact caller case identity.
-    pub case_id: RecordId,
+    pub(crate) case_id: RecordId,
     /// Original left result, absent when missing.
-    pub left: Option<AnyRow>,
+    pub(crate) left: Option<AnyRow>,
     /// Original right result, absent when missing.
-    pub right: Option<AnyRow>,
+    pub(crate) right: Option<AnyRow>,
     /// True only for a known correct labeled answer; absent without a label.
-    pub left_correct: Option<bool>,
+    pub(crate) left_correct: Option<bool>,
     /// True only for a known correct labeled answer; absent without a label.
-    pub right_correct: Option<bool>,
+    pub(crate) right_correct: Option<bool>,
 }
 /// Counts separate paired, missing, status and answer changes.
 #[derive(Debug, Clone, Default, Serialize)]
-pub struct DiffCounts {
+pub(crate) struct DiffCounts {
     /// Saved rows present on both sides with matching case identities.
-    pub matched: usize,
+    pub(crate) matched: usize,
     /// A saved row exists only on the left.
-    pub left_only: usize,
+    pub(crate) left_only: usize,
     /// A saved row exists only on the right.
-    pub right_only: usize,
+    pub(crate) right_only: usize,
     /// Expected case with no saved row on either side.
-    pub missing_both: usize,
+    pub(crate) missing_both: usize,
     /// Paired rows with changed statuses.
-    pub changed_status: usize,
+    pub(crate) changed_status: usize,
     /// Paired answered rows with different typed selections.
-    pub changed_answer: usize,
+    pub(crate) changed_answer: usize,
     /// Paired rows with the same status and selection.
-    pub unchanged: usize,
+    pub(crate) unchanged: usize,
     /// Cases with labels on both sides, including missing results.
-    pub paired_labeled: usize,
+    pub(crate) paired_labeled: usize,
     /// Previously incorrect or unproduced cases that now have correct answers.
-    pub gained_correct: usize,
+    pub(crate) gained_correct: usize,
     /// Previously correct cases now incorrect, unproduced, unsure or failed.
-    pub lost_correct: usize,
+    pub(crate) lost_correct: usize,
 }
 /// An offline comparison; per-side quality reports retain audit denominators.
 #[derive(Debug, Clone, Serialize)]
-pub struct DiffReport {
+pub(crate) struct DiffReport {
     /// Report version.
-    pub version: u32,
+    pub(crate) version: u32,
     /// Left quality report and original metadata.
-    pub left: AuditReport,
+    pub(crate) left: AuditReport,
     /// Right quality report and original metadata.
-    pub right: AuditReport,
+    pub(crate) right: AuditReport,
     /// Transition counts.
-    pub counts: DiffCounts,
+    pub(crate) counts: DiffCounts,
     /// Net correctness change divided by cases labeled on both sides.
     /// Unavailable when no key or paired labels exist.
-    pub correctness_change: Metric,
+    pub(crate) correctness_change: Metric,
     /// Exact saved outcomes for the union of expected case identities.
-    pub cases: Vec<CaseDiff>,
+    pub(crate) cases: Vec<CaseDiff>,
 }
 
 /// Compare two actual saved runs; no settings or input files are changed.
@@ -86,7 +93,7 @@ pub struct DiffReport {
 /// differing question identities, and refuses a comparison with no paired rows.
 /// Gold remains attached to its declared question identity: a question mapping
 /// does not silently transfer truth labels between different questions.
-pub fn compare(
+pub(crate) fn compare(
     left: SavedRun,
     right: SavedRun,
     gold: Option<Vec<GoldCase>>,
@@ -167,6 +174,8 @@ fn partition_gold(
         .iter()
         .map(id_key)
         .collect::<Result<BTreeSet<_>, _>>()?;
+    let left_identity = left.label_identity()?;
+    let right_identity = right.label_identity()?;
     let mut seen = BTreeSet::new();
     let mut left_gold = Vec::new();
     let mut right_gold = Vec::new();
@@ -180,9 +189,8 @@ fn partition_gold(
                 "comparison gold contains duplicate question/case identities",
             ));
         }
-        let on_left = label.question_identity == left.question_identity && left_ids.contains(&id);
-        let on_right =
-            label.question_identity == right.question_identity && right_ids.contains(&id);
+        let on_left = label.question_identity == left_identity && left_ids.contains(&id);
+        let on_right = label.question_identity == right_identity && right_ids.contains(&id);
         if !on_left && !on_right {
             return Err(invalid(
                 "gold entry belongs to neither compared inventory/question",
@@ -302,13 +310,14 @@ fn selection(row: &AnyRow) -> Option<Selection<'_>> {
 /// # Errors
 /// Refuses choose/find and missing nonfailed probabilities; no backend fallback
 /// exists. The full question and shared engine threshold rule determine new rows.
-pub fn compare_threshold(
+pub(crate) fn compare_threshold(
     run: SavedRun,
     threshold: Threshold,
     gold: Option<Vec<GoldCase>>,
     options: AuditOptions,
 ) -> Result<DiffReport, Error> {
-    run.manifest.validate(options)?;
+    run.manifest
+        .validate(options, super::AuditInput::Ordinary)?;
     if run.rows.len() > options.max_cases.get() {
         return Err(invalid("comparison rows exceed the configured case limit"));
     }

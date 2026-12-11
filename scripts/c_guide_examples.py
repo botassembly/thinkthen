@@ -37,7 +37,7 @@ def program(examples):
         if index not in (22,24):
             prefix+='thinkthen_client *client=NULL; rc=thinkthen_client_open(NULL,&client,&error);\n'
         if index == 2: prefix+=setup
-        if index in (19,22,23,24): prefix+=ASK
+        if index in (19,22,23,24) or index>=25: prefix+=ASK
         if index==10: prefix+=examples[9][1]
         if index==18:
             prefix+='thinkthen_question *asks_refund=NULL;thinkthen_question *asks_topic=NULL;thinkthen_question *asks_urgency=NULL;thinkthen_question *questions=NULL;thinkthen_row form=THINKTHEN_ROW_INIT;\n'
@@ -45,8 +45,13 @@ def program(examples):
             suffix='if(rc==THINKTHEN_OK) puts(thinkthen_row_string(&form));'
         if index==19:
             prefix+='thinkthen_question *asks_topic=NULL;\nif(rc==THINKTHEN_OK) rc=thinkthen_question_new(THINKTHEN_FUNCTION_CHOOSE,"What is the message about?",THINKTHEN_NUL_TERMINATED,&asks_topic,&error);\nif(rc==THINKTHEN_OK) rc=thinkthen_question_set_choices(asks_topic,topic_words,3,&error);\n'
-            suffix='''const thinkthen_question *saved_questions[]={asks_refund,asks_topic};
-for(size_t i=0;i<2 && rc==THINKTHEN_OK;i++){thinkthen_buffer json={0};rc=thinkthen_question_to_json(saved_questions[i],&json,&error);if(rc==THINKTHEN_OK)printf("%.*s\\n",(int)json.len,json.data);thinkthen_buffer_free(&json);}'''
+            suffix='''thinkthen_toolbox *saved=NULL;thinkthen_buffer json={0};
+if(rc==THINKTHEN_OK) rc=thinkthen_toolbox_new(&saved,&error);
+if(rc==THINKTHEN_OK) rc=thinkthen_toolbox_insert(saved,"refund",THINKTHEN_NUL_TERMINATED,asks_refund,&error);
+if(rc==THINKTHEN_OK) rc=thinkthen_toolbox_insert(saved,"topic",THINKTHEN_NUL_TERMINATED,asks_topic,&error);
+if(rc==THINKTHEN_OK) rc=thinkthen_toolbox_to_json(saved,&json,&error);
+if(rc==THINKTHEN_OK) printf("%.*s\\n",(int)json.len,json.data);
+thinkthen_buffer_free(&json);'''
         if index in (20,22): suffix='if(rc==THINKTHEN_OK) puts(thinkthen_row_string(&is_refund));'
         if index==21:
             body=body.replace('thinkthen_row_free(&topic);','if(rc==THINKTHEN_OK) puts(thinkthen_row_string(&topic));\nthinkthen_row_free(&topic);')
@@ -99,12 +104,26 @@ def expected(index,name):
     elif index==21:output='' if failed else ('unsure' if name=='unsure' else 'billing')+'\n';code=int(failed)
     elif index==23:output='1 0 0\n'
     elif index==24:pass
+    # Send records one at a time, name a run, a source, settings, a copy, a question set,
+    # the general call, the probabilities behind an answer, answers as words, and settings
+    # as JSON with a copied key.
+    elif index==25:output='1 refund\n2 refund\n3 record.missing\n4 record.invalid\n'
+    elif index==26:output='morning-inbox\n'
+    elif index==27:output='systemone identified unnamed\n'
+    elif index==28:output='local.request-limit setup\n'
+    elif index==29:output='decide\n'
+    elif index==30:output='true\n'
+    elif index==31:output='described\n'
+    elif index==32:output='3 labels, likeliest billing\n2 levels\n'
+    elif index==33:output='weighed\npaired\n'
+    elif index==34:output='billing\nwith probabilities\nbilling\nshipping\n'
+    elif index==35:output='true\n'
     return output,code
 
 
 def run_c(command=None,negative=None,flags=None):
     examples=blocks(IDEAL/'c.md')
-    assert len(examples)==25 and all(lang=='c' for lang,_,_ in examples),'C guide inventory changed'
+    assert len(examples)==36 and all(lang=='c' for lang,_,_ in examples),'C guide inventory changed'
     target=Path(os.environ.get('CARGO_TARGET_DIR',ROOT/'target')).resolve()
     flags=shlex.split(flags) if flags else ['-I',str(ROOT/'crates/thinkthen-ffi/include'),'-L',str(target/'debug'),'-lthinkthen_ffi','-Wl,-rpath,'+str(target/'debug')]
     scripted=cases();scripted['rank-example']=rank_fixture()[0]
@@ -123,7 +142,8 @@ def run_c(command=None,negative=None,flags=None):
             if index==13:names=['yes','rank-example','failed']
             if index in (15,16):names=['relations','empty','failed']
             if index in (17,18):names=['yes','no','failed','form-refund-failed','form-topic-failed','form-urgency-failed','form-topic-unsure']
-            if index in (19,23,24):names=['yes']
+            if index in (19,23,24) or 25<=index<=32 or index>=34:names=['yes']
+            if index==33:names=['relations']
             if index==21:names=['yes','unsure','failed']
             for name in names:
                 with scenario(name.removeprefix('form-') if name not in scripted else 'yes',case=scripted.get(name)) as (working,env):
@@ -131,8 +151,8 @@ def run_c(command=None,negative=None,flags=None):
                     result=subprocess.run([str(executable),str(index)],cwd=working,env=env,capture_output=True,text=True)
                     output,status=expected(index,name)
                     if index==19:
-                        values=[json.loads(line) for line in result.stdout.splitlines()];assert len(values)==2,values
-                        value,topic=values
+                        values=[json.loads(line) for line in result.stdout.splitlines()];assert len(values)==1,values
+                        value,topic=(values[0]['entries'][name]['question'] for name in ('refund','topic'))
                         assert value['yes_means']=='the customer wants money back, including for a duplicate charge' and value['no_means']=='the customer wants anything else',value
                         descriptions={entry['name']:entry['description'] for entry in topic['choices'] if isinstance(entry,dict)}
                         assert descriptions=={'billing':'charges, invoices and refunds','shipping':'parcels and delivery'},topic

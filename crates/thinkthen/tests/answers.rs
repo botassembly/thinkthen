@@ -440,6 +440,47 @@ fn an_unknown_description_name_gets_the_engine_refusal() {
 }
 
 const CHILD: &str = "THINKTHEN_TEST_FROM_ENV_EXPECTS";
+const RETRY_CHILD: &str = "THINKTHEN_TEST_RETRY_FILE";
+
+#[test]
+fn an_explicit_retry_replaces_the_files_retry_whole() {
+    if std::env::var_os(RETRY_CHILD).is_some() {
+        let retry = |settings: &str| {
+            let engine = Settings::from_json(settings)
+                .unwrap()
+                .engine(|_| None)
+                .unwrap();
+            serde_json::to_value(engine.resolved_settings()).unwrap()["retry"].clone()
+        };
+        let mut expected = serde_json::to_value(thinkthen::Retry::default()).unwrap();
+        expected["max_retries"] = json!(2);
+        assert_eq!(
+            retry(r#"{"backend":"stub","retry":{"max_retries":2}}"#),
+            expected
+        );
+        expected["max_retries"] = json!(0);
+        expected["initial_backoff_ms"] = json!(40);
+        assert_eq!(retry(r#"{"backend":"stub"}"#), expected);
+        return;
+    }
+    let home = tempfile::tempdir().unwrap();
+    let directory = home.path().join("thinkthen");
+    std::fs::create_dir_all(&directory).unwrap();
+    let file = json!({"retry": {"max_retries": 0, "initial_backoff_ms": 40}});
+    std::fs::write(directory.join("config.json"), file.to_string()).unwrap();
+    let output = support::isolated(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "an_explicit_retry_replaces_the_files_retry_whole",
+        ])
+        .env(RETRY_CHILD, "1")
+        .env("XDG_CONFIG_HOME", home.path())
+        .output()
+        .unwrap();
+    let report = String::from_utf8_lossy(&output.stdout);
+    assert!(output.status.success(), "{report}");
+    assert!(report.contains("1 passed"), "{report}");
+}
 
 #[test]
 fn engine_from_env_reads_the_backend_variable() {
@@ -454,6 +495,9 @@ fn engine_from_env_reads_the_backend_variable() {
     for (backend, expected) in [
         (Some("stub"), "stub"),
         (Some("unknown"), "usage.backend"),
+        // A set but empty variable is not unset, and a name is not trimmed or folded.
+        (Some(""), "usage.backend"),
+        (Some(" STUB "), "usage.backend"),
         (None, "usage.key-missing"),
     ] {
         let mut child = support::isolated(std::env::current_exe().unwrap());

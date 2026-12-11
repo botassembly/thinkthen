@@ -1,5 +1,0 @@
-{
-  "anchor": "    for (auto& form : client.annotate_each(questions, messages)) {",
-  "before": 0,
-  "after": 2
-}

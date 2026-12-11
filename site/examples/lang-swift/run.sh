@@ -14,8 +14,8 @@ cp show.swift "$work/show.swift"
 for resources in "$build/ThinkThen_ThinkThen.resources" "$build/ThinkThen_ThinkThen.bundle"; do
   if [ -d "$resources" ]; then ln -s "$resources" "$work/"; fi
 done
-"$compiler" -swift-version 6 -I "$build/Modules" -I "$build/CThinkThen.build" \
-  "$work/show.swift" "$build"/ThinkThen.build/*.o "$build"/CThinkThen.build/*.o -o "$work/example"
+"$compiler" -swift-version 6 -I "$build/Modules" \
+  "$work/show.swift" "$build"/ThinkThen.build/*.o -o "$work/example"
 cat > "$work/run.sh" <<'RUN'
 exec "$(dirname "$0")/example"
 RUN

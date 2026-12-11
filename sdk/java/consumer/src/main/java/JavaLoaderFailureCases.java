@@ -1,7 +1,6 @@
 import dev.thinkthen.Backend;
-import dev.thinkthen.ErrorCode;
 import dev.thinkthen.ThinkThen;
-import dev.thinkthen.ThinkThenException;
+import dev.thinkthen.SetupException;
 import java.util.concurrent.CompletableFuture;
 
 /** A loader failure is the coded error on every attempt, and completes the caller's wait. */
@@ -19,8 +18,8 @@ public final class JavaLoaderFailureCases {
                 try (var client = ThinkThen.builder().backend(Backend.STUB).build()) {
                     client.decide("Ready?","alpha");
                     throw new AssertionError("Unloadable engine answered");
-                } catch (ThinkThenException error) {
-                    if (error.code() != ErrorCode.LOCAL_IO) throw new AssertionError(error);
+                } catch (SetupException error) {
+                    if (!error.code().equals("local.io")) throw new AssertionError(error);
                     return error.getMessage();
                 }
             }).get();

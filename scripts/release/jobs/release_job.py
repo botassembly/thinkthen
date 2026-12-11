@@ -26,4 +26,4 @@ def prepared(name):
 
 
 def job_id():
-    return os.environ['PM_JOB_ID']
+    return os.environ['RELAY_JOB_ID']

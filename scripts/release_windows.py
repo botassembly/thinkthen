@@ -17,6 +17,7 @@ import zipfile
 
 from release_windows_check import inventory
 from release_wheel import python_wheel
+from package_readme import package_readme
 from release_native import source_inputs, complete, stage_outputs, publish
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -54,7 +55,7 @@ def source_package(stage, out, name, version, native, import_library, *, root=RO
     if name == 'cpp':
         shutil.copytree(source / 'include', package / 'include')
         shutil.copytree(TOOLS / 'nlohmann-json/3.11.3/include/nlohmann', package / 'include/nlohmann')
-        copy(source / 'README.md', package / 'README.md')
+        (package / 'README.md').write_text(package_readme('cpp', root), encoding='utf-8')
         copy(source / 'JSON-LICENSE', package / 'JSON-LICENSE')
     else:
         shutil.copytree(source, package, ignore=shutil.ignore_patterns('tests', 'examples', 'target', '.build'))
@@ -62,16 +63,8 @@ def source_package(stage, out, name, version, native, import_library, *, root=RO
         copy(native, package / 'native/library')
         copy(root / 'crates/thinkthen-ffi/include/thinkthen.h', package / 'thinkthen.h')
     elif name == 'swift':
-        (package / 'generate-codes.py').unlink()
-        subprocess.run([sys.executable, str(root / 'sdk/swift/generate-codes.py'),
-                        str(root / 'schemas/contract.json'),
-                        str(package / 'Sources/ThinkThen/ErrorCode.swift')], check=True)
         copy(native, package / 'Sources/ThinkThen/Native/win-x64/thinkthen_ffi.dll')
-        copy(root / 'crates/thinkthen-ffi/include/thinkthen.h', package / 'Sources/CThinkThen/include/thinkthen.h')
     elif name != 'cpp':
-        if name == 'zig':
-            from zig_codes import generate
-            generate(root, package / 'src/error_codes.zig')
         copy(native, package / 'native/win-x64/thinkthen_ffi.dll')
         copy(import_library, package / 'native/win-x64/thinkthen_ffi.lib')
         copy(root / 'crates/thinkthen-ffi/include/thinkthen.h', package / 'include/thinkthen.h')
@@ -109,7 +102,7 @@ def build_native():
         payload = cache / 'rust-artifacts'
         if not complete(payload, inputs, artifacts):
             from release_windows_native import workers
-            env = dict(os.environ, RUSTUP_TOOLCHAIN=channel, RUSTC=compiler,
+            env = dict(os.environ, RUSTUP_TOOLCHAIN=channel, RUSTC=compiler, THINKTHEN_RELEASE='1',
                        CARGO_NET_OFFLINE='true', CARGO_BUILD_JOBS=workers(), RUSTFLAGS='-C target-feature=+crt-static',
                        XWIN_CACHE_DIR=str(TOOLS / 'windows-msvc'), XWIN_ARCH='x86_64',
                        XWIN_VERSION='17', XWIN_SDK_VERSION=pins['sdk'], XWIN_CRT_VERSION=pins['crt'])
@@ -131,8 +124,8 @@ def build_native():
 
 
 def candidate(destination):
-    if not os.environ.get('PM_JOB'):
-        raise SystemExit('Run Windows candidate builds through pm job')
+    if not os.environ.get('RELAY_JOB_ID'):
+        raise SystemExit('Run Windows candidate builds through relay-job')
     if os.name == 'nt': raise SystemExit('Windows candidate cross builds run on Linux')
     os.environ['PATH'] = os.pathsep.join([str(Path.home() / '.local/bin'), str(TOOLS / 'dotnet10'), os.environ['PATH']])
     version = tomllib.loads((ROOT / 'Cargo.toml').read_text())['workspace']['package']['version']
@@ -160,7 +153,8 @@ def candidate(destination):
         copy(r / f'thinkthen_{version}.zip', stage / f'thinkthen_{version}.zip')
         command = stage / 'command'
         copy(native / 'thinkthen.exe', command / 'thinkthen.exe')
-        manual = run('cargo', 'run', '--release', '--offline', '--locked', '-p', 'thinkthen', '--bin', 'thinkthen', '--', 'man').stdout
+        manual = run('cargo', 'run', '--release', '--offline', '--locked', '-p', 'thinkthen', '--bin', 'thinkthen', '--', 'man',
+                     env=dict(os.environ, THINKTHEN_RELEASE='1')).stdout
         (command / 'thinkthen.1').write_text(manual)
         copy(ROOT / 'README.md', command / 'README.md')
         command_path = out / f'thinkthen-{version}-windows-x86_64.zip'
@@ -174,7 +168,7 @@ def candidate(destination):
         copy(native / 'thinkthen_ffi.dll', c / 'bin/thinkthen_ffi.dll')
         copy(native / 'thinkthen_ffi.dll.lib', c / 'lib/thinkthen_ffi.lib')
         copy(ROOT / 'crates/thinkthen-ffi/include/thinkthen.h', c / 'include/thinkthen.h')
-        copy(ROOT / 'sdk/c/README.md', c / 'README.md')
+        (c / 'README.md').write_text(package_readme('c'), encoding='utf-8')
         copy(ROOT / 'LICENSE', c / 'LICENSE')
         for leftover in [*list((c / 'bin').glob('*.lib')), *list((c / 'bin').glob('*.exp'))]: leftover.unlink()
         cmake_config(c, 'C', native=native / 'thinkthen_ffi.dll', import_library=native / 'thinkthen_ffi.dll.lib')
@@ -251,7 +245,6 @@ def package_more(stage, out, version, native, packages, r):
 def ruby_package(stage, version, native):
     ruby = stage / 'ruby'
     shutil.copytree(ROOT / 'sdk/ruby', ruby, ignore=shutil.ignore_patterns('tests'))
-    run(sys.executable, ROOT / 'scripts/ruby-code-types', ruby / 'sig')
     copy(native / 'thinkthen_ffi.dll', ruby / 'lib/thinkthen/thinkthen_ffi.dll')
     copy(ROOT / 'LICENSE', ruby / 'LICENSE')
     (ruby / 'VERSION').write_text(version + '\n')

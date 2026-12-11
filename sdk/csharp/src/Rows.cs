@@ -38,7 +38,7 @@ public interface IFailed : IRow
 }
 internal interface IRowValue : IRow { JsonElement Canonical { get; } object? OwnAnswer { get; } object?[] OwnValues { get; } }
 /// <summary>No answer was available, through uncertainty or record failure.</summary>
-public abstract class NoAnswerException : Exception { internal NoAnswerException(string message) : base(message) {} }
+public abstract class NoAnswerException : Exception { internal NoAnswerException(string message,Exception? cause=null) : base(message,cause) {} }
 /// <summary>The result is not sure.</summary>
 public sealed class UnsureException : NoAnswerException
 {
@@ -60,6 +60,10 @@ public sealed class FailedException : NoAnswerException
     internal FailedException(IEnumerable<IFailed> rows) : this(new ValueList<IFailed>(rows)) {}
     private FailedException(ValueList<IFailed> rows) : base(rows[0].Error.Message)
     { Rows=rows; Code=rows[0].Error.Code; HttpStatus=rows[0].Error.HttpStatus; }
+    // A call that ended with the library's record error, with the failed rows' JSON when it named them.
+    internal FailedException(RowError error,Exception? cause) : base(error.Message,cause)
+    { Rows=new ValueList<IFailed>([]); Code=error.Code; HttpStatus=error.HttpStatus; }
+    internal JsonElement[]? FailedRows { get; init; }
 }
 /// <summary>An immutable result and the caller's original record.</summary>
 [JsonConverter(typeof(RowConverters))]

@@ -48,7 +48,7 @@ public final class JavaOwnershipCases {
             builder.url(URI.create("http://example.invalid")).build();
             throw new AssertionError("nonlocal cleartext URL must fail admission");
         } catch (ThinkThenException error) {
-            JavaApiCases.equal(error.code().wireName(), "usage.url", "typed setup error");
+            JavaApiCases.equal(error.code(), "usage.url", "typed setup error");
             JavaApiCases.check(!error.toString().contains(KEY), "setup error redacts direct key");
         }
     }
@@ -132,7 +132,7 @@ public final class JavaOwnershipCases {
                 rows.toList();
                 throw new AssertionError("closing an opening stream must cancel traversal");
             } catch (CancellationException expected) {
-                JavaApiCases.check(expected.getCause() instanceof ThinkThenException cause && cause.code() == ErrorCode.LOCAL_CANCELLED,"opening close retains the engine cancellation code");
+                JavaApiCases.check(expected.getCause() instanceof ThinkThenException cause && cause.code().equals("local.cancelled"),"opening close retains the engine cancellation code");
             }
         } finally {
             logger.removeHandler(handler);
@@ -156,7 +156,7 @@ public final class JavaOwnershipCases {
                     } catch (CancellationException expected) {
                         Throwable cause = expected.getCause();
                         while (cause instanceof CancellationException nested) cause = nested.getCause();
-                        JavaApiCases.check(cause instanceof ThinkThenException coded && coded.code() == ErrorCode.LOCAL_CANCELLED,"future cancellation retains the engine error");
+                        JavaApiCases.check(cause instanceof ThinkThenException coded && coded.code().equals("local.cancelled"),"future cancellation retains the engine error");
                     }
                     JavaApiCases.equal(held.command("closed"), "closed", "future cancellation closes backend socket");
                     JavaApiCases.check(System.nanoTime()-cancelledAt < TimeUnit.SECONDS.toNanos(2),"future cancellation exceeded the socket deadline");
@@ -201,7 +201,7 @@ public final class JavaOwnershipCases {
                     client.decide("Ready?", "alpha");
                     result.completeExceptionally(new AssertionError("held call returned without cancellation"));
                 } catch (CancellationException expected) {
-                    JavaApiCases.check(expected.getCause() instanceof ThinkThenException cause && cause.code() == ErrorCode.LOCAL_CANCELLED,"interrupt cancellation retains the engine error");
+                    JavaApiCases.check(expected.getCause() instanceof ThinkThenException cause && cause.code().equals("local.cancelled"),"interrupt cancellation retains the engine error");
                     result.complete(Thread.currentThread().isInterrupted());
                 } catch (Throwable error) {
                     result.completeExceptionally(error);
@@ -280,8 +280,19 @@ public final class JavaOwnershipCases {
         }
     }
 
+    // Feature: a backend that refuses the whole call gives BackendException, not a failed record.
+    static void rejectedKeyIsBackend(Path conformance) throws Exception {
+        try (var server = new BackendFixture(conformance.resolve("typed/decide-rejected-key.json").toString()); var client = remote(Backend.SYSTEMONE, server)) {
+            try { client.decide("Ready?", "evidence"); throw new AssertionError("a rejected key was answered"); }
+            catch (BackendException expected) {
+                JavaApiCases.equal(expected.code(), "backend.status", "rejected key code");
+                JavaApiCases.equal(expected.httpStatus(), java.util.OptionalInt.of(401), "rejected key status");
+            }
+        }
+    }
+
     public static void main(String[] args) throws Exception {
-        dev.thinkthen.internal.DriverEventCases.run();
+        rejectedKeyIsBackend(Path.of(args[0]));
         noCallForRejectedRecords();
         unavailableServer();
         streamsAndCallerFailures();

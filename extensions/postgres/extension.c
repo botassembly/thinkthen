@@ -8,7 +8,21 @@ static uint8_t interrupted(void *context)
     return QueryCancelPending || ProcDiePending;
 }
 
-static Datum run(FunctionCallInfo fcinfo, const char *function)
+/* An owner whose engine handles are freed when its invocation context goes, even on error. */
+static TtOwner *invocation_owner(MemoryContext *invocation)
+{
+    TtOwner *owner;
+    *invocation = AllocSetContextCreate(CurrentMemoryContext, "ThinkThen invocation", ALLOCSET_DEFAULT_SIZES);
+    owner = MemoryContextAllocZero(*invocation, sizeof(*owner));
+    owner->row.struct_size = sizeof(owner->row);
+    owner->error.struct_size = sizeof(owner->error);
+    owner->cleanup.func = tt_release;
+    owner->cleanup.arg = owner;
+    MemoryContextRegisterResetCallback(*invocation, &owner->cleanup);
+    return owner;
+}
+
+static Datum run(FunctionCallInfo fcinfo, thinkthen_function function)
 {
     ReturnSetInfo *result = (ReturnSetInfo *)fcinfo->resultinfo;
     MemoryContext invocation;
@@ -22,30 +36,17 @@ static Datum run(FunctionCallInfo fcinfo, const char *function)
     if (PG_ARGISNULL(0) || PG_ARGISNULL(last - 3) || PG_ARGISNULL(last - 2))
         ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("source_sql, params and record_column cannot be SQL NULL")));
     InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
-    invocation = AllocSetContextCreate(CurrentMemoryContext, "ThinkThen invocation", ALLOCSET_DEFAULT_SIZES);
+    owner = invocation_owner(&invocation);
+    owner->function = function;
     previous = MemoryContextSwitchTo(invocation);
-    owner = palloc0(sizeof(*owner));
-    owner->admitting = true;
-    owner->id_context = invocation;
-    {
-        HASHCTL control = {0};
-        control.keysize = sizeof(uint64);
-        control.entrysize = sizeof(TtId);
-        control.hcxt = invocation;
-        owner->ids = hash_create("ThinkThen selected ids", 128, &control, HASH_ELEM | HASH_BLOBS | HASH_CONTEXT);
-    }
-    owner->row.struct_size = sizeof(owner->row);
-    owner->error.struct_size = sizeof(owner->error);
-    owner->cleanup.func = tt_release;
-    owner->cleanup.arg = owner;
-    MemoryContextRegisterResetCallback(invocation, &owner->cleanup);
     fetch_context = AllocSetContextCreate(invocation, "ThinkThen source chunk", ALLOCSET_DEFAULT_SIZES);
     row_context = AllocSetContextCreate(invocation, "ThinkThen output row", ALLOCSET_DEFAULT_SIZES);
     PG_TRY();
     {
         thinkthen_client *client;
         thinkthen_text name = {NULL, 0};
-        tt_question(owner, fcinfo, function);
+        tt_question(owner, fcinfo);
+        tt_rows(owner, result->setDesc);
         if (owner->function == THINKTHEN_FUNCTION_ANNOTATE) {
             int column;
             thinkthen_text *names = palloc(sizeof(*names) * result->setDesc->natts);
@@ -72,12 +73,14 @@ static Datum run(FunctionCallInfo fcinfo, const char *function)
         TT_BRIDGE(code = thinkthen_sql_call_open_question(client, owner->question,
             PG_ARGISNULL(last - 4) ? NULL : &name, &owner->call, &owner->error));
         tt_check(owner, code);
+        /* PostgreSQL text cannot hold a zero byte, so such a row fails on its own. */
+        TT_BRIDGE(code = thinkthen_sql_call_refuse_zero_bytes(owner->call, 1, &owner->error));
+        tt_check(owner, code);
         TT_BRIDGE(code = thinkthen_sql_call_set_raise_if_failed(owner->call, owner->raise_if_failed, &owner->error));
         tt_check(owner, code);
-        owner->admitting = false;
         for (;;) {
             CHECK_FOR_INTERRUPTS();
-            TT_BRIDGE(code = thinkthen_sql_call_poll_postgres(owner->call, 20, interrupted, NULL, &owner->row, &owner->error));
+            TT_BRIDGE(code = thinkthen_sql_call_poll(owner->call, 20, interrupted, NULL, &owner->row, &owner->error));
             CHECK_FOR_INTERRUPTS();
             tt_check(owner, code);
             if (code == THINKTHEN_END)
@@ -120,17 +123,64 @@ static Datum run(FunctionCallInfo fcinfo, const char *function)
 }
 
 /* The C library's own one-call functions use thinkthen_<function>, so these symbols say pg. */
-#define TT_FUNCTION(name) \
+#define TT_FUNCTION(name, id) \
     PG_FUNCTION_INFO_V1(thinkthen_pg_##name); \
     PGDLLEXPORT Datum thinkthen_pg_##name(PG_FUNCTION_ARGS); \
-    Datum thinkthen_pg_##name(PG_FUNCTION_ARGS) { return run(fcinfo, #name); }
-TT_FUNCTION(decide)
-TT_FUNCTION(choose)
-TT_FUNCTION(tag)
-TT_FUNCTION(score)
-TT_FUNCTION(filter)
-TT_FUNCTION(rank)
-TT_FUNCTION(find)
-TT_FUNCTION(annotate)
-TT_FUNCTION(recognize)
-TT_FUNCTION(relate)
+    Datum thinkthen_pg_##name(PG_FUNCTION_ARGS) { return run(fcinfo, THINKTHEN_FUNCTION_##id); }
+TT_FUNCTION(decide, DECIDE)
+TT_FUNCTION(choose, CHOOSE)
+TT_FUNCTION(tag, TAG)
+TT_FUNCTION(score, SCORE)
+TT_FUNCTION(filter, FILTER)
+TT_FUNCTION(rank, RANK)
+TT_FUNCTION(find, FIND)
+TT_FUNCTION(annotate, ANNOTATE)
+TT_FUNCTION(recognize, RECOGNIZE)
+TT_FUNCTION(relate, RELATE)
+
+/* thinkthen.call runs one general request and gives each result as jsonb. */
+PG_FUNCTION_INFO_V1(thinkthen_pg_call);
+PGDLLEXPORT Datum thinkthen_pg_call(PG_FUNCTION_ARGS);
+Datum thinkthen_pg_call(PG_FUNCTION_ARGS)
+{
+    ReturnSetInfo *result = (ReturnSetInfo *)fcinfo->resultinfo;
+    MemoryContext invocation;
+    MemoryContext previous;
+    TtOwner *owner;
+    thinkthen_client *client;
+    char *request;
+    size_t length;
+    int code;
+    if (PG_ARGISNULL(0))
+        ereport(ERROR, (errcode(ERRCODE_NULL_VALUE_NOT_ALLOWED), errmsg("request cannot be SQL NULL")));
+    InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
+    owner = invocation_owner(&invocation);
+    previous = MemoryContextSwitchTo(invocation);
+    request = JsonbToCString(NULL, &PG_GETARG_JSONB_P(0)->root, 0);
+    request = tt_utf8(request, strlen(request), &length);
+    client = tt_client(owner);
+    TT_BRIDGE(code = thinkthen_sql_call_open_json(client, request, length, &owner->call, &owner->error));
+    tt_check(owner, code);
+    TT_BRIDGE(code = thinkthen_sql_call_refuse_zero_bytes(owner->call, 1, &owner->error));
+    tt_check(owner, code);
+    for (;;) {
+        CHECK_FOR_INTERRUPTS();
+        TT_BRIDGE(code = thinkthen_sql_call_poll_json(owner->call, 20, interrupted, NULL, &owner->result, &owner->error));
+        CHECK_FOR_INTERRUPTS();
+        tt_check(owner, code);
+        if (code == THINKTHEN_END)
+            break;
+        if (code == THINKTHEN_NEEDS_INPUT)
+            TT_BRIDGE(thinkthen_sql_call_end_input(owner->call));
+        else if (code == THINKTHEN_OK) {
+            text *json = tt_server_text((const char *)owner->result.data, owner->result.len);
+            Datum value = DirectFunctionCall1(jsonb_in, CStringGetDatum(text_to_cstring(json)));
+            bool null = false;
+            TT_BRIDGE(thinkthen_buffer_free(&owner->result));
+            tuplestore_putvalues(result->setResult, result->setDesc, &value, &null);
+        }
+    }
+    MemoryContextSwitchTo(previous);
+    MemoryContextDelete(invocation);
+    return (Datum)0;
+}

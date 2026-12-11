@@ -21,5 +21,6 @@
     "error": "backend.status",
     "http_status": 401
   },
+  "expected_class": "backend",
   "requests": 1
 }

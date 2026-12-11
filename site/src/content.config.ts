@@ -1,7 +1,7 @@
 import { defineCollection } from 'astro:content';
 import { z } from 'astro/zod';
 import { docsLoader, i18nLoader } from '@astrojs/starlight/loaders';
-import site from './data/site.json';
+import site from './lib/site.mjs';
 import { docsSchema, i18nSchema } from '@astrojs/starlight/schema';
 
 // Every page carries its brief. scripts/check.mjs and the build both rely on these fields.

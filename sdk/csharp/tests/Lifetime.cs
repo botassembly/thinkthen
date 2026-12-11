@@ -97,35 +97,34 @@ internal static partial class Program
         await DroppedStream();
     }
 
-    // Feature: a stream dropped without disposal cancels its call and ends its driver thread.
+    // Feature: a stream dropped without disposal is stopped and freed once it is collected.
     private static async Task DroppedStream()
     {
-        await using var client = new ThinkThenClient(new()
+        await using var client = new ThinkThenClient(new() { Backend = Backend.Stub });
+        DropAfterFirstRow(client);
+        for (int attempt = 0; attempt < 200 && client.Usage.ActiveCalls != 0; attempt++)
         {
-            Backend = Backend.Stub,
-            Batch = 1,
-            Json = new System.Text.Json.JsonSerializerOptions { Converters = { new ThreadRecordConverter() } }
-        });
-        TaskCompletionSource cancelled = new(TaskCreationOptions.RunContinuationsAsynchronously);
-        DropAfterFirstRow(client, cancelled);
-        GC.Collect();
-        GC.WaitForPendingFinalizers();
-        await cancelled.Task;
+            GC.Collect();
+            GC.WaitForPendingFinalizers();
+            await Task.Delay(50);
+        }
+        Check(client.Usage.ActiveCalls == 0, "a dropped stream kept its call running");
+    }
+
+    private static async IAsyncEnumerable<string> Slowly(string[] records)
+    {
+        foreach (string record in records) { yield return record; await Task.Delay(300); }
     }
 
     // The enumerator must be unreachable once this returns, so it lives only in this frame.
     [MethodImpl(MethodImplOptions.NoInlining)]
-    private static void DropAfterFirstRow(ThinkThenClient client, TaskCompletionSource cancelled)
+    private static void DropAfterFirstRow(ThinkThenClient client)
     {
-        async IAsyncEnumerable<ThreadRecord> Input([EnumeratorCancellation] CancellationToken token = default)
-        {
-            // This token is the one whose registration calls the native cancel.
-            token.Register(() => cancelled.TrySetResult());
-            yield return new ThreadRecord(0);
-            await Task.Delay(Timeout.Infinite, token);
-        }
-        var iterator = client.DecideStreamAsync("Ready?", Input()).GetAsyncEnumerator();
+        // Records that arrive slowly keep the call waiting for input after its first row; a quick
+        // source would let the library finish every record before the first row is read.
+        var iterator = client.DecideStreamAsync("Ready?", Slowly(new[] { "alpha", "beta", "gamma" })).GetAsyncEnumerator();
         Check(iterator.MoveNextAsync().AsTask().GetAwaiter().GetResult(), "dropped stream returned no first row");
+        Check(client.Usage.ActiveCalls == 1, "an open stream had no running call to drop");
     }
 
     private static async Task AdmissionRace(string loopback)
@@ -150,7 +149,7 @@ internal static partial class Program
                     else await client.DecideAsync("Ready?", "alpha");
                     throw new Exception("held call completed without disposal rejecting or cancelling it");
                 }
-                catch (ObjectDisposedException) { }
+                catch (UsageException error) when (error.Code == "usage.closed") { }
                 catch (OperationCanceledException) { }
             });
             Task disposal = Task.Run(async () => { await start.Task; await client.DisposeAsync(); });
@@ -193,7 +192,7 @@ internal static partial class Program
     private static async Task Rejected(Func<Task> call)
     {
         try { await call(); }
-        catch (ObjectDisposedException) { return; }
+        catch (UsageException error) when (error.Code == "usage.closed") { return; }
         throw new Exception("disposed client accepted a new call");
     }
 

@@ -148,12 +148,13 @@ fn both_backends_use_direct_keys_and_only_their_own_environment_fallback() {
             if direct {
                 settings = settings.api_key(Key::new(KEY).unwrap());
             }
-            let reads = std::cell::Cell::new(0);
+            let reads = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+            let counted = std::sync::Arc::clone(&reads);
             let engine = settings
-                .engine(|name| {
+                .engine(move |name| {
                     assert!(!direct, "a direct key must avoid credential lookup");
                     assert_eq!(name, variable);
-                    reads.set(reads.get() + 1);
+                    counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                     Some(KEY.to_owned())
                 })
                 .unwrap();
@@ -162,7 +163,10 @@ fn both_backends_use_direct_keys_and_only_their_own_environment_fallback() {
                 .unwrap();
             assert_eq!(row.probability().unwrap().get(), 0.8123456789012345);
             assert!(row.into_answer().unwrap());
-            assert_eq!(reads.get(), usize::from(!direct));
+            assert_eq!(
+                reads.load(std::sync::atomic::Ordering::SeqCst),
+                usize::from(!direct)
+            );
             assert!(!format!("{settings:?}").contains(KEY));
         }
         for request in server.requests() {
@@ -455,12 +459,12 @@ fn retry_counts_above_the_engine_budget_are_usage_errors() {
     }
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "layer")]
 #[test]
 fn sql_retry_settings_cannot_raise_the_default_budget() {
     for count in 0..=10 {
         let text = format!(r#"{{"backend":"stub","retry":{{"max_retries":{count}}}}}"#);
-        let result = thinkthen::native::sql_settings(&text);
+        let result = thinkthen::layer::sql_settings(&text);
         if count > 3 {
             assert_eq!(result.unwrap_err().code().as_str(), "usage.settings");
         } else {
@@ -469,7 +473,7 @@ fn sql_retry_settings_cannot_raise_the_default_budget() {
     }
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "layer")]
 #[test]
 fn postgres_input_nul_is_not_an_output_representation_failure() {
     use thinkthen::{Decide, OffsetUnit, Record, RecordId};
@@ -490,21 +494,20 @@ fn postgres_input_nul_is_not_an_output_representation_failure() {
         let mut rows = call.rows();
         let row = rows.next().unwrap().unwrap();
         assert!(rows.next().is_none());
-        thinkthen::native::sql_postgres_row(row).unwrap()
+        thinkthen::layer::sql_postgres_row(row).unwrap()
     };
     for text in [
         r#""before\u0000after""#,
         r#"{"id":7,"body":"before\u0000after","key\u0000name":"value"}"#,
     ] {
-        let record = thinkthen::native::sql_postgres_record(text);
+        let record = thinkthen::layer::sql_postgres_record(text);
         let row = run(record);
         let value = serde_json::to_value(row).unwrap();
         assert_eq!(value["status"], "answered", "{text}");
         assert_eq!(value["answer"], true);
     }
     assert_eq!(server.count(), 2);
-    let record =
-        thinkthen::native::sql_postgres_record(r#"{"id":"bad\u0000id","body":"evidence"}"#);
+    let record = thinkthen::layer::sql_postgres_record(r#"{"id":"bad\u0000id","body":"evidence"}"#);
     let row = run(record);
     let value = serde_json::to_value(row).unwrap();
     assert_eq!(value["status"], "failed");

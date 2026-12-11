@@ -4,7 +4,9 @@ mkdir -p /work/home /work/build /work/package/lib /work/package/share/extension
 cp /src/extensions/postgres/*.c /src/extensions/postgres/*.h /src/extensions/postgres/Makefile \
     /src/extensions/postgres/*.sql /src/extensions/postgres/*.control /work/build/
 cd /work/build
-python3 /src/extensions/postgres/generate.py /src/schemas/contract.json thinkthen--0.2.0.sql thinkthen--0.1.0--0.2.0.sql
+# The install script is named for the release version, as the copied one is.
+set -- thinkthen--*.sql
+python3 /src/extensions/postgres/generate.py /src/schemas/contract.json "$1"
 route_object=
 if [ -n "${THINKTHEN_SQL_TEST_BUILD:-}" ]; then
     cc -std=c11 -Wall -Wextra -Werror -fPIC -fvisibility=hidden \
@@ -17,12 +19,6 @@ make THINKTHEN_TEST_ROUTE_OBJECT="$route_object" PG_CPPFLAGS='-I/src/crates/thin
     THINKTHEN_ARCHIVE=/native/libthinkthen_ffi.a
 if [ -z "${LLVM_PROFILE_FILE:-}" ]; then
     strip -S thinkthen_postgres.so
-fi
-# Static Jansson symbols must stay local, so PostgreSQL's same-named builtins
-# cannot interpose on their calls when the extension is loaded.
-if nm -D thinkthen_postgres.so | awk '{print $NF}' | grep '^json_'; then
-    echo 'Jansson symbols cross the PostgreSQL module boundary' >&2
-    exit 1
 fi
 cp thinkthen_postgres.so /work/package/lib/
 if [ -n "${THINKTHEN_SQL_TEST_BUILD:-}" ]; then

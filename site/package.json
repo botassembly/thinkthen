@@ -5,9 +5,8 @@
   "type": "module",
   "scripts": {
     "examples": "node scripts/run-examples.mjs",
-    "reference": "node scripts/gen-reference.mjs",
     "answers": "node scripts/gen-answers.mjs",
-    "dev": "astro dev",
+    "dev": "node scripts/guide-pages.mjs && astro dev",
     "build": "node scripts/astro-build.mjs && node scripts/agent-files.mjs && node scripts/host-files.mjs && node scripts/check.mjs && node scripts/browser-box-job.mjs scripts/check-landing.mjs --strict --no-shots",
     "landing": "node scripts/browser-box-job.mjs scripts/check-landing.mjs",
     "preview": "astro preview",

@@ -14,8 +14,22 @@ use std::os::unix::fs::PermissionsExt;
 fn shell_steps_require_consent_and_pass_only_named_backend_keys() {
     let directory = tempfile::tempdir().unwrap();
     let toolbox = directory.path().join("thinkthen.json");
+    let xdg = directory.path().join("xdg");
+    let config = xdg.join("thinkthen");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(
+        config.join("config.json"),
+        json!({"backends":{"review":{
+            "format":"systemone",
+            "address":"http://127.0.0.1:1/v1",
+            "model":"review-model",
+            "key_variable":"REVIEW_API_KEY"
+        }}})
+        .to_string(),
+    )
+    .unwrap();
     let rewrite = |env: Vec<&str>| {
-        let mut step = json!({"shell":["/bin/sh","-c","printf ran > marker; system=false; openai=false; test -z \"$THINKTHEN_API_KEY\" || system=true; test -z \"$OPENAI_API_KEY\" || openai=true; printf '{\"system\":%s,\"openai\":%s}\\n' \"$system\" \"$openai\""]});
+        let mut step = json!({"shell":["/bin/sh","-c","printf ran > marker; system=false; openai=false; review=false; test -z \"$THINKTHEN_API_KEY\" || system=true; test -z \"$OPENAI_API_KEY\" || openai=true; test -z \"$REVIEW_API_KEY\" || review=true; printf '{\"system\":%s,\"openai\":%s,\"review\":%s}\\n' \"$system\" \"$openai\" \"$review\""]});
         if !env.is_empty() {
             step["env"] = json!(env);
         }
@@ -39,10 +53,13 @@ fn shell_steps_require_consent_and_pass_only_named_backend_keys() {
     assert!(!directory.path().join("marker").exists());
     assert!(String::from_utf8_lossy(&refused.stderr).contains("--allow-shell"));
     for (names, expected) in [
-        (vec![], json!({"system":false,"openai":false})),
         (
-            vec!["OPENAI_API_KEY"],
-            json!({"system":false,"openai":true}),
+            vec![],
+            json!({"system":false,"openai":false,"review":false}),
+        ),
+        (
+            vec!["OPENAI_API_KEY", "REVIEW_API_KEY"],
+            json!({"system":false,"openai":true,"review":true}),
         ),
     ] {
         rewrite(names.clone());
@@ -51,6 +68,8 @@ fn shell_steps_require_consent_and_pass_only_named_backend_keys() {
             .args(["run", "inspect", "--backend", "stub", "--allow-shell"])
             .env("THINKTHEN_API_KEY", "secret-system")
             .env("OPENAI_API_KEY", "secret-openai")
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("REVIEW_API_KEY", "synthetic-review")
             .output()
             .unwrap();
         assert!(
@@ -64,7 +83,8 @@ fn shell_steps_require_consent_and_pass_only_named_backend_keys() {
         );
         let notice = String::from_utf8_lossy(&output.stderr);
         assert_eq!(notice.contains("OPENAI_API_KEY"), !names.is_empty());
-        assert!(!notice.contains("secret-"));
+        assert_eq!(notice.contains("REVIEW_API_KEY"), !names.is_empty());
+        assert!(!notice.contains("secret-") && !notice.contains("synthetic-review"));
     }
 }
 

@@ -69,11 +69,12 @@ try {
     assert.equal(result.status, 2, `${id} must refuse runtime compilation before tool/package setup`);
     assert.match(result.stderr, /Use a prepared/);
   }
-  for (const name of ['scripts/run-examples.mjs', 'scripts/windows-example.mjs', 'scripts/bundle-runtimes.mjs', 'scripts/runtime-examples.py', 'scripts/capture-backend.mjs', 'src/lib/binary.mjs', 'src/lib/json-values.mjs', 'src/lib/examples.mjs', 'src/lib/prepared-examples.mjs', 'src/lib/xlsx.mjs']) write(name, fs.readFileSync(name, 'utf8'));
+  for (const name of ['scripts/run-examples.mjs', 'scripts/windows-example.mjs', 'scripts/bundle-runtimes.mjs', 'scripts/runtime-examples.py', 'scripts/capture-backend.mjs', 'src/lib/binary.mjs', 'src/lib/json-values.mjs', 'src/lib/examples.mjs', 'src/lib/prepared-examples.mjs', 'src/lib/site.mjs', 'src/lib/xlsx.mjs']) write(name, fs.readFileSync(name, 'utf8'));
   write('product.config.mjs', 'export default { binary: "thinkthen", binDir: "../bin", versionArgs: ["--version"], exampleLocalCaptures: ["exit-interrupt", "version", "error-key-missing", "ans-field-piped", "ans-field-piped-missing", "ans-json-on-table"], exampleLocalCaptureCodes: { "error-key-missing": "usage.key", "ans-field-piped": "record.json", "ans-field-piped-missing": "record.missing", "ans-json-on-table": "usage.option" }, exampleLocalCaptureNotices: { "exit-interrupt": "thinkthen: cancelling; press Ctrl-C again to exit" }, exampleKeylessCaptures: ["error-key-missing"], exampleWithheldCaptures: ["backend-wire", "error-reply", "error-status"], exampleRoutineResults: { "routine-refusal": { exit: 1, stdout: "not sure\\n", stderr: "" } }, exampleEnv: { THINKTHEN_BACKEND: "stub" } };');
-  write('src/data/site.json', '{"version":"0.2.0"}');
+  write('src/data/site.json', '{}');
+  fs.writeFileSync(path.join(scratch, 'Cargo.toml'), '[workspace.package]\nversion = "9.8.7"\n');
   fs.mkdirSync(path.join(scratch, 'bin'));
-  fs.writeFileSync(path.join(scratch, 'bin/thinkthen'), '#!/bin/sh\nprintf "thinkthen 0.2.0\\n"\n', { mode: 0o755 });
+  fs.writeFileSync(path.join(scratch, 'bin/thinkthen'), '#!/bin/sh\nprintf "thinkthen 9.8.7\\n"\n', { mode: 0o755 });
   fs.writeFileSync(path.join(scratch, 'responses.json'), '{}');
   const withoutArtifacts = spawnSync(process.execPath, ['scripts/run-examples.mjs', '--replay', 'version'], { cwd: site, encoding: 'utf8', env: { PATH: process.env.PATH } });
   assert.match(withoutArtifacts.stderr, /require an absolute SITE_CAPTURE_ARTIFACT_DIR/);
@@ -179,7 +180,7 @@ try {
   const local = JSON.parse(fs.readFileSync(path.join(site, 'examples/version/capture.json')));
   assert.equal(local.backend, 'local');
   assert.equal(local.responses, undefined);
-  assert.equal(fs.readFileSync(path.join(site, 'examples/version/output.txt'), 'utf8'), 'thinkthen 0.2.0\n');
+  assert.equal(fs.readFileSync(path.join(site, 'examples/version/output.txt'), 'utf8'), 'thinkthen 9.8.7\n');
   assert.equal(fs.existsSync(path.join(site, 'examples/version/unverified')), false);
   write('examples/version/run.sh', post + 'thinkthen --version\n');
   assert.match(run('version').stderr, /local example used the capture transport/);
@@ -224,7 +225,7 @@ exit 2
   write('scripts/node-env.sh', ':\n');
   fs.mkdirSync(path.join(scratch, 'scripts'));
   fs.writeFileSync(path.join(scratch, 'scripts/native-tools-env'), 'test -z "${SITE_RUNTIME_BUNDLE:-}" || { touch build-env-entered; exit 99; }\n');
-  const generator = path.join(scratch, 'scripts/jvm-generated');
+  const generator = path.join(scratch, 'scripts/typescript-prepare');
   fs.writeFileSync(generator, 'first generator\n');
   const git = (...args) => {
     const result = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', ...args], { cwd: scratch, encoding: 'utf8' });
@@ -256,7 +257,7 @@ exit 2
   fs.mkdirSync(mockTools);
   fs.writeFileSync(path.join(mockTools, 'cargo'), '#!/bin/sh\necho "CLI-only build reached" >&2\nexit 43\n', { mode: 0o755 });
   const cliOnly = (mode) => spawnSync('sh', ['scripts/source-job.sh', mode, 'version'], { cwd: site, encoding: 'utf8', env: { ...noPrefix, PATH: `${mockTools}:${process.env.PATH}` } });
-  assert.equal(cliOnly('reference').status, 43, 'reference-only generation can build its CLI despite a partial local SDK tree');
+  assert.equal(cliOnly('answers').status, 43, 'answers-only generation can build its CLI despite a partial local SDK tree');
   fs.rmdirSync(localPackages);
   assert.equal(cliOnly('routine').status, 43, 'a no-prefix CLI-only routine still reaches its CLI build');
   fs.writeFileSync(path.join(packages, 'source-commit'), `${stagedSource}\n`);
@@ -277,7 +278,7 @@ exit 2
   fs.mkdirSync(path.join(scratch, 'target/site-packages'));
   assert.match(reuse().stderr, /conflicts with the validated package prefix/, 'conflicting local packages are never overwritten');
   fs.writeFileSync(generator, 'changed generator\n');
-  git('add', 'scripts/jvm-generated');
+  git('add', 'scripts/typescript-prepare');
   git('commit', '-qm', 'Change a package generator');
   assert.match(reuse().stderr, /Prepared packages differ from this source/, 'package generator changes invalidate reuse before consumers run');
   write('examples/lang-go/show.go', 'package main\n');

@@ -1,19 +1,19 @@
 [workspace]
-members = ["crates/thinkthen-proxy", "crates/thinkthen-sql", "crates/thinkthen", "crates/thinkthen-ffi", "crates/loopback", "sdk/python/native", "sdk/typescript/native", "sdk/r/native"]
-exclude = ["sdk/r/native/vendor/extendr-ffi", "sdk/r/native/vendor/extendr-api"]
+members = ["crates/thinkthen", "crates/thinkthen-ffi", "crates/loopback", "sdk/python/native", "sdk/typescript/native"]
 resolver = "3"
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.95.0"
 license = "MIT"
 repository = "https://github.com/botassembly/thinkthen"
 
 [workspace.dependencies]
+base64 = "0.22.1"
 # Every HTTP consumer disables dependency wire tracing to protect credentials.
 log = { version = "0.4", features = ["max_level_debug", "release_max_level_debug"] }
-thinkthen = { path = "crates/thinkthen", version = "0.2.0", default-features = false }
+thinkthen = { path = "crates/thinkthen", version = "0.3.0", default-features = false }
 loopback = { path = "crates/loopback" }
 socket2 = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -31,7 +31,7 @@ ureq = { version = "=3.4.2", default-features = false, features = ["rustls-no-pr
 [workspace.metadata.supply-chain]
 cargo-deny = "0.20.2"
 cargo-machete = "0.9.2"
-advisory-revision = "99670cfc0bc574433034b75876a4b791ccaa2efb"
+advisory-revision = "b5747e8b3a855e37e7667a550df07110e553de13"
 
 [workspace.lints.rust]
 missing_debug_implementations = "forbid"
@@ -51,9 +51,13 @@ todo = "deny"
 unimplemented = "deny"
 unwrap_used = "deny"
 
+# Test and debug builds keep only line tables: a panic's backtrace still names each
+# file and line. With the gate's incremental builds off, a Rust gate's build folder on
+# the Linux build machine fell from 36 to 12 GiB and its test stage from 1408 to 547
+# seconds (ticket 0928, j59511). The release profile is unchanged.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 overflow-checks = true
 
-[patch.crates-io]
-extendr-ffi = { path = "sdk/r/native/vendor/extendr-ffi" }
-extendr-api = { path = "sdk/r/native/vendor/extendr-api" }

@@ -1,10 +1,11 @@
 // The site checks that run on the built site:
 //   front matter is complete, no two files make one page, the word list holds, prose never
-//   types the version, the README's install lines match, no broken internal link or anchor,
+//   types the version, the error-code lists match the contract, no broken internal link or anchor,
 //   every page has an incoming link, the agent and host files exist (with no raw component
 //   tag in a Markdown twin or llms-full.txt), every old address
-//   (and its Markdown twin) still resolves, and each redirect lands on a built page.
-// The other checks run earlier in npm run build: examples, generated reference, astro warnings.
+//   (and its Markdown twin) still resolves, each redirect lands on a built page, and every
+//   example is named by a committed file outside examples/.
+// Astro warnings fail scripts/astro-build.mjs, which runs first. scripts/site-check runs it all.
 //   node scripts/check.mjs             the build check
 //   node scripts/check.mjs --publish   also fail on addresses the publishing step must serve
 //                                      (product.hostFiles), once they are placed in dist/
@@ -13,10 +14,11 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import YAML from 'yaml';
 import product from '../product.config.mjs';
-import site from '../src/data/site.json' with { type: 'json' };
+import site from '../src/lib/site.mjs';
 import { bannedWords, commandLines, proseOnly } from '../src/lib/docs-rules.mjs';
 import { menuPages } from '../src/lib/sitemap.mjs';
 import redirects from '../src/data/redirects.json' with { type: 'json' };
+import guides from '../src/data/guides.json' with { type: 'json' };
 import { pages, pageMarkdown, splitCode } from './pages.mjs';
 import { EXAMPLES, inputFiles, readExample, matchesExampleInputDownload } from '../src/lib/examples.mjs';
 
@@ -26,8 +28,21 @@ const all = pages();
 const errors = [];
 const notices = [];
 
-const helpTables = spawnSync(process.execPath, ['scripts/help-tables.mjs', '--rendered'], { encoding: 'utf8' });
-if (helpTables.status !== 0) errors.push(helpTables.stderr.trim() || helpTables.stdout.trim() || 'Rendered help table check did not run');
+// A site built without the program shows a fixed line for each option table; only the site
+// check builds one, and no other check, the publishing one included, accepts it.
+const builtWithout = fs.existsSync(path.join(dist, 'version.json')) && JSON.parse(fs.readFileSync(path.join(dist, 'version.json'), 'utf8')).program === null;
+if (builtWithout && !product.withoutProgram) {
+  const refusal = 'dist/version.json: this site was built without the program (SITE_WITHOUT_PROGRAM=1), so its option tables are placeholders; build it with the program';
+  fs.writeFileSync('content-report.json', JSON.stringify({ errors: [refusal] }, null, 2) + '\n');
+  console.error(refusal);
+  process.exit(1);
+}
+
+// A build without the program has no help to compare; scripts/site-check names the gap.
+if (!product.withoutProgram) {
+  const helpTables = spawnSync(process.execPath, ['scripts/help-tables.mjs', '--rendered'], { encoding: 'utf8' });
+  if (helpTables.status !== 0) errors.push(helpTables.stderr.trim() || helpTables.stdout.trim() || 'Rendered help table check did not run');
+}
 
 const pythonExamples = spawnSync('python3', ['scripts/check-python-examples.py'], { encoding: 'utf8' });
 if (pythonExamples.status !== 0) errors.push(pythonExamples.stderr.trim() || 'Python example check did not run');
@@ -51,18 +66,25 @@ for (const p of all) {
   const lead = markdown.split(/\n\s*\n/)[1] ?? '';
   if (!releasePost && lead.includes(site.version)) errors.push(`${p.route}: lead names the version`);
 
-  for (const finding of bannedWords(proseOnly(markdown), p.route))
+  // A guide page's body is the guide in docs/surfaces/, whose own wording and code stand;
+  // the site's rules govern its title and description, from src/data/guides.json, and every
+  // other page (site/WRITING.md).
+  const guide = Object.hasOwn(guides, p.slug);
+  const head = `# ${p.data.title}\n\n${p.data.description}\n`;
+  for (const finding of bannedWords(guide ? head : proseOnly(markdown), p.route))
     errors.push(`${p.route}: banned word "${finding.word}". ${finding.use}`);
-  for (const finding of commandLines(markdown))
+  for (const finding of guide ? [] : commandLines(markdown))
     errors.push(`${p.route}: command line has ${finding.length} characters (72 maximum): ${finding.line}`);
-  if (/\bstub\b/i.test(`${p.data.title}\n${p.data.description}\n${markdown}`)) errors.push(`${p.route}: page names the stub`);
+  if (/\bstub\b/i.test(guide ? head : `${head}${markdown}`)) errors.push(`${p.route}: page names the stub`);
 }
 for (const expected of menuPages) {
   const p = all.find((page) => page.route === expected.route);
   if (!p) { errors.push(`${expected.route}: sitemap page missing`); continue; }
   const name = expected.slug.startsWith('sdks/') && !['duckdb', 'sqlite', 'postgresql', 'sql'].includes(expected.slug.split('/')[1])
     ? `${expected.label} SDK` : expected.route === '/' ? product.name : expected.label;
-  if (p.data.title !== name) errors.push(`${expected.route}: title must be ${name}, got ${p.data.title}`);
+  // A page whose title is too long for the menu gives the menu's label in sidebar.label.
+  const label = p.data.sidebar?.label ?? p.data.title;
+  if (label !== name) errors.push(`${expected.route}: menu label must be ${name}, got ${label}; set the title or sidebar.label`);
   const fn = expected.route.match(/^\/functions\/([^/]+)\/$/)?.[1];
   if (fn) {
     const tables = [...p.body.matchAll(/<FunctionOptions\s+name="([^"]+)"\s*\/>/g)].map((match) => match[1]);
@@ -70,13 +92,41 @@ for (const expected of menuPages) {
   }
 }
 
-// With product.readmeInstallLines, the repository README repeats every install line of site.json
-// exactly. (A README rendered from site.json by scripts/readme.mjs is checked there instead.)
-const readme = path.resolve('../README.md');
-if (product.readmeInstallLines && fs.existsSync(readme)) {
-  const text = fs.readFileSync(readme, 'utf8');
-  for (const [k, line] of Object.entries(site.install ?? {})) if (typeof line === 'string' && !text.includes(line)) errors.push(`README.md: install line install.${k} differs from src/data/site.json`);
+// Every example is named by a committed page, data file, question list or script outside
+// examples/, or reached by a path from a named example's files, so an example no page shows
+// cannot build up unseen. A name preceded by a slash is a page address
+// (/functions/decide/python/), not an example, unless it follows examples/. Outside site/, a
+// bare word is often a test case's or a comment's word that matches an id by chance, so
+// only a path, site/examples/ID, names an example there; plans and tickets under sdlc/ never do.
+// product.config.mjs builds the local capture ids at run time, so they count as named.
+const repoFiles = spawnSync('git', ['-C', '..', 'ls-files', '-z'], { encoding: 'utf8' }).stdout.split('\0').filter(Boolean);
+const exampleIds = [...new Set(repoFiles.filter((f) => /^site\/examples\/.+\/run\.(sh|ps1)$/.test(f)).map((f) => path.dirname(f).slice('site/examples/'.length)))];
+const exampleOf = (rel) => exampleIds.find((id) => rel === id || rel.startsWith(`${id}/`));
+const textOf = (f) => {
+  const file = path.resolve('..', f);
+  const bytes = fs.statSync(file, { throwIfNoEntry: false })?.isFile() ? fs.readFileSync(file) : null;
+  return bytes && !bytes.includes(0) ? bytes.toString('utf8') : '';
+};
+const named = new Set(product.exampleLocalCaptures);
+const idPattern = [...exampleIds].sort((a, b) => b.length - a.length).map((id) => id.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+const nameRule = new RegExp(`(?<![\\w-])(?<!(?<!examples)/)(${idPattern})(?![\\w-])`, 'g');
+const pathRule = new RegExp(`(?<=site/examples/)(${idPattern})(?![\\w-])`, 'g');
+const reaches = new Map(exampleIds.map((id) => [id, new Set()]));
+for (const f of repoFiles) {
+  if (f.startsWith('sdlc/')) continue;
+  if (!f.startsWith('site/examples/')) { for (const [, id] of textOf(f).matchAll(f.startsWith('site/') ? nameRule : pathRule)) named.add(id); continue; }
+  const from = exampleOf(path.posix.dirname(f).slice('site/examples/'.length));
+  if (!from) continue;
+  for (const [ref] of textOf(f).matchAll(/(?:\.\.\/)+[\w./-]+|site\/examples\/[\w./-]+/g)) {
+    const target = path.posix.normalize(ref.startsWith('site/') ? ref : path.posix.join(path.posix.dirname(f), ref));
+    const to = target.startsWith('site/examples/') && exampleOf(target.slice('site/examples/'.length));
+    if (to && to !== from) reaches.get(from).add(to);
+  }
 }
+for (const id of named) for (const to of reaches.get(id) ?? []) named.add(to);
+const unnamed = exampleIds.filter((id) => !named.has(id)).sort();
+for (const id of unnamed) errors.push(`examples/${id}: no committed page, data file, question list or script names this example; show it on a page or delete it`);
+if (unnamed.length) console.error(`${unnamed.length} of ${exampleIds.length} examples are named by nothing outside examples/`);
 
 // Example inputs: every file an example reads from its own folder shows on each page that runs
 // the example, through <ExampleFile>, a shown script or output that holds it, or a link to a
@@ -105,6 +155,18 @@ for (const [p, ids] of runsOn) {
       errors.push(`${path.relative('.', p.file)}: example ${id} reads ${f}, which the page neither shows nor links to a page that shows; add <ExampleFile id="${id}" file="${f}" />`);
     }
   }
+}
+
+// Error codes: src/data/errors.json and the troubleshooting page each list every code of the
+// contract, and no other, so a code added or removed there cannot leave either list behind.
+const contractCodes = new Set(JSON.parse(fs.readFileSync(path.resolve('../schemas/contract.json'), 'utf8')).codes.map((code) => code.name));
+const errorLists = {
+  'src/data/errors.json': new Set(Object.keys(JSON.parse(fs.readFileSync('src/data/errors.json', 'utf8')).codes)),
+  'src/content/docs/reference/troubleshooting.mdx': new Set([...fs.readFileSync('src/content/docs/reference/troubleshooting.mdx', 'utf8').matchAll(/\*\*Code:\*\* `([^`]+)`/g)].map((match) => match[1])),
+};
+for (const [file, listed] of Object.entries(errorLists)) {
+  for (const code of contractCodes) if (!listed.has(code)) errors.push(`${file}: lacks error code ${code}, which schemas/contract.json has`);
+  for (const code of listed) if (!contractCodes.has(code)) errors.push(`${file}: lists error code ${code}, which schemas/contract.json lacks`);
 }
 
 // Links and anchors, read from main content and the reader's surface navigation.
@@ -225,7 +287,7 @@ for (const f of ['sitemap-index.xml', 'sitemap.xml', 'robots.txt', 'version.json
 if (fs.existsSync(path.join(dist, 'robots.txt')) && !fs.readFileSync(path.join(dist, 'robots.txt'), 'utf8').includes(`Sitemap: ${new URL('/sitemap.xml', product.site).href}`)) errors.push('dist/robots.txt: does not name the sitemap');
 if (fs.existsSync(path.join(dist, 'version.json'))) {
   const v = JSON.parse(fs.readFileSync(path.join(dist, 'version.json'), 'utf8'));
-  if (v.version !== site.version) errors.push(`dist/version.json: version ${v.version}, site.json ${site.version}`);
+  if (v.version !== site.version) errors.push(`dist/version.json: version ${v.version}, Cargo.toml ${site.version}`);
 }
 const card = path.join(dist, 'social-card.png');
 if (fs.existsSync(card)) {

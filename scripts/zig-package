@@ -25,8 +25,6 @@ for name in zig_paths((root / 'sdk/zig/build.zig.zon').read_text()):
 shutil.copy2(root / "LICENSE", package / "LICENSE")
 (package / "include").mkdir()
 shutil.copy2(root / "crates/thinkthen-ffi/include/thinkthen.h", package / "include/thinkthen.h")
-from zig_codes import generate
-generate(root, package / "src/error_codes.zig")
 prepared = os.environ.get("THINKTHEN_ZIG_NATIVE_FILE")
 cache = None if prepared else Path(subprocess.check_output([str(root / "scripts/native-prepare"), "--path"], text=True).strip())
 host = current()

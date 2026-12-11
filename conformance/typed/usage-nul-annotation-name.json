@@ -22,6 +22,7 @@
   "expected": {
     "error": "usage.name"
   },
+  "expected_class": "usage",
   "requests": 0,
   "not_applicable": {
     "r": "R native strings cannot contain embedded NUL; the native character conversion boundary rejects this input.",

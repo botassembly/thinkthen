@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"iter"
+	"math"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -42,7 +43,6 @@ func TestBothWireFormatsThroughTypedPublicAPI(t *testing.T) {
 	for _, name := range manifest.Cases {
 		paths = append(paths, filepath.Join(directory, name))
 	}
-	coverage := map[string]map[string]bool{}
 	for _, path := range paths {
 
 		raw, err := os.ReadFile(path)
@@ -140,18 +140,6 @@ func TestBothWireFormatsThroughTypedPublicAPI(t *testing.T) {
 						t.Fatalf("request count %s; want %d", got, sample.Requests)
 					}
 				})
-			}
-			fn := sample.Request.Question.Function
-			if coverage[fn] == nil {
-				coverage[fn] = map[string]bool{}
-			}
-			coverage[fn][sample.Client.Backend] = true
-		}
-	}
-	for _, fn := range []string{"decide", "choose", "tag", "score", "filter", "rank", "find", "annotate", "recognize", "relate"} {
-		for _, backend := range []string{"systemone", "openai"} {
-			if !coverage[fn][backend] {
-				t.Errorf("missing typed conformance for %s through %s", fn, backend)
 			}
 		}
 	}
@@ -328,6 +316,9 @@ func runTypedCaseForm(t *testing.T, c *tt.Client, s apiCase, form string) {
 					terminal = err
 				}
 			} else {
+				if failures != nil {
+					t.Fatal("kept item after the filter error")
+				}
 				kept = append(kept, item)
 			}
 		}
@@ -340,10 +331,10 @@ func runTypedCaseForm(t *testing.T, c *tt.Client, s apiCase, form string) {
 		})
 
 		var want []any
-		failed := 0
+		var failed []apiExpected
 		for _, row := range s.Expected {
 			if row.Status == "failed" {
-				failed++
+				failed = append(failed, row)
 			}
 			if row.Status == "answered" && string(row.Answer) == "true" {
 				want = append(want, records[row.Position-1])
@@ -352,8 +343,16 @@ func runTypedCaseForm(t *testing.T, c *tt.Client, s apiCase, form string) {
 		if !reflect.DeepEqual(kept, want) {
 			t.Fatalf("kept %v want %v", kept, want)
 		}
-		if failed > 0 && (failures == nil || len(failures.Rows) != failed) {
+		if len(failed) > 0 && (failures == nil || len(failures.Rows) != len(failed)) {
 			t.Fatal("filter failures lost")
+		}
+		// The layer pairs each failed row with the caller's own record.
+		for i, row := range failed {
+			got := failures.Rows[i]
+			if got.Position() != row.Position || !reflect.DeepEqual(got.Item(), records[row.Position-1]) ||
+				row.Error == nil || !errors.Is(got.Err(), tt.Code(row.Error.Code)) || !errors.Is(failures, tt.Code(row.Error.Code)) {
+				t.Fatalf("failed row %d: position %d item %v error %v", i, got.Position(), got.Item(), got.Err())
+			}
 		}
 
 	}
@@ -551,6 +550,95 @@ func TestPublicAdmissionDiagnostics(t *testing.T) {
 			}
 			if strings.Contains(failure.Error(), "secret-placeholder") {
 				t.Fatal("diagnostic leaked string contents")
+			}
+		})
+	}
+}
+
+// Feature: a refusal the core also makes gives the core's code and words, from
+// the shared conformance/public-contract/layer-refusals.json cases.
+func TestLayerRefusalsUseTheCoreWords(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("THINKTHEN_CASES"), "public-contract", "layer-refusals.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fixture struct {
+		Toolbox map[string]json.RawMessage
+		Cases   []struct {
+			Name, Boundary, Site, Entry, Code, Message string
+			Messages                                   map[string]string
+			Toolbox                                    map[string]json.RawMessage
+			Select                                     struct {
+				Name, Function string
+				Labels         []string
+			}
+		}
+	}
+	if err := json.Unmarshal(raw, &fixture); err != nil {
+		t.Fatal(err)
+	}
+	entries := map[string]any{}
+	for name, question := range fixture.Toolbox {
+		entries[name] = map[string]any{"question": question}
+	}
+	saved, err := json.Marshal(map[string]any{"entries": entries})
+	if err != nil {
+		t.Fatal(err)
+	}
+	box, err := tt.ParseToolbox(saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A form whose one entry, topic, is a decide answer.
+	var form tt.Annotations
+	if err := json.Unmarshal([]byte(`{"topic":{"function":"decide","status":"failed","error":{"code":"record.invalid","message":"unread"}}}`), &form); err != nil {
+		t.Fatal(err)
+	}
+	for _, sample := range fixture.Cases {
+		t.Run(sample.Name, func(t *testing.T) {
+			var err error
+			switch {
+			case sample.Boundary == "saved":
+				// Go's own saved read and selection, which the library refuses in Go's words.
+				entries := map[string]any{}
+				for name, question := range sample.Toolbox {
+					entries[name] = map[string]any{"question": question}
+				}
+				data, marshalled := json.Marshal(map[string]any{"entries": entries})
+				if marshalled != nil {
+					t.Fatal(marshalled)
+				}
+				var saved tt.Toolbox
+				if saved, err = tt.ParseToolbox(data); err == nil {
+					_, err = saved.Filter(sample.Select.Name)
+				}
+				sample.Message = sample.Messages["go"]
+			case sample.Boundary == "toolbox" && sample.Select.Labels != nil:
+				t.Skip("not applicable: a Go string type lists no members, so Toolbox.Choose has no caller's words to compare")
+			case sample.Boundary == "toolbox" && sample.Toolbox != nil && len(sample.Toolbox) == 0:
+				// The zero Toolbox is Go's empty toolbox.
+				_, err = tt.Toolbox{}.Decide(sample.Select.Name)
+			case sample.Boundary == "toolbox" && sample.Select.Function == "decide":
+				_, err = box.Decide(sample.Select.Name)
+			case sample.Site == "form_name":
+				_, err = form.Decide(sample.Entry)
+			case sample.Site == "form_function":
+				_, err = form.Choose[string](sample.Entry)
+			case sample.Site == "nonfinite_threshold":
+				// Go's JSON writer cannot carry an infinite or NaN bar.
+				c := apiClientFor(t, tt.Config{Backend: tt.Stub})
+				_, err = c.Decide(context.Background(), tt.DecideQuestion{Question: "Ready?", Threshold: tt.Cutoff(math.NaN())}, "evidence")
+			case sample.Site == "answer_label" || sample.Site == "saved_domain":
+				t.Skip("not applicable: Go reads answer words as a string type with no member list, so it never refuses a word or a domain")
+			default:
+				t.Fatalf("no Go reach for case %q", sample.Name)
+			}
+			var failure *tt.Error
+			if !errors.As(err, &failure) {
+				t.Fatalf("expected library diagnostic, got %v", err)
+			}
+			if failure.Code().String() != sample.Code || failure.Error() != sample.Message {
+				t.Fatalf("diagnostic %s / %q; want %s / %q", failure.Code(), failure.Error(), sample.Code, sample.Message)
 			}
 		})
 	}

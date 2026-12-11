@@ -54,28 +54,28 @@ decide prints `true` for yes and `false` for no. Set a low and a high bar, and i
 
 The same ten functions, in your code or your database:
 
-- [Python SDK](https://thinkthen.dev/sdks/python/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/python.md)
-- [pandas guide](https://thinkthen.dev/sdks/pandas/), with its [tested guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/pandas.md)
-- [Polars guide](https://thinkthen.dev/sdks/polars/), with its [tested guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/polars.md)
-- [TypeScript SDK](https://thinkthen.dev/sdks/typescript/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/typescript.md)
-- [Go SDK](https://thinkthen.dev/sdks/go/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/go.md)
-- [Java SDK](https://thinkthen.dev/sdks/java/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/java.md)
-- [Kotlin SDK](https://thinkthen.dev/sdks/kotlin/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/kotlin.md)
-- [C# SDK](https://thinkthen.dev/sdks/csharp/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/csharp.md)
-- [R SDK](https://thinkthen.dev/sdks/r/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/r.md)
-- [Ruby SDK](https://thinkthen.dev/sdks/ruby/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/ruby.md)
-- [Rust SDK](https://thinkthen.dev/sdks/rust/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/rust.md)
-- [Swift SDK](https://thinkthen.dev/sdks/swift/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/swift.md)
-- [Zig SDK](https://thinkthen.dev/sdks/zig/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/zig.md)
-- [C SDK](https://thinkthen.dev/sdks/c/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/c.md)
-- [C++ SDK](https://thinkthen.dev/sdks/cpp/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/cpp.md)
-- [DuckDB](https://thinkthen.dev/sdks/duckdb/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/duckdb.md)
-- [SQLite](https://thinkthen.dev/sdks/sqlite/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/sqlite.md)
-- [PostgreSQL](https://thinkthen.dev/sdks/postgresql/), with its [guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/postgresql.md)
+- [Python SDK](https://thinkthen.dev/sdks/python/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/python.md)
+- [pandas guide](https://thinkthen.dev/sdks/pandas/), with its [tested guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/pandas.md)
+- [Polars guide](https://thinkthen.dev/sdks/polars/), with its [tested guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/polars.md)
+- [TypeScript SDK](https://thinkthen.dev/sdks/typescript/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/typescript.md)
+- [Go SDK](https://thinkthen.dev/sdks/go/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/go.md)
+- [Java SDK](https://thinkthen.dev/sdks/java/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/java.md)
+- [Kotlin SDK](https://thinkthen.dev/sdks/kotlin/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/kotlin.md)
+- [C# SDK](https://thinkthen.dev/sdks/csharp/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/csharp.md)
+- [R SDK](https://thinkthen.dev/sdks/r/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/r.md)
+- [Ruby SDK](https://thinkthen.dev/sdks/ruby/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/ruby.md)
+- [Rust SDK](https://thinkthen.dev/sdks/rust/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/rust.md)
+- [Swift SDK](https://thinkthen.dev/sdks/swift/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/swift.md)
+- [Zig SDK](https://thinkthen.dev/sdks/zig/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/zig.md)
+- [C SDK](https://thinkthen.dev/sdks/c/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/c.md)
+- [C++ SDK](https://thinkthen.dev/sdks/cpp/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/cpp.md)
+- [DuckDB](https://thinkthen.dev/sdks/duckdb/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/duckdb.md)
+- [SQLite](https://thinkthen.dev/sdks/sqlite/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/sqlite.md)
+- [PostgreSQL](https://thinkthen.dev/sdks/postgresql/), with its [guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/postgresql.md)
 
-The [C and C++ guide index](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/c-cpp.md) links to each native guide. The [shared SQL guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/sql.md) explains the rules the databases share.
+The [C and C++ guide index](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/c-cpp.md) links to each native guide. The [shared SQL guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/sql.md) explains the rules the databases share.
 
-The [command guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/bash.md) shows the ten functions and result handling, and [Where your text goes](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/service.md) covers keys and connection settings.
+The [command guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/bash.md) shows the ten functions and result handling, and [Where your text goes](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/service.md) covers keys and connection settings.
 
 ## Verify a download
 

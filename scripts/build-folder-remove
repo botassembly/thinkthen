@@ -1,0 +1,35 @@
+#!/bin/sh
+# Usage: scripts/build-folder-remove FOLDER
+# Removes a release check's build folder and prints what it removed or kept. It
+# removes only a real folder strictly inside this checkout, after symbolic links
+# and .. are resolved, that git ignores and that holds no tracked file; any other
+# folder, such as the checkout itself, its parent, .git or a source folder, is kept
+# (ticket 0892).
+set -eu
+cd "$(dirname "$0")/.."
+if [ "$#" -ne 1 ]; then
+    echo 'usage: scripts/build-folder-remove FOLDER' >&2
+    exit 2
+fi
+root=$(pwd -P)
+folder=$1
+case "$folder" in /*) ;; *) folder="$root/$folder" ;; esac
+if [ ! -d "$folder" ]; then
+    printf 'No build folder to remove: %s\n' "$folder"
+    exit 0
+fi
+resolved=$(cd "$folder" && pwd -P)
+keep() {
+    printf 'Kept build folder %s: %s\n' "$1" "$folder"
+    exit 0
+}
+case "$resolved" in
+    "$root"/.git|"$root"/.git/*) keep 'inside .git' ;;
+    "$root"/?*) ;;
+    *) keep 'outside the checkout' ;;
+esac
+git check-ignore -q -- "$resolved" || keep 'that git does not ignore'
+[ -z "$(git ls-files -- "$resolved" | head -n 1)" ] || keep 'that holds tracked files'
+size=$(du -sk "$resolved" 2>/dev/null | cut -f1) || size=
+rm -rf "$resolved"
+printf 'Removed build folder: %s (%s KiB)\n' "$resolved" "${size:-0}"

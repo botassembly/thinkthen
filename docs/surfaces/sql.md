@@ -573,17 +573,16 @@ The error for failed records reports how many failed out of those judged, follow
 
 When an error is raised for failed records, treat any rows your program had already read from that statement as not returned. PostgreSQL never hands any over. SQLite and DuckDB can hand over rows before the error reaches a program that reads them one at a time. In all three, the statement has failed and nothing is saved.
 
-## Upgrading from 0.1
+## Any operation
 
-The baseline is the database implementation in the [published 0.1.2 source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip).
+`thinkthen_call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as JSON in its `result` column. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes. This asks whether `describe` is one of them:
 
-| 0.1.2 | Now |
-| --- | --- |
-| Scalar calls return a bare answer or NULL | Table calls return an answer with `status`, probability and errors |
-| Keyed `_many` calls take JSON objects and return `key`/`value` | The query/table input and position/id/result columns shown above |
-| Separate details/probability functions | State and detail columns on each result |
-| find selects among supplied units | find returns a span within each record |
+```sql
+-- Differs in SQLite and PostgreSQL: how a JSON list is read.
+SELECT list_contains(json_extract_string(result, '$.operations[*].name'), 'describe') AS listed
+FROM thinkthen_call('{"operation": "describe"}');
+```
 
-Update stored queries and dependent views using this database’s calling convention. The public SQL driver ticket proves the shared contract; each database ticket proves these statements against its built extension.
+It runs only operations that read no file and start no program, and asks only the backend the session's settings choose. Any other request fails with `usage.not-allowed` before it does anything. A request needs an `operation`: to ask a question this way, use `"ask"` and put the records in the request's `records`.
 
 ---

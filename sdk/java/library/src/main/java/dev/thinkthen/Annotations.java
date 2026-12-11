@@ -7,14 +7,15 @@ public final class Annotations {
     Annotations(java.util.Map<String,Row<?,?>> entries,java.util.Map<String,java.util.List<String>> domains) { this.entries = Values.orderedMap(entries); this.domains=Values.orderedMap(domains); }
     private <E extends Enum<E>> Domain<E> domain(String name,Class<E> type) {
         var domain=Domain.of(type);
-        if (!domain.words().equals(domains.get(name))) throw new UsageException(new RowError(ErrorCode.USAGE_ARGUMENT,"Enum words do not match annotation " + name,java.util.OptionalInt.empty()),null);
+        if (!domain.words().equals(domains.get(name))) throw Values.site("usage.question","saved_domain",null);
         return domain;
     }
     public java.util.Map<String,Row<?,?>> entries() { return entries; }
     @SuppressWarnings("unchecked")
     private <A> Row<A,Object> get(String name,FunctionName function) {
         var row = entries.get(name);
-        if (row == null || row.function() != function) throw new UsageException(new RowError(ErrorCode.USAGE_ARGUMENT,"No " + function.toString().toLowerCase(java.util.Locale.ROOT) + " annotation named " + name + "; available names: " + entries.keySet(),java.util.OptionalInt.empty()),null);
+        if (row == null) throw Values.site("usage.name","form_name",name);
+        if (row.function() != function) throw Values.site("usage.function","form_function",name);
         return (Row<A,Object>) row;
     }
     public Row<Boolean,Object> decide(String name) { return get(name,FunctionName.DECIDE); }

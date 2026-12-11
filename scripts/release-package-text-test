@@ -84,6 +84,8 @@ class PackageText(unittest.TestCase):
         shutil.copytree(ROOT / 'sdk/python', source / 'sdk/python',
                         ignore=shutil.ignore_patterns('target', '__pycache__'))
         shutil.copy2(ROOT / 'LICENSE', source / 'LICENSE')
+        (source / 'docs/surfaces').mkdir(parents=True)
+        shutil.copy2(ROOT / 'docs/surfaces/python.md', source / 'docs/surfaces/python.md')
         with (source / 'sdk/python/README.md').open('a') as guide:
             guide.write('\n### Packaging and proof after approval\n\nSource-only build instructions.\n')
         output = scratch / 'pypi'
@@ -113,7 +115,7 @@ class PackageText(unittest.TestCase):
         gem_source.mkdir()
         (gem_source / 'README.md').write_text('offline source staging instructions')
         (gem_source / 'thinkthen.gemspec').write_text(
-            'Gem::Specification.new { |s| s.name="thinkthen"; s.version="0.2.0"; '
+            'Gem::Specification.new { |s| s.name="thinkthen"; s.version="' + version() + '"; '
             's.summary="Evidence"; s.authors=["Example"]; s.files=["README.md"]; s.license="MIT" }\n')
         run('gem', 'build', 'thinkthen.gemspec', cwd=gem_source)
         (folder / 'ruby').mkdir()
@@ -240,7 +242,7 @@ class PackageText(unittest.TestCase):
                 assert files[prefix + 'LICENSE'] == notices['LICENSE']
         assert files['sdk/swift/VERSION'].decode().strip() == version()
         assert files['sdk/go/thinkthen/native/dependencies.txt']
-        assert not any(name.startswith('sdk/swift/tests/') or name == 'sdk/swift/generate-codes.py' for name in files)
+        assert not any(name.startswith('sdk/swift/tests/') for name in files)
         print('Go and Swift tag archive carries trimmed guides, generated files and licenses', flush=True)
 
     def test_draft_assets(self):
@@ -278,21 +280,21 @@ class PackageText(unittest.TestCase):
 
     def test_plain_npm_pack(self):
         scratch = self.scratch
-        # Plain npm pack must generate declarations in a clean source tree.
+        # Plain npm pack must write the platform list in a clean source tree.
         source = scratch / 'npm-source'
         for name in ('sdk/typescript', 'scripts', 'schemas/contract.json'):
             path = ROOT / name
             destination = source / name
             destination.parent.mkdir(parents=True, exist_ok=True)
-            if path.is_dir(): shutil.copytree(path, destination, ignore=shutil.ignore_patterns('node_modules', '__pycache__', 'errors.js', 'errors.d.ts', '*.tgz'))
+            if path.is_dir(): shutil.copytree(path, destination, ignore=shutil.ignore_patterns('node_modules', '__pycache__', 'platforms.js', '*.tgz'))
             else: shutil.copy2(path, destination)
         output = scratch / 'plain-npm'
         output.mkdir()
         run('npm', 'pack', '--offline', '--pack-destination', output, cwd=source / 'sdk/typescript',
             env=environment(scratch))
         files = contents(next(output.glob('*.tgz')))
-        assert b'usage.abi' in files['package/errors.js'] and b'usage.abi' in files['package/errors.d.ts']
-        print('Plain npm pack regenerates the public JavaScript and TypeScript error registry', flush=True)
+        assert b'GLIBC_FLOOR' in files['package/platforms.js']
+        print('Plain npm pack writes the platform list', flush=True)
 
     def test_cargo_crate(self):
         listing = run('cargo', 'package', '-p', 'thinkthen', '--list', '--offline', '--allow-dirty', cwd=ROOT).splitlines()
@@ -357,7 +359,7 @@ class PackageText(unittest.TestCase):
                 index = json.loads(files['thinkthen/THIRD-PARTY-NOTICES/index.json'])
                 # Final notices use this producer's compiled inventory, which can
                 # omit crates that Cargo metadata resolved but never compiled.
-                removed = {'foldhash-0.2.0', 'errno-0.3.14'} & set(index['crates'])
+                removed = {name for name in index['crates'] if name.startswith(('foldhash-', 'errno-'))}
                 self.assertTrue(removed, index['crates'])
                 final = bundle(target, 'ffi', compiled=set(index['crates']) - removed)
                 supplemental = {'THIRD-PARTY-NOTICES/runtime/index.json': json.dumps({

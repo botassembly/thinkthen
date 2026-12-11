@@ -1,30 +1,48 @@
 #!/bin/sh
-# Build an external Swift 6 consumer with packaged native resources, offline.
+# Check the tracked sources against the shared header, then build an external Swift 6
+# consumer with packaged native resources, offline, and run it.
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
 unset THINKTHEN_LIBRARY
-python3 scripts/swift-consumer-staging-test
-ruff check --select F401,F841,ERA,BLE,E722,S110 scripts/swift_guide_examples.py sdk/swift/tests/*.py scripts/swift-consumer-stage scripts/swift-consumer-staging-test scripts/release/swift.py scripts/release/filter_contract.py sdk/c/tests/admission.py
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+trap 'gate_status=$?; trap - EXIT; set +e; step; exit "$gate_status"' EXIT
+step lint
+ruff check --select F401,F841,ERA,BLE,E722,S110 scripts/swift_guide_examples.py sdk/swift/tests/*.py scripts/swift-consumer-stage scripts/release/swift.py scripts/release/filter_contract.py sdk/c/tests/admission.py
 swift format lint --strict --recursive sdk/swift
 export CARGO_NET_OFFLINE=true
 if [ -z "${THINKTHEN_LOOPBACK:-}" ]; then cargo build --locked -p loopback; fi
 build_target=${CARGO_TARGET_DIR:-$root/target}
 case "$build_target" in /*) ;; *) build_target="$root/$build_target" ;; esac
 scratch=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$scratch"; exit "$gate_status"' EXIT
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$scratch"; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
+mkdir "$scratch/home" "$scratch/tmp" "$scratch/module-cache" "$scratch/header"
+export CLANG_MODULE_CACHE_PATH="$scratch/module-cache"
+step sources
+# The tracked sources need no packaging step: the manifest reads without the native library,
+# and each hand-written function type takes what the shared header declares.
+swift package --package-path sdk/swift --scratch-path "$scratch/manifest" describe >/dev/null
+cp crates/thinkthen-ffi/include/thinkthen.h "$scratch/header/"
+printf 'module CThinkThen {\n  header "thinkthen.h"\n  export *\n}\n' >"$scratch/header/module.modulemap"
+swiftc -typecheck -parse-as-library -swift-version 6 -warnings-as-errors -module-cache-path "$CLANG_MODULE_CACHE_PATH" \
+    -I "$scratch/header" sdk/swift/Sources/ThinkThen/NativeFunctions.swift sdk/swift/tests/probes/HeaderTypes.swift
+step build
 if [ -n "${THINKTHEN_SWIFT_PACKAGE:-}" ]; then
     cp -R "$THINKTHEN_SWIFT_PACKAGE" "$scratch/ThinkThen"
 else
     scripts/swift-package "$scratch/ThinkThen"
 fi
-mkdir "$scratch/home" "$scratch/tmp" "$scratch/module-cache"
-export CLANG_MODULE_CACHE_PATH="$scratch/module-cache"
 python3 scripts/swift-consumer-stage "$scratch/consumer"
 # SwiftPM has no remote dependencies to resolve. The separate consumer checks
 # normal dependency eligibility rather than only building the library itself.
 swift build --package-path "$scratch/consumer" --disable-sandbox --jobs "${CARGO_BUILD_JOBS:-2}" -Xswiftc -warnings-as-errors -Xswiftc -module-cache-path -Xswiftc "$CLANG_MODULE_CACHE_PATH" -Xcc "-fmodules-cache-path=$CLANG_MODULE_CACHE_PATH"
+step examples
 (
     unset THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BASE_URL THINKTHEN_URL THINKTHEN_BATCH
     export THINKTHEN_BACKEND=stub HOME="$scratch/home" TMPDIR="$scratch/tmp"
@@ -50,6 +68,12 @@ if [ -n "${THINKTHEN_SWIFT_OUTPUT:-}" ]; then
     cp -R "$scratch/installed/." "$THINKTHEN_SWIFT_OUTPUT/"
 fi
 
+step threads
+THINKTHEN_LOOPBACK="${THINKTHEN_LOOPBACK:-$build_target/debug/loopback}" python3 sdk/swift/tests/threads.py "$scratch/installed/Consumer"
+step batches
+THINKTHEN_LOOPBACK="${THINKTHEN_LOOPBACK:-$build_target/debug/loopback}" python3 sdk/swift/tests/batches.py "$scratch/installed/Consumer"
+step consumer
 python3 sdk/swift/tests/run.py "$scratch/installed/Consumer" "$root" "${THINKTHEN_LOOPBACK:-$build_target/debug/loopback}"
 
-THINKTHEN_LOOPBACK="${THINKTHEN_LOOPBACK:-$build_target/debug/loopback}" python3 sdk/swift/tests/review_probes.py "$scratch/installed/Consumer"
+step probes
+python3 sdk/swift/tests/review_probes.py "$scratch/installed/Consumer"

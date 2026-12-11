@@ -1,9 +1,10 @@
 //! Native discriminator values have one declaration per enum.
 /// The typed contract's native ABI major and minor, independent of package version.
 #[doc(hidden)]
-// Major five owns native row answers behind an opaque payload.
-// Minor one adds an exact saved-name inventory for host key admission.
-pub const ABI_VERSION: u32 = (5 << 16) | 1;
+// Major six keeps the general call, C's and C++'s typed functions and the database
+// functions, and removes every export no language layer names: the value readers, the
+// one-call functions but decide, the call events and the JSON openers.
+pub const ABI_VERSION: u32 = 6 << 16;
 macro_rules! discriminators {
     ($(#[$attr:meta])* pub enum $name:ident { $($(#[$vattr:meta])* $variant:ident=$value:literal),+ $(,)? }) => {
         $(#[$attr])* #[repr(u32)] pub enum $name {$($(#[$vattr])* $variant=$value,)+}

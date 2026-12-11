@@ -137,6 +137,36 @@
           "const": "usage.table"
         },
         {
+          "description": "usage.experiment",
+          "type": "string",
+          "const": "usage.experiment"
+        },
+        {
+          "description": "usage.held-out-spent",
+          "type": "string",
+          "const": "usage.held-out-spent"
+        },
+        {
+          "description": "usage.saved-answers",
+          "type": "string",
+          "const": "usage.saved-answers"
+        },
+        {
+          "description": "usage.shell",
+          "type": "string",
+          "const": "usage.shell"
+        },
+        {
+          "description": "usage.price",
+          "type": "string",
+          "const": "usage.price"
+        },
+        {
+          "description": "usage.not-allowed",
+          "type": "string",
+          "const": "usage.not-allowed"
+        },
+        {
           "description": "record.json",
           "type": "string",
           "const": "record.json"
@@ -200,6 +230,11 @@
           "description": "local.request-limit",
           "type": "string",
           "const": "local.request-limit"
+        },
+        {
+          "description": "local.eval",
+          "type": "string",
+          "const": "local.eval"
         },
         {
           "description": "internal.bug",

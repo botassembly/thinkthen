@@ -54,6 +54,7 @@ for statement in (root / 'databases/duckdb/examples/all-ten.sql').read_text().sp
         if 'thinkthen_' + function + '(' in statement:
             examples[function] = statement
 lines = ['// Generated at build time from the engine contract.',
+         'const uint32_t FunctionIds[] = {' + ','.join(str(v['value']) for v in sorted(contract['functions'], key=lambda v: v['value'])) + '};',
          'const char *FunctionName(uint32_t id) { switch (id) {' + ''.join('case ' + str(v['value']) + ': return ' + quote(v['name']) + ';' for v in contract['functions']) + 'default: throw InvalidInputException("usage.abi: unknown function"); } }',
          'LogicalType StatusType() { return ' + enum([v['name'] for v in contract['statuses']]) + '.WithAlias("thinkthen_status"); }',
          'LogicalType CodeType() { return ' + enum([v['name'] for v in contract['codes']]) + '.WithAlias("thinkthen_error_code"); }',

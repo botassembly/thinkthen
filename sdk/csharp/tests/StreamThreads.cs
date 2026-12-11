@@ -30,28 +30,44 @@ internal static partial class Program
         await Consume(0, 1000);
         await Task.WhenAll(Enumerable.Range(1, 100).Select(stream => Consume(stream, 10)));
         await Consume(101, 1000, true);
-        using var stop = new CancellationTokenSource();
+        // The core asks for the next record before it gives a row that is already done, so a row
+        // waits for the caller's next record or the end of the input, as the guide says.
         TaskCompletionSource waiting = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        TaskCompletionSource ended = new(TaskCreationOptions.RunContinuationsAsynchronously);
         async IAsyncEnumerable<ThreadRecord> Held([EnumeratorCancellation] CancellationToken token = default)
         {
             yield return new ThreadRecord(102);
             waiting.TrySetResult();
-            await Task.Delay(Timeout.Infinite, token);
+            await ended.Task.WaitAsync(token);
         }
-        await using (var iterator = client.DecideStreamAsync("Ready?", Held(), cancellationToken: stop.Token).GetAsyncEnumerator())
+        await using (var iterator = client.DecideStreamAsync("Ready?", Held()).GetAsyncEnumerator())
         {
             Task<bool> first = iterator.MoveNextAsync().AsTask();
-            // A completed row must arrive even when the source has no second record.
-            Check(await first, "pending caller input hid a ready native row");
+            await Task.WhenAny(first, waiting.Task);
+            ended.SetResult();
+            Check(await first, "a done row was lost when the input ended");
+            Check(!await iterator.MoveNextAsync(), "one record gave more than one row");
+        }
+        using var stop = new CancellationTokenSource();
+        TaskCompletionSource asked = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        async IAsyncEnumerable<ThreadRecord> Forever([EnumeratorCancellation] CancellationToken token = default)
+        {
+            yield return new ThreadRecord(103);
+            asked.TrySetResult();
+            await Task.Delay(Timeout.Infinite, token);
+        }
+        await using (var iterator = client.DecideStreamAsync("Ready?", Forever(), cancellationToken: stop.Token).GetAsyncEnumerator())
+        {
             Task<bool> next = iterator.MoveNextAsync().AsTask();
-            await waiting.Task;
+            if (await Task.WhenAny(next, asked.Task) == next) { Check(await next, "first row missing"); next = iterator.MoveNextAsync().AsTask(); }
+            await asked.Task;
             stop.Cancel();
             await Cancelled(next, stop.Token);
         }
-        Check(encoder.Counts.Count==103&&encoder.Counts[0]==1000,"concurrent streams lost converter records");
+        Check(encoder.Counts.Count==104&&encoder.Counts[0]==1000,"concurrent streams lost converter records");
         Check(Enumerable.Range(1,100).All(stream=>encoder.Counts[stream]==10),"independent streams lost or duplicated converted records");
-        Check(encoder.Counts[101]>=1&&encoder.Counts[102]==1,"early stop and cancellation did not complete their first record");
-        Console.WriteLine("C# concurrent streams preserve records, early stop and cancellation; pending input leaves output responsive.");
+        Check(encoder.Counts[101]>=1&&encoder.Counts[102]==1&&encoder.Counts[103]==1,"early stop and cancellation did not complete their first record");
+        Console.WriteLine("C# concurrent streams preserve records, early stop and cancellation; a done row waits for the next record or the end of input.");
     }
 }
 

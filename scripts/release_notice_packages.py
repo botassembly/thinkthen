@@ -130,17 +130,9 @@ def runtime_files(name, root=ROOT):
 
 
 def native_notices(family, target, root=ROOT):
-    if family == 'sqlite':
-        recipe = {'macos': 'scripts/floors/prepare-macos', 'linux': 'scripts/native-build-env',
-                  'windows': 'scripts/release_windows_native.py'}[target.split('-')[0]]
-        pattern = r'jansson/archive/refs/tags/v([0-9.]+)\.tar' if target.startswith('macos') else r'jansson-([0-9.]+)'
-        version = re.search(pattern, (root / recipe).read_text())[1]
-        name = 'jansson-' + version
-        data = (root / 'licenses/native' / name / 'LICENSE').read_bytes()
-    elif family == 'cpp':
-        name, data = 'nlohmann-json', (root / 'sdk/cpp/JSON-LICENSE').read_bytes()
-    else:
+    if family != 'cpp':
         return {}
+    name, data = 'nlohmann-json', (root / 'sdk/cpp/JSON-LICENSE').read_bytes()
     prefix = NOTICE + '/native/'
     index = {'components': {name: {'files': {'LICENSE': hashlib.sha256(data).hexdigest()}}}}
     return {prefix + 'index.json': (json.dumps(index, indent=2) + '\n').encode(),
@@ -191,7 +183,7 @@ def candidate(folder):
         expected = json.loads(bundle(target, family, compiled=produced['crates'])[NOTICE + '/index.json'])
         verify(path, expected)
         files = archive_contents(path)
-        prefix = '' if family == 'sqlite' or target.startswith('windows') else 'share/thinkthen-' + family + '/'
+        prefix = '' if target.startswith('windows') else 'share/thinkthen-' + family + '/'
         for name, data in native_notices(family, target).items():
             if files.get(prefix + name) != data:
                 raise ValueError('package native notices differ: ' + str(path))

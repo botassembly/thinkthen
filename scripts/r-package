@@ -12,6 +12,7 @@ import tempfile
 import tarfile
 import tomllib
 
+from package_readme import package_readme
 from release_metadata import check
 
 root = pathlib.Path(__file__).resolve().parent.parent
@@ -21,6 +22,7 @@ out.mkdir(parents=True, exist_ok=True)
 with tempfile.TemporaryDirectory() as temporary:
     stage = pathlib.Path(temporary) / "thinkthen"
     shutil.copytree(root / "sdk/r", stage, ignore=shutil.ignore_patterns("native", "tests"))
+    (stage / "README.md").write_text(package_readme("r"), encoding="utf-8")
     (stage / "tools").mkdir(exist_ok=True)
     shutil.copy2(root / "scripts/native-frameworks", stage / "tools/native-frameworks")
     description = stage / "DESCRIPTION"
@@ -32,16 +34,16 @@ with tempfile.TemporaryDirectory() as temporary:
     engine.mkdir()
     for name in ("Cargo.toml", "Cargo.lock", "clippy.toml", "LICENSE", "README.md"):
         shutil.copy2(root / name, engine / name)
-    for name in ("thinkthen",):
+    # The shared library and the crates it is built from; R's C file calls it.
+    crates = ("thinkthen", "thinkthen-ffi")
+    for name in crates:
         shutil.copytree(root / "crates" / name, engine / "crates" / name)
-    shutil.copytree(root / "sdk/r/native", engine / "sdk/r/native",
-                    ignore=shutil.ignore_patterns("tests", ".cargo_vcs_info.json"))
     manifest = engine / "Cargo.toml"
     lines = manifest.read_text().splitlines()
-    lines = ['members = ["crates/thinkthen", "sdk/r/native"]' if line.startswith("members =") else line for line in lines]
+    lines = ["members = [" + ", ".join(f'"crates/{name}"' for name in crates) + "]" if line.startswith("members =") else line for line in lines]
     # The library's unpublished test fixture is not part of the package build.
-    for name in ("crates/thinkthen/Cargo.toml", "sdk/r/native/Cargo.toml"):
-        package_manifest = engine / name
+    for name in crates:
+        package_manifest = engine / "crates" / name / "Cargo.toml"
         package_manifest.write_text(re.sub(
             r"(?ms)^\[dev-dependencies\]\n.*?(?=^\[|\Z)|^\[\[test\]\]\n.*?(?=^\[|\Z)",
             "", package_manifest.read_text()))

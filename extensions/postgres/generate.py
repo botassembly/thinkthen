@@ -7,7 +7,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from rules import FUNCTIONS, arguments, SETTINGS
 registry = json.loads(Path(sys.argv[1]).read_text())
 path = Path(sys.argv[2])
-upgrades = [Path(name) for name in sys.argv[3:]]
 sql = path.read_text()
 for native_type, key in [('status', 'statuses'), ('error_code', 'codes')]:
     labels = ', '.join("'" + row['name'] + "'" for row in registry[key])
@@ -45,23 +44,12 @@ for function, row in FUNCTIONS.items():
                          lambda match: match[1] + '(' + signature + ')', sql)
     assert count == 2, function
 path.write_text(sql)
-# Each upgrade script ends by installing the current release's objects.
-install = sql.split('\n', 1)[1]
-for upgrade in upgrades:
-    text = upgrade.read_text()
-    assert text.count('@INSTALL@') == 1, upgrade
-    upgrade.write_text(text.replace('@INSTALL@', install))
 
 header = ['/* Generated from engine declarations during packaging. */', 'static const struct config_enum_entry backend_options[] = {']
 header.append('    {"", 0, true}, /* Omitted selection is resolved by the engine. */')
 for row in registry['backends']:
     header.append('    {"' + row['name'] + '", THINKTHEN_BACKEND_' + row['name'].upper() + ', false},')
 header.append('    {NULL, 0, false}\n};')
-schema = json.loads((Path(sys.argv[1]).parent / 'client.schema.json').read_text())
-retry = schema['$defs']['Retry']['properties']
-for name, definition in retry.items():
-    header.append('#define TT_DEFAULT_' + name.upper() + ' ' + str(definition['default']))
-    header.append('#define TT_MIN_' + name.upper() + ' ' + str(definition['minimum']))
 (path.parent / 'registry.h').write_text('\n'.join(header) + '\n')
 
 # Engine keys ending in _ms become PostgreSQL time settings, so '2min' works.

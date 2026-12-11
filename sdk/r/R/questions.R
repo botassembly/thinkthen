@@ -11,19 +11,22 @@ print.tt_question <- function(x, ...) { cat("<", class(x)[[1]], ">\n", sep = "")
 
 .tt_definition <- function(verb, question, options) {
   force(question); force(options)
+  # JSON has no infinite or NaN number, so the library words this refusal for its site.
+  bar <- options$threshold
+  if (is.numeric(bar) && any(is.infinite(bar) | is.nan(bar))) {
+    .tt_layer_error("usage.threshold", site = "nonfinite_threshold")
+  }
   if (inherits(question, "tt_question")) {
-    if (!inherits(question, paste0("tt_", verb, "_question"))) {
-      .tt_native("r_question_conversion_error")
-    }
+    if (!inherits(question, paste0("tt_", verb, "_question"))) .tt_layer_error("usage.argument")
     definition <- .tt_snapshot_value(question)
     if (length(options)) {
-      .tt_native("r_admit",
-        .tt_context_json(list(question = c(definition, options)), "r_question_conversion_error"), 0L)
-      .tt_native("r_question_conversion_error")
+      # The library names an option the question has no place for.
+      .tt_admit(list(operation = "question", question = c(definition, options)))
+      .tt_layer_error("usage.argument")
     }
     return(definition)
   }
-  .tt_conversion("r_question_conversion_error", {
+  .tt_conversion("usage.question", {
     options <- .tt_described(options)
     for (field in intersect(c("choices", "labels", "levels", "kinds"), names(options))) {
       options[[field]] <- I(options[[field]])
@@ -38,10 +41,10 @@ print.tt_question <- function(x, ...) { cat("<", class(x)[[1]], ">\n", sep = "")
     }
     if (verb == "annotate") {
       if (inherits(question, "tt_toolbox")) {
-        entries <- names(.tt_snapshot_value(question))
+        entries <- names(.tt_snapshot_value(question)$questions)
         question <- tt_annotation_questions(setNames(lapply(entries, function(name) tt_question(question, name)), entries))
       }
-      if (!inherits(question, "tt_annotation_questions")) .tt_native("r_question_conversion_error")
+      if (!inherits(question, "tt_annotation_questions")) .tt_layer_error("usage.argument")
       question <- .tt_snapshot_value(question)
     }
     c(list(`function` = verb), setNames(list(question), field), options)
@@ -50,8 +53,7 @@ print.tt_question <- function(x, ...) { cat("<", class(x)[[1]], ">\n", sep = "")
 
 .tt_admit_question <- function(verb, question, options) {
   definition <- .tt_definition(verb, question, options)
-  json <- .tt_native("r_admit",
-    .tt_context_json(list(question = definition), "r_question_conversion_error"), 0L)$value
+  json <- .tt_admit(list(operation = "question", question = definition))
   .tt_snapshot(json, c(paste0("tt_", verb, "_question"), "tt_question"))
 }
 
@@ -96,7 +98,7 @@ tt_score_question <- function(question, levels, ..., descriptions = NULL, field 
 #' @export
 tt_filter_question <- function(question, ..., threshold = NULL, yes_means = NULL, no_means = NULL, field = NULL) {
   dots <- .tt_dots(...)
-  .tt_filter_context(.tt_admit_question("filter", question, .tt_options(threshold = threshold, yes_means = yes_means, no_means = no_means, field = field, .dots = dots)))
+  .tt_admit_question("filter", question, .tt_options(threshold = threshold, yes_means = yes_means, no_means = no_means, field = field, .dots = dots))
 }
 #' Admit an immutable question and its domain through the shared engine.
 #'
@@ -142,7 +144,7 @@ tt_rule <- function(source, target, relation, ..., reads = NULL, either = FALSE)
   dots <- .tt_dots(...)
   rule <- .tt_options(source = source, target = target, relation = relation, reads = reads, either = either, .dots = dots)
   definition <- list(`function` = "relate", rules = list(rule))
-  json <- .tt_native("r_admit", .tt_context_json(list(question = definition), "r_question_conversion_error"), 0L)$value
+  json <- .tt_admit(list(operation = "question", question = definition))
   admitted <- jsonlite::fromJSON(json, simplifyVector = FALSE)$rules[[1]]
   fields <- lapply(admitted, function(value) if (is.null(value)) NA_character_ else value)
   vctrs::new_rcrd(fields, class = "tt_rule")
@@ -155,17 +157,17 @@ vec_cast.tt_rule.tt_rule <- function(x, to, ...) x
 .tt_rule_values <- function(rules) {
   if (inherits(rules, "tt_rule")) rules <- list(rules)
   if (is.list(rules)) lapply(rules, function(rule) {
-    if (!inherits(rule, "tt_rule") || length(rule) != 1L) .tt_native("r_question_conversion_error")
+    if (!inherits(rule, "tt_rule") || length(rule) != 1L) .tt_layer_error("usage.argument")
     setNames(lapply(vctrs::fields(rule), function(field) vctrs::field(rule, field)), vctrs::fields(rule))
-  }) else .tt_native("r_question_conversion_error")
+  }) else .tt_layer_error("usage.argument")
 }
 
 .tt_question_values <- function(questions) {
   force(questions)
-  .tt_conversion("r_question_conversion_error", {
-    if (!is.list(questions)) .tt_native("r_question_conversion_error")
+  .tt_conversion("usage.question", {
+    if (!is.list(questions)) .tt_layer_error("usage.argument")
     lapply(questions, function(question) {
-      if (!inherits(question, "tt_question")) .tt_native("r_question_conversion_error")
+      if (!inherits(question, "tt_question")) .tt_layer_error("usage.argument")
       .tt_snapshot_value(question)
     })
   })
@@ -177,8 +179,8 @@ vec_cast.tt_rule.tt_rule <- function(x, to, ...) x
 #' @export
 tt_toolbox <- function(questions) {
   values <- .tt_question_values(questions)
-  json <- .tt_native("r_admit", .tt_context_json(values, "r_question_conversion_error"), 2L)$value
-  .tt_snapshot(json, "tt_toolbox")
+  # A set is written only when saved, so a name a file cannot hold is refused by tt_toolbox_to_json.
+  .tt_snapshot(.tt_admit(list(operation = "toolbox", questions = values, save = FALSE)), "tt_toolbox")
 }
 
 #' Read the canonical saved toolbox JSON representation.
@@ -186,8 +188,7 @@ tt_toolbox <- function(questions) {
 #' @rdname tt_toolbox
 #' @export
 tt_toolbox_from_json <- function(json) {
-  json <- .tt_native("r_admit", json, 3L)$value
-  .tt_snapshot(json, "tt_toolbox")
+  .tt_snapshot(.tt_admit(list(operation = "toolbox", saved = json)), "tt_toolbox")
 }
 
 #' Write canonical saved toolbox JSON from an immutable toolbox.
@@ -195,8 +196,13 @@ tt_toolbox_from_json <- function(json) {
 #' @rdname tt_toolbox
 #' @export
 tt_toolbox_to_json <- function(toolbox) {
-  if (!inherits(toolbox, "tt_toolbox")) .tt_native("r_question_conversion_error")
-  .tt_native("r_admit", toolbox$json, 4L)$value
+  if (!inherits(toolbox, "tt_toolbox")) .tt_layer_error("usage.argument")
+  value <- .tt_snapshot_value(toolbox)
+  if (is.null(value$saved)) {
+    value <- jsonlite::fromJSON(.tt_admit(list(operation = "toolbox", questions = value$questions)),
+                                simplifyVector = FALSE)
+  }
+  value$saved
 }
 
 #' Select an admitted question by name from an immutable toolbox.
@@ -205,11 +211,16 @@ tt_toolbox_to_json <- function(toolbox) {
 #' @export
 tt_question <- function(toolbox, name) {
   force(toolbox); force(name)
-  .tt_conversion("r_question_conversion_error", {
-    if (!inherits(toolbox, "tt_toolbox") || !.tt_json_finite(name)) .tt_native("r_question_conversion_error")
-    json <- .tt_native("r_question", toolbox$json, name)$value
-    verb <- jsonlite::fromJSON(json, simplifyVector = FALSE)[["function"]]
-    .tt_snapshot(json, c(paste0("tt_", verb, "_question"), "tt_question"))
+  .tt_conversion("usage.question", {
+    if (!inherits(toolbox, "tt_toolbox") || !is.character(name) || length(name) != 1L || is.na(name)) {
+      .tt_layer_error("usage.argument")
+    }
+    # The library refuses a name the toolbox does not hold, in the words every language gives.
+    request <- list(operation = "toolbox", questions = .tt_snapshot_value(toolbox)$questions,
+                    save = FALSE, select = list(name = name))
+    selected <- jsonlite::fromJSON(.tt_admit(request), simplifyVector = FALSE)$questions
+    definition <- selected[[1]]
+    .tt_snapshot(.tt_json(definition), c(paste0("tt_", definition[["function"]], "_question"), "tt_question"))
   })
 }
 
@@ -220,7 +231,7 @@ tt_question <- function(toolbox, name) {
 tt_annotation_questions <- function(questions) {
   values <- .tt_question_values(questions)
   definition <- list(`function` = "annotate", questions = values)
-  json <- .tt_native("r_admit", .tt_context_json(list(question = definition), "r_question_conversion_error"), 0L)$value
+  json <- .tt_admit(list(operation = "question", question = definition))
   .tt_snapshot(.tt_json(jsonlite::fromJSON(json, simplifyVector = FALSE)$questions), "tt_annotation_questions")
 }
 
@@ -230,7 +241,7 @@ tt_annotation_questions <- function(questions) {
   if (is.null(descriptions) || !length(fields)) return(options)
   if (!is.character(descriptions) || is.null(names(descriptions)) || anyNA(names(descriptions)) ||
       anyDuplicated(names(descriptions))) {
-    .tt_r_error("`descriptions` must be a named character vector.", "argument")
+    .tt_layer_error("usage.argument")
   }
   field <- fields[[1]]
   domain <- options[[field]]

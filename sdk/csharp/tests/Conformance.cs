@@ -19,7 +19,7 @@ internal static partial class Program
             switch (boundary)
             {
                 case "settings":
-                    route = "direct: JsonSerializer.Deserialize<ThinkThenOptions> admits raw settings";
+                    route = "settings read by JsonSerializer.Deserialize<ThinkThenOptions> and sent unchanged when a client opens";
                     break;
                 case "toolbox":
                     route = "direct: Toolbox.FromJson admits the saved toolbox unchanged";
@@ -34,13 +34,13 @@ internal static partial class Program
             }
             try
             {
-                if (boundary == "settings") _ = JsonSerializer.Deserialize<ThinkThenOptions>(input.ToJsonString(), JsonOptions);
+                if (boundary == "settings") { using var _ = new ThinkThenClient(JsonSerializer.Deserialize<ThinkThenOptions>(input.ToJsonString(), JsonOptions)); }
                 else _ = Toolbox.FromJson(input.ToJsonString());
                 throw new Exception($"Accepted admission case: {name}");
             }
             catch (ThinkThenException error)
             {
-                Check(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(error.ErrorCode, JsonOptions), sample["code"]), $"admission code: {name}");
+                Check(error.Code == sample["code"]!.GetValue<string>(), $"admission code: {name}");
                 Check(error.Message == expected, $"admission message: {name}: {error.Message} != {expected}");
                 Check(!error.Message.Contains("secret-placeholder", StringComparison.Ordinal), $"admission leaked a secret: {name}");
             }
@@ -48,6 +48,85 @@ internal static partial class Program
             count++;
         }
         Check(count > 0, "No C# admission cases classified");
+    }
+
+    private enum ShippingThenBilling { Shipping, Billing }
+
+    // Feature: a refusal C# makes in a case the library also refuses has the library's code and words.
+    private static async Task LayerRefusalCases(string directory)
+    {
+        var fixture = JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "public-contract", "layer-refusals.json")))!;
+        var toolbox = Toolbox.Parse(fixture["toolbox"]!.ToJsonString());
+        await using var client = new ThinkThenClient(new() { Backend = Backend.Stub });
+        var form = (await client.AnnotateAsync(new AnnotationQuestions { { "topic", ChooseQuestion.Create("Which topic?", new[] { "billing", "shipping" }) } }, "alpha")).Answer;
+        int count = 0;
+        foreach (var sample in fixture["cases"]!.AsArray())
+        {
+            string name = sample!["name"]!.GetValue<string>();
+            Func<object> refused;
+            if (sample["boundary"]!.GetValue<string>() == "saved")
+            {
+                // C#'s own saved read and selection, which the library refuses in C#'s words.
+                var entries = new JsonObject();
+                foreach (var (entryName, question) in sample["toolbox"]!.AsObject()) entries[entryName] = new JsonObject { ["question"] = question!.DeepClone() };
+                string saved = new JsonObject { ["entries"] = entries }.ToJsonString();
+                string selected = sample["select"]!["name"]!.GetValue<string>();
+                refused = () => Toolbox.FromJson(saved).Filter(selected);
+            }
+            else if (sample["boundary"]!.GetValue<string>() == "toolbox")
+            {
+                var select = sample["select"]!;
+                string entry = select["name"]!.GetValue<string>();
+                if (select["labels"] is JsonArray labels)
+                {
+                    Check(labels.Select(word => word!.GetValue<string>()).SequenceEqual(["shipping", "billing"]), $"layer refusal labels are not ShippingThenBilling's: {name}");
+                    Check(select["function"]!.GetValue<string>() == "choose", $"unclassified enum selection: {name}");
+                    refused = () => toolbox.Choose<ShippingThenBilling>(entry);
+                }
+                else refused = select["function"]!.GetValue<string>() switch
+                {
+                    "decide" => () => toolbox.Decide(entry),
+                    var function => throw new Exception($"Unclassified layer refusal selection: {function}"),
+                };
+            }
+            else
+            {
+                string entry = sample["entry"]?.GetValue<string>() ?? "topic";
+                switch (sample["site"]!.GetValue<string>())
+                {
+                    case "form_name": case "form_function": refused = () => form.Decide(entry); break;
+                    case "saved_domain": refused = () => form.Choose<ShippingThenBilling>(entry); break;
+                    case "answer_label":
+                        // Create writes a question's words from its enum, and every other enum question is
+                        // checked against its saved words first, so a public C# call cannot receive one.
+                        Console.WriteLine($"C# layer refusal: {name}: not applicable: an answer word comes only from the question's enum words");
+                        continue;
+                    case "nonfinite_threshold":
+                        Console.WriteLine($"C# layer refusal: {name}: not applicable: only Zig names this site, for a bar its JSON writer cannot carry");
+                        continue;
+                    default: throw new Exception($"Unclassified layer site: {sample["site"]}");
+                }
+            }
+            try { _ = refused(); throw new Exception($"Accepted layer refusal case: {name}"); }
+            catch (ThinkThenException error)
+            {
+                Check(error.Code == sample["code"]!.GetValue<string>(), $"layer refusal code: {name}: {error.Code}");
+                string message = (sample["messages"]?["csharp"] ?? sample["message"])!.GetValue<string>();
+                Check(error.Message == message, $"layer refusal message: {name}: {error.Message}");
+            }
+            Console.WriteLine($"C# layer refusal: {name}");
+            count++;
+        }
+        Check(count > 0, "No C# layer refusal cases ran");
+        // What C# writes from an enum it can select back, so Create takes every member in declaration order.
+        var domain = fixture["cases"]!.AsArray().First(sample => sample!["site"]?.GetValue<string>() == "saved_domain")!;
+        try { _ = ChooseQuestion.Create("Which topic?", new[] { ShippingThenBilling.Billing, ShippingThenBilling.Shipping }); throw new Exception("Create accepted members out of declaration order"); }
+        catch (ThinkThenException error)
+        {
+            Check(error.Code == domain["code"]!.GetValue<string>() && error.Message == domain["message"]!.GetValue<string>(), $"Create order refusal: {error.Code}: {error.Message}");
+        }
+        _ = ChooseQuestion.Create("Which topic?", new[] { ShippingThenBilling.Shipping, ShippingThenBilling.Billing });
+        Console.WriteLine("C# layer refusal: Create takes the enum's members in declaration order");
     }
 
     // Feature: installed C# questions execute the shared option boundaries.
@@ -60,7 +139,7 @@ internal static partial class Program
             await using var client = new ThinkThenClient(settings);
             JsonNode request = sample["request"]!;
             if (sample["expected_error"] is JsonNode code)
-                await Code(code.Deserialize<ErrorCode>(JsonOptions), () =>
+                await Code(code.GetValue<string>(), () =>
                 {
                     if (request["question"]!["function"]!.GetValue<string>() == "annotate")
                     {
@@ -118,7 +197,7 @@ internal static partial class Program
                 catch (ThinkThenException error)
                 {
                     Check(output.Count == 0, "admission returned rows");
-                    Check(JsonNode.DeepEquals(JsonSerializer.SerializeToNode(error.ErrorCode, JsonOptions), failure["error"]), "admission error code");
+                    Check(error.Code == failure["error"]!.GetValue<string>(), "admission error code");
                     Check(error.HttpStatus == failure["http_status"]?.GetValue<int>(), "call error HTTP status");
                 }
                 catch (OperationCanceledException error)
@@ -149,6 +228,94 @@ internal static partial class Program
             int finiteRequests = fixture["requests"]!.GetValue<int>();
             Check(requests == finiteRequests,
                 $"{backend}/{name}: sent {requests} requests, expected exactly {finiteRequests}");
+        }
+        await SourceCases(directory, loopback, manifest);
+    }
+
+    private sealed class Held { [System.Text.Json.Serialization.JsonPropertyName("text")] public string Text { get; init; } = ""; }
+
+    // Feature: a filter over records made one at a time frees each declined record once the call has
+    // settled it, so it holds only the records in flight and the failed ones.
+    private static async Task SourceCases(string directory, string loopback, JsonNode manifest)
+    {
+        foreach (var backend in manifest["backends"]!.AsArray())
+        foreach (var name in manifest["source_cases"]!.AsArray())
+        {
+            string path = Path.Combine(directory, name!.GetValue<string>());
+            JsonNode fixture = JsonNode.Parse(await File.ReadAllTextAsync(path))!;
+            JsonNode source = fixture["source"]!, expected = fixture["expected"]!;
+            int Number(string field) => source[field]!.GetValue<int>();
+            var made = new List<WeakReference>();
+            int given = 0;
+            async IAsyncEnumerable<Held> Records()
+            {
+                for (int n = 1; n <= Number("count"); n++)
+                {
+                    given = Math.Max(given, Alive());
+                    string text = source["empty_every"] is not null && n % Number("empty_every") == Number("empty_from") ? ""
+                        : source[n % 2 == 1 ? "odd" : "even"]!.GetValue<string>().Replace("{n}", n.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                    var record = new Held { Text = text };
+                    made.Add(new WeakReference(record));
+                    await Task.Yield();
+                    yield return record;
+                }
+            }
+            int Alive()
+            {
+                GC.Collect(); GC.WaitForPendingFinalizers(); GC.Collect();
+                return made.Count(reference => reference.IsAlive);
+            }
+            await using var server = await Fixture.Start(loopback, path);
+            JsonObject settings = manifest["client"]!.DeepClone().AsObject();
+            foreach (var field in fixture["client"]!.AsObject()) settings[field.Key] = field.Value?.DeepClone();
+            settings["backend"] = backend!.DeepClone();
+            settings["url"] = server.Url;
+            ThinkThenOptions options = settings.Deserialize<ThinkThenOptions>(JsonOptions)!;
+            options.ApiKey = ApiKey.From("synthetic-loopback-key");
+            // The filter runs in its own method, so its state machine and the failure it caught,
+            // which hold the failed records, are gone before the count after the call.
+            async Task<(int Kept, int Peak, ulong[] Failed)> Run()
+            {
+                int kept = 0, peak = 0;
+                ulong[] failed = [];
+                await using var client = new ThinkThenClient(options);
+                try
+                {
+                    var question = fixture["request"]!["question"]!["question"]!.GetValue<string>();
+                    await foreach (var record in client.FilterAsync(question, Records(), new FilterOptions { Field = Pointer.From("/text") }))
+                    {
+                        Check(record.Text.StartsWith("keep", StringComparison.Ordinal), $"kept {record.Text}");
+                        kept++;
+                        peak = Math.Max(peak, Alive());
+                    }
+                }
+                catch (FailedException error)
+                {
+                    Check(error.Code == expected["error"]?.GetValue<string>(), $"source case error {error.Code}");
+                    failed = error.Rows.Select(row => row.Position).ToArray();
+                    foreach (var row in error.Rows)
+                        Check((row.Item as Held)?.Text == expected["failed_item"]!.GetValue<string>(), $"failed row {row.Position} lost its record");
+                }
+                return (kept, peak, failed);
+            }
+            var (kept, keptPeak, failed) = await Run();
+            int peak = Math.Max(keptPeak, given);
+            // The runtime may still hold the last exception thrown on a thread, and with it the
+            // failed records, so give it a few rounds.
+            int after = Alive();
+            // Only the failed records may linger that way: more than that fails at once.
+            for (int round = 0; round < 20 && after > expected["held_after"]!.GetValue<int>() && after <= failed.Length; round++)
+            {
+                try { throw new InvalidOperationException("release the last thrown exception"); } catch (InvalidOperationException) { }
+                await Task.Delay(50);
+                after = Alive();
+            }
+            Console.WriteLine($"C# source case {name} on {backend}: {after} held after the call");
+            Check(kept == expected["kept"]!.GetValue<int>(), $"source case kept {kept}");
+            Check(failed.SequenceEqual(expected["failed"]!.AsArray().Select(at => at!.GetValue<ulong>())), $"source case failed {string.Join(",", failed)}");
+            Check(peak <= expected["max_held"]!.GetValue<int>(), $"source case held {peak} records at once");
+            Check(after == expected["held_after"]!.GetValue<int>(), $"source case held {after} records after the call");
+            Console.WriteLine($"C# source case {name} on {backend}: at most {peak} held");
         }
     }
 

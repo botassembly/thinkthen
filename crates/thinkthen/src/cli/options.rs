@@ -173,6 +173,7 @@ pub(super) fn client(
     let mut engine = Settings::from_json(&Value::Object(settings).to_string())?
         .engine(|key| std::env::var(key).ok())?;
     engine.account = account.clone();
+    account.set_price(engine.backend_price());
     Ok(engine)
 }
 

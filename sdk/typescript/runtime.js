@@ -1,11 +1,10 @@
 // @ts-check
-import { ThinkThenError, conversion, encode, snapshot, loadNative, nativeError, rejectRecordKind } from "./bridge.js";
+import { layerError, loadNative, nativeError, encode, encodeRecord, report, snapshot } from "./bridge.js";
 import { readFile } from "node:fs/promises";
 import { stream } from "./stream.js";
-import { resultPromise, keptRecords, FailedError } from "./answers.js";
+import { resultPromise, keptRecords, result, FailedError } from "./answers.js";
 export { NoAnswerError, UnsureError, FailedError } from "./answers.js";
-export { ThinkThenError, UsageError, SetupError, InternalError, CancelledError } from "./bridge.js";
-export { ERROR_CODES } from "./errors.js";
+export { ThinkThenError, UsageError, SetupError, BackendError, InternalError, CancelledError } from "./bridge.js";
 /** @typedef {import('./index.d.ts').RecordInput} RecordInput */
 /** @typedef {import('./index.d.ts').Records} Records */
 /** @typedef {import('./index.d.ts').CallOptions} CallOptions */
@@ -20,6 +19,8 @@ function rename(value, names) {
   for (const [key, child] of Object.entries(value)) result[names[key] ?? key] = /** @type {unknown} */(child);
   return result;
 }
+/** The retry policy in the core's names; any other value goes as given, for the core to refuse. @param {unknown} retry @param {Readonly<Record<string, string>>} names @returns {unknown} */
+function retryOption(retry, names) { return retry !== null && typeof retry === "object" ? rename(retry, names) : retry; }
 /** @param {unknown} value @returns {unknown} */
 function wireQuestion(value) {
   if (!value || typeof value !== "object") return value;
@@ -41,38 +42,43 @@ function wireQuestion(value) {
   return fields;
 }
 /** @template {import('./index.d.ts').ToolboxDefinitions} T @param {T} value @returns {import('./index.d.ts').DeepReadonly<T>} */
-export function defineToolbox(value) { return /** @type {import('./index.d.ts').DeepReadonly<T>} */(conversion(() => snapshot(value), () => loadNative().rejectQuestionConversion())); }
+export function defineToolbox(value) { return /** @type {import('./index.d.ts').DeepReadonly<T>} */(snapshot(value, "usage.question")); }
+
+/** Saved questions as the library writes them, in TypeScript's spelling.
+ * @param {unknown} questions @returns {import('./index.d.ts').ToolboxDefinitions} */
+function hostQuestions(questions) {
+  const entries = Object.entries(/** @type {Record<string, Record<string, unknown>>} */(questions)).map(([name, question]) => {
+    const fields = {...question};
+    if (Object.hasOwn(fields, "yes_means")) { fields.yesMeans = fields.yes_means; delete fields.yes_means; }
+    if (Object.hasOwn(fields, "no_means")) { fields.noMeans = fields.no_means; delete fields.no_means; }
+    for (const slot of ["choices", "labels", "levels"]) {
+      if (!Array.isArray(fields[slot])) continue;
+      /** @type {[string, unknown][]} */ const descriptions = [];
+      fields[slot] = fields[slot].map((/** @type {unknown} */ option) => {
+        if (option === null || typeof option !== "object" || !("name" in option)) return option;
+        if ("description" in option && typeof option.name === "string") descriptions.push([option.name, option.description]);
+        return option.name;
+      });
+      if (descriptions.length) fields.descriptions = Object.fromEntries(descriptions);
+    }
+    return [name, fields];
+  });
+  return /** @type {import('./index.d.ts').ToolboxDefinitions} */(snapshot(Object.fromEntries(entries), "usage.question"));
+}
+/** @param {object} request @returns {{questions: unknown, saved?: string}} */
+function toolbox(request) { return /** @type {{questions: unknown, saved?: string}} */(report({operation: "toolbox", ...request})); }
+/** @param {import('./index.d.ts').ToolboxDefinitions} definitions @param {boolean} save */
+function writeToolbox(definitions, save) {
+  /** @type {unknown} */ let questions;
+  try { questions = Object.fromEntries(Object.entries(definitions).map(([name, question]) => [name, wireQuestion(snapshot(question, "usage.question"))])); }
+  catch (error) { throw nativeError(error); }
+  return toolbox({questions, save});
+}
 
 /** @param {string} json @returns {import('./index.d.ts').ToolboxDefinitions} */
-export function parseToolbox(json) {
-  try {
-    const decoded = /** @type {unknown} */(JSON.parse(loadNative().parseToolbox(json)));
-    const definitions = /** @type {Record<string, Record<string, unknown>>} */(decoded);
-    const entries = Object.entries(definitions).map(([name, question]) => {
-      const fields = {...question};
-      if (Object.hasOwn(fields, "yes_means")) { fields.yesMeans = fields.yes_means; delete fields.yes_means; }
-      if (Object.hasOwn(fields, "no_means")) { fields.noMeans = fields.no_means; delete fields.no_means; }
-      for (const slot of ["choices", "labels", "levels"]) {
-        if (!Array.isArray(fields[slot])) continue;
-        /** @type {[string, unknown][]} */ const descriptions = [];
-        fields[slot] = fields[slot].map((/** @type {unknown} */ option) => {
-          if (option === null || typeof option !== "object" || !("name" in option)) return option;
-          if ("description" in option && typeof option.name === "string") descriptions.push([option.name, option.description]);
-          return option.name;
-        });
-        if (descriptions.length) fields.descriptions = Object.fromEntries(descriptions);
-      }
-      return [name, fields];
-    });
-    return /** @type {import('./index.d.ts').ToolboxDefinitions} */(snapshot(Object.fromEntries(entries)));
-  } catch (error) { throw nativeError(error); }
-}
-/** @param {import('./index.d.ts').ToolboxDefinitions} toolbox @returns {string} */
-export function serializeToolbox(toolbox) {
-  const json = conversion(() => encode(Object.fromEntries(Object.entries(toolbox).map(([name, question]) => [name, wireQuestion(snapshot(question))]))), () => loadNative().rejectQuestionConversion());
-  try { return loadNative().serializeToolbox(json); }
-  catch (error) { throw nativeError(error); }
-}
+export function parseToolbox(json) { return hostQuestions(toolbox({saved: json}).questions); }
+/** @param {import('./index.d.ts').ToolboxDefinitions} definitions @returns {string} */
+export function serializeToolbox(definitions) { return /** @type {string} */(writeToolbox(definitions, true).saved); }
 
 /** @type {Client | undefined} */
 let defaultClient;
@@ -81,16 +87,16 @@ function sharedClient() { return defaultClient ??= new Client(); }
 
 /** Saved questions admitted by the engine, with typed function-specific lookups. */
 export class Toolbox {
-  /** @type {import('./index.d.ts').ToolboxDefinitions} */ #definitions;
+  /** The questions as the library admitted them. @type {unknown} */ #questions;
   /** @param {import('./index.d.ts').ToolboxDefinitions} definitions */
-  constructor(definitions) { this.#definitions = parseToolbox(serializeToolbox(definitions)); }
+  constructor(definitions) { this.#questions = writeToolbox(definitions, false).questions; }
   /** @param {string | URL} path */
   static async load(path) { return new Toolbox(parseToolbox(await readFile(path, "utf8"))); }
   /** @param {string} name @param {string} expected */
   #question(name, expected) {
-    // The engine owns saved-name and function validation as well as wording.
-    try { return parseToolbox(loadNative().toolboxQuestion(serializeToolbox(this.#definitions), name, expected))[name]; }
-    catch (error) { throw nativeError(error); }
+    // The library selects, so a missing name or another function is refused in its words.
+    const selected = toolbox({questions: this.#questions, save: false, select: {name, function: expected}}).questions;
+    return hostQuestions(selected)[name];
   }
   /** @param {string} name */
   decide(name) { return /** @type {import("./index.d.ts").DecideQuestion} */(this.#question(name, "decide")); }
@@ -112,6 +118,46 @@ export class Toolbox {
   relate(name) { return /** @type {import("./index.d.ts").RelateQuestion} */(this.#question(name, "relate")); }
 }
 
+/** @param {unknown} usage @returns {import('./index.d.ts').Usage} */
+function hostUsage(usage) {
+  const value = /** @type {Record<string, number | bigint> & {input_tokens: {reported: number | bigint | null, unknown_attempts: number | bigint}, output_tokens: {reported: number | bigint | null, unknown_attempts: number | bigint}}} */(usage);
+  const exact = (/** @type {number | bigint | undefined} */ count) => BigInt(count ?? 0);
+  const tokens = (/** @type {{reported: number | bigint | null, unknown_attempts: number | bigint}} */ token) => Object.freeze({reported: token.reported === null ? null : BigInt(token.reported), unknownAttempts: BigInt(token.unknown_attempts)});
+  return Object.freeze({attempts: exact(value.attempts), responses: exact(value.responses), statusRetries: exact(value.status_retries), connectionRetries: exact(value.connection_retries), requestBodyBytes: exact(value.request_body_bytes), activeAttempts: exact(value.active_attempts), activeCalls: exact(value.active_calls), inputTokens: tokens(value.input_tokens), outputTokens: tokens(value.output_tokens)});
+}
+
+/**
+ * Put the records of a plain array in the request, so the core reads them as
+ * one held input and fills every batch; records sent one at a time are a
+ * stream, whose batches go out part-filled when the caller is slow between
+ * rows. The request is admitted first, so a refused one reads no record. An
+ * array with its own iterator, and a record that will not encode or carries
+ * an exact id, are sent as they come.
+ * @param {string} request @param {unknown} records @param {AbortSignal | undefined} signal
+ * @returns {{request: string, held: import('./answers.js').Original[]} | null | undefined} null when aborted while reading
+ */
+function carry(request, records, signal) {
+  if (!Array.isArray(records) || !request.endsWith("}")) return undefined;
+  // The core checks the request, running nothing, and refuses it as opening it would.
+  /** @type {import('./bridge.js').NativeCall} */ let check;
+  try { check = loadNative().call(`{"operation":"admit","request":${request}}`); }
+  catch (error) { throw nativeError(error); }
+  try { check.receiveNow(); } finally { check.close(); }
+  const array = /** @type {unknown[]} */(records);
+  if (Object.getPrototypeOf(array) !== Array.prototype || Object.hasOwn(array, Symbol.iterator) || Object.hasOwn(array, Symbol.asyncIterator)) return undefined;
+  /** @type {string[]} */ const parts = [];
+  /** @type {import('./answers.js').Original[]} */ const held = [];
+  for (let index = 0; index < array.length; index++) {
+    const item = /** @type {import('./index.d.ts').RecordInput} */(array[index]);
+    if (signal?.aborted) return null;
+    const {text, isText, exactId} = encodeRecord(item);
+    if (text === undefined || exactId) return undefined;
+    parts.push(isText ? JSON.stringify(text) : text);
+    held.push({item, exactId});
+  }
+  return {request: `${request.slice(0, -1)}${request === "{}" ? "" : ","}"records":[${parts.join(",")}]}`, held};
+}
+
 export class Client {
   /** @type {import('./bridge.js').NativeClient} */ #client;
   /** @type {Set<Stream>} */ #calls = new Set();
@@ -120,88 +166,88 @@ export class Client {
   /** @param {import('./index.d.ts').ClientOptions} [options] */
   constructor(options = {}) {
     const native = loadNative();
-    const settings = conversion(() => {
-      const { apiKey, retry, maxRequests, ...fields } = /** @type {import('./index.d.ts').ClientOptions} */(snapshot(options));
-      if (fields.backend === undefined && process.env.THINKTHEN_BACKEND !== undefined) {
-        fields.backend = /** @type {import('./index.d.ts').Backend} */(process.env.THINKTHEN_BACKEND);
-      }
+    /** @type {string} */ let settings;
+    try {
+      const { apiKey, retry, maxRequests, ...fields } = /** @type {import('./index.d.ts').ClientOptions} */(snapshot(options, "usage.settings"));
       const names = { maxRetries: "max_retries", initialBackoffMs: "initial_backoff_ms", attemptTimeoutMs: "attempt_timeout_ms" };
-      if (typeof maxRequests === "number" && Math.abs(maxRequests) > Number.MAX_SAFE_INTEGER) throw new TypeError();
-      return encode({ ...fields, ...(maxRequests == null ? {} : {max_requests: maxRequests}), ...(apiKey === undefined ? {} : {api_key: apiKey}),
-        ...(retry === undefined ? {} : {retry: rename(retry, names)}) });
-    }, () => native.rejectSettingsConversion());
-    try { this.#client = new native.Client(settings); }
+      settings = encode({ ...fields, ...(maxRequests == null ? {} : {max_requests: maxRequests}), ...(apiKey === undefined ? {} : {api_key: apiKey}),
+        ...(retry === undefined ? {} : {retry: retryOption(retry, names)}) }, "usage.settings");
+    } catch (error) { throw nativeError(error); }
+    try { this.#client = new native.NativeClient(settings); }
     catch (error) { throw nativeError(error); }
   }
   close() {
-    if (!this.#closing) {
-      this.#client.beginClose();
-      this.#closing = Promise.allSettled([...this.#calls].map(call => call.return())).then(results => {
-        try { this.#finalUsage = this.#usage(this.#client.settledUsage()); }
-        finally { this.#client.close(); }
-        const failed = results.find(result => result.status === "rejected");
-        if (failed?.status === "rejected") throw failed.reason;
-      });
-    }
+    this.#closing ??= Promise.allSettled([...this.#calls].map(call => call.return())).then(async results => {
+      // Usage once every call has ended, read off Node's thread.
+      const [settled] = await stream(() => this.#client.call(JSON.stringify({operation: "usage", settled: true})), undefined, {release: () => Promise.resolve()}).toArray();
+      this.#finalUsage = hostUsage(settled);
+      const failed = results.find(result => result.status === "rejected");
+      if (failed?.status === "rejected") throw failed.reason;
+    });
     return this.#closing;
   }
   /** Copy cumulative client usage; counters remain exact bigint values. */
-  get usage() {
-    if (this.#finalUsage) return this.#finalUsage;
-    try { return this.#usage(this.#client.usage()); }
-    catch (error) { throw nativeError(error); }
-  }
-  /** @param {string} json */
-  #usage(json) {
-    try {
-      /** @type {unknown} */
-      const decoded = JSON.parse(json);
-      const value = /** @type {{attempts: string, responses: string, status_retries: string, connection_retries: string, request_body_bytes: string, active_attempts: string, active_calls: string, input_tokens: {reported: string | null, unknown_attempts: string}, output_tokens: {reported: string | null, unknown_attempts: string}}} */ (decoded);
-      const tokens = (/** @type {{reported: string | null, unknown_attempts: string}} */ token) => Object.freeze({reported: token.reported === null ? null : BigInt(token.reported), unknownAttempts: BigInt(token.unknown_attempts)});
-      return Object.freeze({attempts: BigInt(value.attempts), responses: BigInt(value.responses), statusRetries: BigInt(value.status_retries), connectionRetries: BigInt(value.connection_retries), requestBodyBytes: BigInt(value.request_body_bytes), activeAttempts: BigInt(value.active_attempts), activeCalls: BigInt(value.active_calls), inputTokens: tokens(value.input_tokens), outputTokens: tokens(value.output_tokens)});
-    } catch (error) { throw nativeError(error); }
-  }
+  get usage() { return this.#finalUsage ?? hostUsage(report({operation: "usage"}, this.#client)); }
   async [Symbol.asyncDispose]() { await this.close(); }
+  /**
+   * Open a general call, refusing it once the client is closing.
+   * @param {(() => string) | Error} request the request's JSON text, or the error writing it
+   * @param {Iterable<unknown> | AsyncIterable<unknown> | undefined} records @param {AbortSignal | undefined} signal
+   * @param {Omit<import('./stream.js').Options, "release" | "signal"> & {inline?: boolean}} options @returns {Stream}
+   */
+  #open(request, records, signal, options) {
+    /** @type {Stream | undefined} */ let opened;
+    const {inline = true, ...rest} = options;
+    const release = () => { if (opened) this.#calls.delete(opened); return Promise.resolve(); };
+    opened = stream(hold => {
+      if (this.#closing) layerError("usage.closed");
+      if (request instanceof Error) throw request;
+      const text = request();
+      const carried = inline ? carry(text, records, signal) : undefined;
+      if (carried === null) return undefined;
+      if (carried === undefined) return this.#client.call(text);
+      hold(carried.held);
+      return this.#client.call(carried.request);
+    }, records, {...rest, release, ...(signal === undefined ? {} : {signal})});
+    if (!this.#closing) this.#calls.add(opened);
+    return opened;
+  }
+  /**
+   * Run any operation the core offers, from a request naming it; each result comes back as plain JSON values.
+   * @param {object} request @param {Records} [records] @param {{signal?: AbortSignal}} [options] @returns {Stream}
+   */
+  call(request, records, options = {}) {
+    /** @type {string | Error} */ let text;
+    try { text = encode(request, "usage.argument"); } catch (error) { text = /** @type {Error} */(nativeError(error)); }
+    const value = /** @type {unknown} */(request);
+    // Only an ask without records of its own takes an array's records into its request.
+    const ask = typeof value === "object" && value !== null && "operation" in value && value.operation === "ask" && !("records" in value) && !("image_records" in value);
+    return this.#open(typeof text === "string" ? () => text : text, records, options.signal, {result: value => value, inline: ask});
+  }
   /** @param {string} name @param {unknown} question @param {Records} records @param {CallOptions & object} [options] @returns {Stream} */
   #stream(name, question, records, options = {}) {
-    let signal;
-    let request = "";
-    /** @type {ThinkThenError | undefined} */ let failure;
+    /** @type {string | Error} */ let request;
+    const {signal, ...fields} = options;
     try {
-      if (typeof records === "string") rejectRecordKind();
-      const {signal: liveSignal, ...fields} = options;
-      signal = liveSignal;
+      if (typeof records === "string") layerError("usage.record-kind");
       const executionName = fields.name; delete fields.name;
       const slot = name === "recognize" ? "kinds" : name === "relate" ? "rules" : name === "annotate" ? "questions" : "question";
       const definition = name !== "annotate" && question !== null && typeof question === "object" && "function" in question
         ? {...question, ...fields} : {function: name, [slot]: question, ...fields};
-      request = conversion(() => encode({ question: wireQuestion(snapshot(definition)), ...(executionName === undefined ? {} : {name: executionName}) }), () => loadNative().rejectQuestionConversion());
-    } catch (error) {
-      if (error instanceof ThinkThenError) failure = error;
-      else { try { loadNative().rejectQuestionConversion(); } catch (error) { failure = nativeError(error); } }
-    }
-    /** @type {Stream} */ let result;
-    const release = () => { this.#calls.delete(result); return Promise.resolve(); };
-    if (failure) {
-      const error = failure;
-      let raised = false;
-      result = {
-        [Symbol.asyncIterator]() { return this; },
-        async next() { const reject = !raised; raised = true; await release(); if (reject) throw error; return {done: true, value: undefined}; },
-        async return() { raised = true; await release(); return {done: true, value: undefined}; },
-        async [Symbol.asyncDispose]() { await this.return(); },
-        async toArray() { await this.next(); return []; },
-      };
-    } else result = stream(this.#client, request, records, signal, name, release);
-    this.#calls.add(result);
-    return result;
+      request = encode({ operation: "ask", question: wireQuestion(snapshot(definition, "usage.question")),
+        ...(executionName === undefined ? {} : {name: executionName}), ...(name === "filter" ? {kept_and_failed: true} : {}) }, "usage.question");
+    } catch (error) { request = /** @type {Error} */(nativeError(error)); }
+    const text = request;
+    return this.#open(typeof text === "string" ? () => text : text, records, signal,
+      {result, kept: name === "filter"});
   }
   /** @param {string} name @param {unknown} question @param {RecordInput} record @param {CallOptions} [options] @returns {Promise<import("./index.d.ts").AnyRow>} */
   #single(name, question, record, options) {
     const row = (async () => {
-      const collection = conversion(() => Array.isArray(record) || record !== null && typeof record === "object"
-        && (Symbol.iterator in record || Symbol.asyncIterator in record), () => loadNative().rejectRecordKind());
-      if (collection) throw new TypeError(`use ${name}Stream for a collection of records`);
+      /** @type {boolean} */ let collection;
+      try { collection = Array.isArray(record) || record !== null && typeof record === "object" && (Symbol.iterator in record || Symbol.asyncIterator in record); }
+      catch { collection = true; }
+      if (collection) layerError("usage.record-kind", name);
       const call = this.#stream(name, question, [record], options);
       try {
         const result = /** @type {import('./index.d.ts').AnyRow} */((await call.toArray())[0]);
@@ -252,7 +298,10 @@ export class Client {
 /** @param {(client: Client) => Promise<import('./index.d.ts').AnyRow>} call @returns {Promise<import('./index.d.ts').AnyRow>} */
 function standaloneSingle(call) {
   try { return call(sharedClient()); }
-  catch (error) { return resultPromise(Promise.reject(nativeError(error))); }
+  catch (error) {
+    const failure = /** @type {Error} */(nativeError(error));
+    return resultPromise(Promise.reject(failure));
+  }
 }
 /** @param {(client: Client) => Stream} call @returns {Stream} */
 function standaloneStream(call) {
@@ -308,3 +357,7 @@ export const annotateStream = /** @type {typeof import("./index.d.ts").annotateS
 export const filter = /** @type {typeof import("./index.d.ts").filter} */((q, r, o) => standaloneStream(client => (/** @type {(q: unknown, r: Records, o?: CallOptions) => Stream} */(client.filter))(q, r, o)));
 /** @type {typeof import("./index.d.ts").rank} */
 export const rank = /** @type {typeof import("./index.d.ts").rank} */((q, r, o) => standaloneStream(client => (/** @type {(q: unknown, r: Records, o?: CallOptions) => Stream} */(client.rank))(q, r, o)));
+/** @type {typeof import("./index.d.ts").call} */
+export const call = (request, records, options) => standaloneStream(client => client.call(request, records, options));
+/** Every operation with its request and result schemas, the error codes and the interface version. @returns {unknown} */
+export function describe() { return report({operation: "describe"}); }

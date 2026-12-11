@@ -15,22 +15,9 @@ type DecideQuestion struct {
 func (v DecideQuestion) question()           {}
 func (v DecideQuestion) annotationQuestion() {}
 func (v DecideQuestion) definition() question {
-	q := question{function: FunctionDecide}
-	q.text = v.Question
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	if v.YesMeans != "" {
-		q.yesMeans = &v.YesMeans
-	}
-	if v.NoMeans != "" {
-		q.noMeans = &v.NoMeans
-	}
-	q.threshold = snapshotThreshold(v.Threshold)
-	return q
+	q := newQuestion(FunctionDecide, v.Field, v.Name, v.Threshold)
+	q.fields["question"] = v.Question
+	return q.set("yes_means", v.YesMeans).set("no_means", v.NoMeans)
 }
 
 // ChooseQuestion describes a choose call.
@@ -46,28 +33,9 @@ type ChooseQuestion[C ~string] struct {
 func (v ChooseQuestion[C]) question()           {}
 func (v ChooseQuestion[C]) annotationQuestion() {}
 func (v ChooseQuestion[C]) definition() question {
-	q := question{function: FunctionChoose}
-	q.text = v.Question
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	if v.Threshold.set {
-		q.threshold = snapshotThreshold(v.Threshold)
-	}
-	q.domain = make([]string, len(v.Choices))
-	for i, value := range v.Choices {
-		q.domain[i] = string(value)
-	}
-	if v.Descriptions != nil {
-		q.descriptions = make(map[string]string, len(v.Descriptions))
-		for key, value := range v.Descriptions {
-			q.descriptions[string(key)] = value
-		}
-	}
-	return q
+	q := newQuestion(FunctionChoose, v.Field, v.Name, v.Threshold)
+	q.fields["question"] = v.Question
+	return q.options("choices", names(v.Choices), describedNames(v.Descriptions))
 }
 
 // TagQuestion describes a tag call.
@@ -83,28 +51,9 @@ type TagQuestion[C ~string] struct {
 func (v TagQuestion[C]) question()           {}
 func (v TagQuestion[C]) annotationQuestion() {}
 func (v TagQuestion[C]) definition() question {
-	q := question{function: FunctionTag}
-	q.text = v.Question
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	if v.Threshold.set {
-		q.threshold = snapshotThreshold(v.Threshold)
-	}
-	q.domain = make([]string, len(v.Labels))
-	for i, value := range v.Labels {
-		q.domain[i] = string(value)
-	}
-	if v.Descriptions != nil {
-		q.descriptions = make(map[string]string, len(v.Descriptions))
-		for key, value := range v.Descriptions {
-			q.descriptions[string(key)] = value
-		}
-	}
-	return q
+	q := newQuestion(FunctionTag, v.Field, v.Name, v.Threshold)
+	q.fields["question"] = v.Question
+	return q.options("labels", names(v.Labels), describedNames(v.Descriptions))
 }
 
 // ScoreQuestion describes a score call.
@@ -119,25 +68,9 @@ type ScoreQuestion[C ~string] struct {
 func (v ScoreQuestion[C]) question()           {}
 func (v ScoreQuestion[C]) annotationQuestion() {}
 func (v ScoreQuestion[C]) definition() question {
-	q := question{function: FunctionScore}
-	q.text = v.Question
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	q.domain = make([]string, len(v.Levels))
-	for i, value := range v.Levels {
-		q.domain[i] = string(value)
-	}
-	if v.Descriptions != nil {
-		q.descriptions = make(map[string]string, len(v.Descriptions))
-		for key, value := range v.Descriptions {
-			q.descriptions[string(key)] = value
-		}
-	}
-	return q
+	q := newQuestion(FunctionScore, v.Field, v.Name, nil)
+	q.fields["question"] = v.Question
+	return q.options("levels", names(v.Levels), describedNames(v.Descriptions))
 }
 
 // FilterQuestion describes a filter call.
@@ -152,24 +85,9 @@ type FilterQuestion struct {
 
 func (v FilterQuestion) question() {}
 func (v FilterQuestion) definition() question {
-	q := question{function: FunctionFilter}
-	q.text = v.Question
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	if v.YesMeans != "" {
-		q.yesMeans = &v.YesMeans
-	}
-	if v.NoMeans != "" {
-		q.noMeans = &v.NoMeans
-	}
-	if v.Threshold.set {
-		q.threshold = snapshotThreshold(v.Threshold)
-	}
-	return q
+	q := newQuestion(FunctionFilter, v.Field, v.Name, v.Threshold)
+	q.fields["question"] = v.Question
+	return q.set("yes_means", v.YesMeans).set("no_means", v.NoMeans)
 }
 
 // RankQuestion describes a rank call.
@@ -184,28 +102,12 @@ type RankQuestion[C ~string] struct {
 
 func (v RankQuestion[C]) question() {}
 func (v RankQuestion[C]) definition() question {
-	q := question{function: FunctionRank}
-	q.text = v.Question
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	q.domain = make([]string, len(v.Levels))
-	for i, value := range v.Levels {
-		q.domain[i] = string(value)
-	}
-	if v.Descriptions != nil {
-		q.descriptions = make(map[string]string, len(v.Descriptions))
-		for key, value := range v.Descriptions {
-			q.descriptions[string(key)] = value
-		}
-	}
+	q := newQuestion(FunctionRank, v.Field, v.Name, nil)
+	q.fields["question"] = v.Question
 	if v.Top != 0 {
-		q.top = &v.Top
+		q.fields["top"] = v.Top
 	}
-	return q
+	return q.options("levels", names(v.Levels), describedNames(v.Descriptions))
 }
 
 // FindQuestion describes a find call.
@@ -219,17 +121,8 @@ type FindQuestion struct {
 func (v FindQuestion) question()           {}
 func (v FindQuestion) annotationQuestion() {}
 func (v FindQuestion) definition() question {
-	q := question{function: FunctionFind}
-	q.text = v.Question
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	if v.Threshold.set {
-		q.threshold = snapshotThreshold(v.Threshold)
-	}
+	q := newQuestion(FunctionFind, v.Field, v.Name, v.Threshold)
+	q.fields["question"] = v.Question
 	return q
 }
 
@@ -244,20 +137,8 @@ type RecognizeQuestion struct {
 func (v RecognizeQuestion) question()           {}
 func (v RecognizeQuestion) annotationQuestion() {}
 func (v RecognizeQuestion) definition() question {
-	q := question{function: FunctionRecognize}
-	if v.Threshold.set {
-		q.threshold = snapshotThreshold(v.Threshold)
-	}
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	q.domain = make([]string, len(v.Kinds))
-	for i, value := range v.Kinds {
-		q.domain[i] = string(value)
-	}
+	q := newQuestion(FunctionRecognize, v.Field, v.Name, v.Threshold)
+	q.fields["kinds"] = names(v.Kinds)
 	return q
 }
 
@@ -272,21 +153,12 @@ type RelateQuestion struct {
 func (v RelateQuestion) question()           {}
 func (v RelateQuestion) annotationQuestion() {}
 func (v RelateQuestion) definition() question {
-	q := question{function: FunctionRelate}
-	if v.Threshold.set {
-		q.threshold = snapshotThreshold(v.Threshold)
-	}
-	if v.Field != "" {
-		q.field = &v.Field
-	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	q.rules = copyRules(v.Rules)
+	q := newQuestion(FunctionRelate, v.Field, v.Name, v.Threshold)
+	q.fields["rules"] = append([]RelationRule{}, v.Rules...)
 	return q
 }
 
-// AnnotateQuestion describes a annotate call.
+// AnnotateQuestion describes an annotate call.
 type AnnotateQuestion struct {
 	Field     string
 	Name      string
@@ -294,13 +166,11 @@ type AnnotateQuestion struct {
 }
 
 func (v AnnotateQuestion) definition() question {
-	q := question{function: FunctionAnnotate}
-	if v.Field != "" {
-		q.field = &v.Field
+	q := newQuestion(FunctionAnnotate, v.Field, v.Name, nil)
+	children := make(map[string]question, len(v.Questions))
+	for name, child := range v.Questions {
+		children[name] = snapshot(child)
 	}
-	if v.Name != "" {
-		q.name = &v.Name
-	}
-	q.children = copyChildren(v.Questions)
+	q.fields["questions"] = children
 	return q
 }

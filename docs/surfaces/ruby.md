@@ -188,6 +188,8 @@ end
 
 Pass the whole collection to one call so ThinkThen can send the records in batches. The call is closed when the block ends, even after an early `break`. Without a block, the call gives an Enumerator, and `.to_a` collects every result and closes it.
 
+Records you already hold, in an Array, go to ThinkThen all at once. The records may instead come from an `Enumerator` or another lazy source. ThinkThen asks it for the next record only when it has room for one, so a result that finishes while it waits for your next record arrives when that record does or when your records end.
+
 To save every result, write `result.to_json` as a line of JSON. It includes the state, so nothing is lost.
 
 ## Many-result not sure or failed
@@ -269,6 +271,8 @@ rescue ThinkThen::FailedError => failure
   end
 end
 ```
+
+A `filter` over an `Enumerator` or other lazy source lets go of each record it declines when the next kept record comes back, and keeps each failed one for the error at the end; records declined after the last kept one are held until the call ends.
 
 ## tag
 
@@ -501,7 +505,7 @@ end
 
 The options are `backend:`, `url:`, `model:`, `api_key:`, `batch:` and `retry:`. Times in `ThinkThen::RetryPolicy` are in seconds. Keep the key in the environment, not in your code. The block closes the client when it ends. Open a new client after `fork`.
 
-Ruby has no `async` and `await`, so there is no second client. A call waits without holding Ruby's interpreter lock, so other threads keep running, and one client is safe to share between threads.
+Ruby has no `async` and `await`, so there is no second client. A call waits without holding Ruby's interpreter lock, so other threads keep running, and one client is safe to share between threads. Under the `async` gem, a read or a close in a task yields to other fibers while it waits.
 
 ## Usage
 
@@ -522,37 +526,33 @@ stop = ThinkThen::Cancel.new
 is_refund = ThinkThen.decide("Does the customer request a refund?", "Please refund my order.", cancel: stop)
 ```
 
-Calling `stop.cancel` from another thread stops the call, which raises `ThinkThen::CancelledError`. Ctrl-C does the same.
+Calling `stop.cancel` from another thread stops the call, which raises `ThinkThen::CancelledError`. Ctrl-C, or `Thread#raise` with `Interrupt`, does the same within a few hundredths of a second, even while the call waits for the service.
+
+## Any operation
+
+`client.call` runs any operation the library offers, from a Hash that names it, and gives an Enumerator of its results as plain Ruby values. An operation the library adds reaches Ruby this way before it has a method of its own. For example, `client.call({operation: "describe"}).first` lists every operation with what it takes and gives. Records can follow the request as a second argument, read one at a time, as in the `_each` forms.
 
 ## Errors
+
+The library gives every error a class, and each class is one Ruby error. `code` is the error's code as a Symbol, such as `:"usage.threshold"`.
 
 | What happened | When it raises | What is raised |
 | --- | --- | --- |
 | A mistake in the call, such as a bad threshold or an Array given to a one-record call | At the call | `ThinkThen::UsageError`, which is also an `ArgumentError` |
 | The client could not start, such as no API key | At the call | `ThinkThen::SetupError` |
+| The backend refused or failed the whole call | At the call | `ThinkThen::BackendError` |
 | The call was cancelled | At the call | `ThinkThen::CancelledError` |
 | A one-record judgement failed, including blank/nil input or a service failure on its row | At the scalar call | `ThinkThen::FailedError` |
 | A many-record result or form entry failed | At its answer read, `yes?` or `raise_if_failed` | `ThinkThen::FailedError` |
 | An annotate parent failed | At the scalar call; retained as a failed form by `annotate_each` | `ThinkThen::FailedError` at the scalar call or later failed-form read/check |
 | An answered annotate parent contains failed entries | The call returns it; reading a failed entry or explicitly checking the form raises | `ThinkThen::FailedError` |
+| Something went wrong inside ThinkThen | At the call | `ThinkThen::InternalError` |
 | Not sure | When you read the answer | `ThinkThen::UnsureError` |
 | You print a result, store it, or ask about its state | Never | |
 
 Two parents let you rescue by meaning:
 
 - `rescue ThinkThen::NoAnswerError` catches `ThinkThen::UnsureError` and `ThinkThen::FailedError`: there was no answer to read.
-- `rescue ThinkThen::Error` catches the library's call errors, including `ThinkThen::FailedError`. It does not catch `ThinkThen::UnsureError`, because not sure is a result and not an error. Ruby's own argument and file errors keep their usual classes.
+- `rescue ThinkThen::Error` catches every error from the library, including `ThinkThen::FailedError`. It does not catch `ThinkThen::UnsureError`, because not sure is a result and not an error. Ruby's own argument and file errors keep their usual classes.
 
-HTTP 401 or 403 stops the call. The call also stops when every request in its first batch fails and at least one failure has an HTTP status from 400 through 499. These remote call refusals raise `ThinkThen::SetupError`. Other service failures become failed rows: a scalar call promotes its own failed row to `ThinkThen::FailedError`, while `_each` calls retain it as a result.
-
-`ThinkThen::FailedError` retains the former `ThinkThen::RecordError` payload: `code`, `http_status` and `rows`, the failed results. Only the concrete host exception name changes; result classes, status symbols, wire codes such as `record.empty` and engine error families do not change. `ThinkThen::UnsureError` carries `probability` and `row`.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://rubygems.org/gems/thinkthen-0.1.2-x86_64-linux.gem). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `ThinkThen.decide(q, text).value`; `nil` for not sure | Scalar failures raise `ThinkThen::FailedError` at the call; a returned result is answered or unsure, with `.unsure?` and the loud answer read |
-| `ThinkThen::Engine`, `ThinkThen.question(...)` | Client and typed saved questions/toolbox |
-| Per-call `.facts` | Client usage |
+The message is the library's. `ThinkThen::FailedError` carries `code`, `http_status` and `rows`, the failed results. `ThinkThen::UnsureError` carries `probability` and `row`.

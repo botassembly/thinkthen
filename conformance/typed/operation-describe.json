@@ -1,0 +1,47 @@
+{
+  "name": "operation-describe",
+  "request": {
+    "operation": "describe"
+  },
+  "expected": [
+    {
+      "backends": [
+        "systemone",
+        "openai",
+        "stub"
+      ],
+      "operations": [
+        {
+          "name": "ask"
+        },
+        {
+          "name": "route"
+        },
+        {
+          "name": "experiment"
+        },
+        {
+          "name": "audit"
+        },
+        {
+          "name": "usage"
+        },
+        {
+          "name": "toolbox"
+        },
+        {
+          "name": "question"
+        },
+        {
+          "name": "labels"
+        },
+        {
+          "name": "admit"
+        },
+        {
+          "name": "describe"
+        }
+      ]
+    }
+  ]
+}

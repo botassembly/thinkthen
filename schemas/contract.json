@@ -1,5 +1,5 @@
 {
-  "abi_version": 327681,
+  "abi_version": 393216,
   "backends": [
     {
       "name": "systemone",
@@ -16,216 +16,301 @@
   ],
   "codes": [
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.threshold",
       "record": false,
       "value": 1001
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.question",
       "record": false,
       "value": 1002
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.name",
       "record": false,
       "value": 1003
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.settings",
       "record": false,
       "value": 1004
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.backend",
       "record": false,
       "value": 1005
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.url",
       "record": false,
       "value": 1006
     },
     {
+      "class": "setup",
       "family": "usage",
       "name": "usage.key-missing",
       "record": false,
       "value": 1007
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.batch",
       "record": false,
       "value": 1008
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.pointer",
       "record": false,
       "value": 1009
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.sql-policy",
       "record": false,
       "value": 1010
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.sql-selection",
       "record": false,
       "value": 1011
     },
     {
+      "class": "setup",
       "family": "usage",
       "name": "usage.abi",
       "record": false,
       "value": 1012
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.closed",
       "record": false,
       "value": 1013
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.function",
       "record": false,
       "value": 1014
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.record-kind",
       "record": false,
       "value": 1015
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.offsets",
       "record": false,
       "value": 1016
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.argument",
       "record": false,
       "value": 1017
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.option",
       "record": false,
       "value": 1018
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.column",
       "record": false,
       "value": 1019
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.sheet",
       "record": false,
       "value": 1020
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.output",
       "record": false,
       "value": 1021
     },
     {
+      "class": "usage",
       "family": "usage",
       "name": "usage.table",
       "record": false,
       "value": 1022
     },
     {
+      "class": "usage",
+      "family": "usage",
+      "name": "usage.experiment",
+      "record": false,
+      "value": 1023
+    },
+    {
+      "class": "usage",
+      "family": "usage",
+      "name": "usage.held-out-spent",
+      "record": false,
+      "value": 1024
+    },
+    {
+      "class": "usage",
+      "family": "usage",
+      "name": "usage.saved-answers",
+      "record": false,
+      "value": 1025
+    },
+    {
+      "class": "usage",
+      "family": "usage",
+      "name": "usage.shell",
+      "record": false,
+      "value": 1026
+    },
+    {
+      "class": "setup",
+      "family": "usage",
+      "name": "usage.price",
+      "record": false,
+      "value": 1027
+    },
+    {
+      "class": "usage",
+      "family": "usage",
+      "name": "usage.not-allowed",
+      "record": false,
+      "value": 1028
+    },
+    {
+      "class": "record",
       "family": "record",
       "name": "record.json",
       "record": true,
       "value": 2001
     },
     {
+      "class": "record",
       "family": "record",
       "name": "record.missing",
       "record": true,
       "value": 2002
     },
     {
+      "class": "record",
       "family": "record",
       "name": "record.too-large",
       "record": true,
       "value": 2003
     },
     {
+      "class": "record",
       "family": "record",
       "name": "record.invalid",
       "record": true,
       "value": 2004
     },
     {
+      "class": "record",
       "family": "record",
       "name": "record.empty",
       "record": true,
       "value": 2005
     },
     {
+      "class": "backend",
       "family": "backend",
       "name": "backend.transport",
       "record": true,
       "value": 3001
     },
     {
+      "class": "backend",
       "family": "backend",
       "name": "backend.status",
       "record": true,
       "value": 3002
     },
     {
+      "class": "backend",
       "family": "backend",
       "name": "backend.reply",
       "record": true,
       "value": 3003
     },
     {
+      "class": "cancelled",
       "family": "local",
       "name": "local.cancelled",
       "record": false,
       "value": 4001
     },
     {
+      "class": "setup",
       "family": "local",
       "name": "local.io",
       "record": false,
       "value": 4002
     },
     {
+      "class": "setup",
       "family": "local",
       "name": "local.toolbox",
       "record": false,
       "value": 4003
     },
     {
+      "class": "setup",
       "family": "local",
       "name": "local.accounting",
       "record": false,
       "value": 4004
     },
     {
+      "class": "setup",
       "family": "local",
       "name": "local.request-limit",
       "record": false,
       "value": 4005
     },
     {
+      "class": "setup",
+      "family": "local",
+      "name": "local.eval",
+      "record": false,
+      "value": 4006
+    },
+    {
+      "class": "internal",
       "family": "internal",
       "name": "internal.bug",
       "record": false,
@@ -310,7 +395,7 @@
       "value": 3
     }
   ],
-  "package_version": "0.2.0",
+  "package_version": "0.3.0",
   "record_kinds": [
     {
       "name": "text",

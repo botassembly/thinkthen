@@ -2,7 +2,6 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
-use std::io::Read;
 use std::path::Path;
 
 use crate::core::diagnostic;
@@ -415,20 +414,16 @@ fn validate_name(name: &str) -> Result<(), Error> {
 }
 
 fn read(path: &Path) -> Result<Vec<u8>, Error> {
-    let file = std::fs::File::open(path)
-        .map_err(|_| invalid("the toolbox could not be opened; check its path"))?;
-    let mut bytes = Vec::new();
-    file.take((TOOLBOX_LIMIT + 1) as u64)
-        .read_to_end(&mut bytes)
-        .map_err(|_| invalid("the toolbox could not be read"))?;
-    if bytes.len() > TOOLBOX_LIMIT {
-        return Err(invalid(&diagnostic::requirement(
+    crate::files::read_file(path, TOOLBOX_LIMIT).map_err(|failure| match failure {
+        crate::files::ReadFailure::Io(_) => {
+            invalid("the toolbox could not be opened or read; check its path")
+        }
+        crate::files::ReadFailure::TooLarge => invalid(&diagnostic::requirement(
             "toolbox",
             "a toolbox within its byte limit",
             "toolbox exceeds its byte limit",
-        )));
-    }
-    Ok(bytes)
+        )),
+    })
 }
 
 /// Toolbox mistakes are the caller's to fix, so they are usage errors.

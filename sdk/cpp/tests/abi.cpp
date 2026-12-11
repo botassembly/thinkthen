@@ -38,7 +38,7 @@ int main(int argc, char** argv) {
         if (first == "threshold") { auto cut = thinkthen::threshold::cutoff(0.5); (void)cut; }
         thinkthen::settings s; s.backend = thinkthen::backend::stub;
         thinkthen::client client(s);
-        auto rows = client.decide_each(thinkthen::decide{"Ready?"}, std::vector<thinkthen::owned_record>{thinkthen::missing_record{}});
+        auto rows = client.decide_each(thinkthen::decide{"Ready?"}, std::vector<thinkthen::record>{thinkthen::missing_record{}});
         auto row = std::move(*rows.next());
         if (!row.error() || row.error()->code() != thinkthen::errc::record_missing) return 1;
         inspect_constructed_errors();

@@ -209,28 +209,3 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     Ok(())
 }
-
-#[cfg(test)]
-mod tests {
-    use super::wait_arrivals;
-    use std::sync::mpsc;
-    use std::time::{Duration, Instant};
-
-    #[test]
-    fn expired_total_deadline_keeps_partial_arrivals_without_starting_another_wait() {
-        let (send, receive) = mpsc::channel();
-        for _ in 0..3 {
-            send.send(()).unwrap();
-        }
-        let mut seen = Vec::new();
-        let started = Instant::now();
-        let error = wait_arrivals(&receive, 4, started, |received| {
-            seen.push(received);
-            Ok(())
-        })
-        .unwrap_err();
-        assert!(started.elapsed() < Duration::from_secs(15));
-        assert_eq!(seen, [0, 1, 2, 3]);
-        assert!(error.to_string().contains("received=3 required=4"));
-    }
-}

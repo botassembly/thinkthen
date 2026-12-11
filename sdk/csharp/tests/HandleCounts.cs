@@ -11,11 +11,9 @@ internal static partial class Program
         using var client = new ThinkThenClient(new() { Backend = Backend.Stub });
         var question = DecideQuestion.Create("Ready?");
         int before = HandleCounts.Live();
-        int admitted = HandleCounts.Questions();
         Threshold band = Threshold.Band(0.2, 0.8);
         Cut cut = Threshold.Cut(0.6);
         Pointer pointer = Pointer.From("/body");
-        Check(HandleCounts.Questions() == admitted, "value factories created native questions for validation");
         for (int i = 0; i < 64; i++)
         {
             Successful(await client.DecideAsync("Ready?", "alpha"));
@@ -24,7 +22,7 @@ internal static partial class Program
             Successful(await client.AnnotateAsync(annotations, "alpha"));
             Successful(await client.AnnotateAsync(annotations, JsonSerializer.Deserialize<JsonElement>("""{"body":"beta"}"""), new AnnotateOptions { Field = pointer }));
             await foreach (var row in client.DecideStreamAsync("Ready?", Records(new[] { "alpha", "beta" }))) Successful(row);
-            await Code(ErrorCode.UsageName, () => client.DecideAsync("Ready?", "alpha", name: ""));
+            await Code("usage.name", () => client.DecideAsync("Ready?", "alpha", name: ""));
             _ = client.DecideStreamAsync("Ready?", Records(new[] { "unconsumed" }));
         }
         Check(HandleCounts.Live() == before, "completed, failed or unconsumed SDK calls retained native handles without finalizers");
@@ -48,9 +46,9 @@ internal static partial class Program
     {
         using var client = new ThinkThenClient(new() { Backend = Backend.Stub });
         foreach (Threshold invalid in new[] { Threshold.Band(0.8, 0.2), Threshold.Band(double.NaN, 0.8), Threshold.Cut(double.PositiveInfinity), Threshold.Cut(0) })
-            await Code(ErrorCode.UsageThreshold, () => client.DecideAsync("Ready?", "alpha", new DecideOptions { Threshold = invalid }));
-        await Code(ErrorCode.UsagePointer, () => client.DecideAsync("Ready?", "alpha", new DecideOptions { Field = Pointer.From("bad") }));
-        await Code(ErrorCode.UsageName, () => client.DecideAsync("Ready?", "alpha", name: ""));
+            await Code("usage.threshold", () => client.DecideAsync("Ready?", "alpha", new DecideOptions { Threshold = invalid }));
+        await Code("usage.pointer", () => client.DecideAsync("Ready?", "alpha", new DecideOptions { Field = Pointer.From("bad") }));
+        await Code("usage.name", () => client.DecideAsync("Ready?", "alpha", name: ""));
     }
     private static async Task EncoderCauses()
     {
@@ -60,7 +58,7 @@ internal static partial class Program
         json.Converters.Add(converter);
         using var client = new ThinkThenClient(new() { Backend = Backend.Stub, Json = json });
         var invalid = Case<IFailed>(await CallFailed(client.DecideAsync("Ready?", new BrokenRecord())));
-        Check(invalid.Error.ErrorCode == ErrorCode.RecordInvalid && ReferenceEquals(invalid.Error.Cause, cause),
+        Check(invalid.Error.Code == "record.invalid" && ReferenceEquals(invalid.Error.Cause, cause),
             "record encoding lost the converter cause");
         converter.Failure = new InvalidOperationException("synthetic converter bug");
         try { await client.DecideAsync("Ready?", new BrokenRecord()); }
@@ -79,6 +77,4 @@ internal static class HandleCounts
 {
     [DllImport("thinkthen_ffi", EntryPoint = "thinkthen_test_live_handles")]
     internal static extern int Live();
-    [DllImport("thinkthen_ffi", EntryPoint = "thinkthen_test_questions_created")]
-    internal static extern int Questions();
 }

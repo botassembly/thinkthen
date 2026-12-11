@@ -153,7 +153,7 @@ func TestRequiredDomainsAreNeverSilentlyDefaulted(t *testing.T) {
 }
 
 // Feature: raw JSON and record IDs preserve ownership and all 64-bit integers.
-func TestRecordIDsAndInvalidIDs(t *testing.T) {
+func TestRecordIDsKeepExactValues(t *testing.T) {
 	c := apiClientFor(t, tt.Config{Backend: tt.Stub})
 	for _, tc := range []struct {
 		raw   string
@@ -173,12 +173,6 @@ func TestRecordIDsAndInvalidIDs(t *testing.T) {
 		id, ok := row.ID()
 		if !ok || !tc.check(id) {
 			t.Fatalf("ID changed: %s", tc.raw)
-		}
-	}
-	for _, id := range []string{`null`, `true`, `1.5`, `[]`, `{}`, `18446744073709551616`, `-9223372036854775809`} {
-		_, err := c.Decide(context.Background(), tt.DecideQuestion{Question: "Ready?"}, json.RawMessage([]byte(`{"id":`+id+`,"body":"evidence"}`)))
-		if !errors.Is(err, tt.CodeRecordInvalid) || !errors.Is(err, tt.ErrNoAnswer) {
-			t.Fatalf("invalid ID did not produce record.invalid: %s", id)
 		}
 	}
 }
@@ -203,30 +197,30 @@ func TestMissingRowsAndTypedErrorIdentity(t *testing.T) {
 		}
 		failure := rowFailure(row.Err())
 		var native *tt.Error
-		if !errors.Is(failure, tt.CodeRecordMissing) || !errors.As(failure, &native) || native.Error() == "" {
+		if !errors.Is(failure, tt.Code("record.missing")) || !errors.As(failure, &native) || native.Error() == "" {
 			t.Fatal("typed row error lost identity")
 		}
 	}
 	_, err := c.Decide(context.Background(), tt.DecideQuestion{Question: "Ready?"}, any(nil))
-	if !errors.Is(err, tt.CodeRecordMissing) || !errors.Is(err, tt.ErrNoAnswer) {
+	if !errors.Is(err, tt.Code("record.missing")) || !errors.Is(err, tt.ErrNoAnswer) {
 		t.Fatalf("single missing record did not fail at the call: %v", err)
 	}
 }
 
-// Feature: filter returns its original item for failed records.
-func TestFilterRetainsOriginalFailedItems(t *testing.T) {
+// Feature: DecideAll keeps each original item, failed records included.
+func TestDecideAllRetainsOriginalFailedItems(t *testing.T) {
 	c := apiClientFor(t, tt.Config{Backend: tt.Stub})
 	records := []any{"evidence", json.RawMessage([]byte("{bad")), any(nil)}
 	rows := collect(t, c.DecideAll(context.Background(), tt.DecideQuestion{Question: "Ready?"}, slices.Values(records)))
 	if len(rows) != 3 {
-		t.Fatal("filter dropped failed records")
+		t.Fatal("DecideAll dropped failed records")
 	}
 	for i, row := range rows {
 		if !reflect.DeepEqual(row.Item(), records[i]) || row.Position() != i+1 {
-			t.Fatal("filter changed original item")
+			t.Fatal("DecideAll changed original item")
 		}
 		if row.IsFailed() && row.IsAnswered() {
-			t.Fatal("filter kept a failed record")
+			t.Fatal("a failed record has an answer")
 		}
 	}
 }

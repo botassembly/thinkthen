@@ -59,30 +59,31 @@ fn old_prefixes_work_when_engine_structs_are_larger() {
         ptr::addr_of_mut!((*error).struct_size).write(HostError::PREFIX_SIZE);
         ptr::addr_of_mut!((*row).struct_size).write(HostRow::PREFIX_SIZE);
         assert_eq!(
-            thinkthen_settings_conversion_error(error),
-            -thinkthen::Code::UsageSettings.abi()
+            thinkthen_question_conversion_error(error),
+            -thinkthen::Code::UsageQuestion.abi()
         );
         assert!((*error).code != 0 && (*error).message.len > 0);
         thinkthen_error_free(error);
-        let mut client = ptr::null_mut();
-        let settings = br#"{"backend":"stub"}"#;
+        let stub = thinkthen::Settings::default().with_backend(thinkthen::BackendName::Stub);
+        let client = Box::into_raw(Box::new(ClientHandle::c(crate::engine(stub).unwrap())));
+        let mut question = ptr::null_mut();
         assert_eq!(
-            thinkthen_client_open_json(settings.as_ptr(), settings.len(), &mut client, error),
+            thinkthen_question_new(1, b"Ready?".as_ptr(), 6, &mut question, error),
             THINKTHEN_OK
         );
         let mut call = ptr::null_mut();
-        let request = br#"{"question":{"function":"decide","question":"Ready?"}}"#;
         assert_eq!(
-            thinkthen_call_open_json(
+            thinkthen_call_open_question(
                 client,
-                request.as_ptr(),
-                request.len(),
+                question,
+                ptr::null(),
                 thinkthen::OffsetUnit::CodePoints.abi(),
                 &mut call,
                 error
             ),
             THINKTHEN_OK
         );
+        thinkthen_question_free(question);
         assert_eq!(thinkthen_call_next(call, row, error), THINKTHEN_NEEDS_INPUT);
         assert_eq!(
             thinkthen_call_send_text(call, b"record".as_ptr(), 6, error),
@@ -92,9 +93,6 @@ fn old_prefixes_work_when_engine_structs_are_larger() {
         assert_eq!(thinkthen_call_next(call, row, error), THINKTHEN_OK);
         assert_eq!((*row).position, 1);
         assert!(!(*row).private_data.is_null());
-        let mut value = ptr::null_mut();
-        assert_eq!(thinkthen_row_values(row, &mut value, error), THINKTHEN_OK);
-        thinkthen_value_free(value);
         thinkthen_call_free(call);
         thinkthen_client_free(client);
         thinkthen_row_free(row);

@@ -2,7 +2,7 @@
 # Prepare the pinned official Jammy compiler separately from offline consumers.
 set -eu
 cd "$(dirname "$0")/../.."
-: "${PM_JOB:?Run preparation through pm job}"
+: "${RELAY_JOB_ID:?Run preparation through relay-job}"
 tools="$HOME/.local/share/thinkthen-build-tools"
 mkdir -p "$tools/swift/6.3.2-ubuntu22.04"
 archive="$tools/swift/6.3.2-ubuntu22.04.tar.gz"

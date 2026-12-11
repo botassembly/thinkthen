@@ -21,11 +21,28 @@ internal static partial class Program
     {
         if (args is ["--ideal-host", var scenario]) { await CSharpIdealCases.Run(scenario); return; }
         if (args is ["--interface-only"]) { InterfaceCases(); return; }
+        if (args is ["--waiting", var held]) { await WaitingCases(held); return; }
         if (args is ["--description-admission"]) { DescriptionAdmissionCases(); return; }
+        // The library reads THINKTHEN_BACKEND from the process environment, which .NET cannot
+        // change for native code once running, so the gate sets it for each of these runs.
+        if (args is ["--backend-environment", "default"])
+        {
+            await using var defaultClient = new ThinkThenClient();
+            Check((await defaultClient.DecideAsync("Ready?", "alpha")).Source.Backend == Backend.Stub, "default client ignored THINKTHEN_BACKEND");
+            Console.WriteLine("C# default client follows THINKTHEN_BACKEND.");
+            return;
+        }
+        if (args is ["--backend-environment", "explicit"])
+        {
+            await using var explicitClient = new ThinkThenClient(new() { Backend = Backend.Stub });
+            Check((await explicitClient.DecideAsync("Ready?", "alpha")).Source.Backend == Backend.Stub, "environment overrode an explicit backend");
+            Console.WriteLine("C# explicit backend overrides THINKTHEN_BACKEND.");
+            return;
+        }
         if (args is ["--backend-empty"])
         {
             Check(Environment.GetEnvironmentVariable("THINKTHEN_BACKEND") == "", "runner did not preserve an empty backend environment value");
-            await Code(ErrorCode.UsageBackend, () => { using var client = new ThinkThenClient(); return Task.CompletedTask; });
+            await Code("usage.backend", () => { using var client = new ThinkThenClient(); return Task.CompletedTask; });
             Console.WriteLine("C# empty backend environment refused by shared admission.");
             return;
         }
@@ -40,7 +57,7 @@ internal static partial class Program
                 }
                 catch (ThinkThenException error)
                 {
-                    Check(error.ErrorCode == ErrorCode.LocalIo && error.Message.Contains(attempted, StringComparison.Ordinal),
+                    Check(error is SetupException && error.Code == "local.io" && error.Message.Contains(attempted, StringComparison.Ordinal),
                         "load failure lost its code or path: " + error.Message);
                 }
             }
@@ -48,28 +65,11 @@ internal static partial class Program
         }
         if (args is ["--rank-snapshot"]) { await RankSnapshotCases(); return; }
         if (args is ["--surface-interface"]) { await InterfaceNativeCases(); return; }
-        if (args is ["--registry", var contract])
-        {
-            try { await Registry(contract); }
-            catch (Exception error) { Console.Error.WriteLine(error.Message); Environment.ExitCode = 1; }
-            return;
-        }
         if (args is ["--handle-counts"]) { await HandleCountCases(); return; }
         if (args is ["--stress-adapter"]) { await StressAdapter(); return; }
-        if (args.Length >= 1 && args[0] == "--malformed-row")
-        {
-            using var client = new ThinkThenClient(new() { Backend = Backend.Stub });
-            if (args.Length > 1 && args[1] == "unknown-family")
-            {
-                await Code(ErrorCode.UsageAbi, () => Task.FromResult(ErrorCode.UsageSettings.Family()));
-                return;
-            }
-            await Code(ErrorCode.UsageAbi, async () => { await client.DecideAsync<string?>("Ready?",args.Length > 1 && (args[1] == "unanswered-answer" || args[1].StartsWith("failed-", StringComparison.Ordinal)) ? null : "alpha"); });
-            return;
-        }
         if (args is ["--abi-refusal"])
         {
-            await Code(ErrorCode.UsageAbi, async () =>
+            await Code("usage.abi", async () =>
             {
                 await using var client = new ThinkThenClient(new() { Backend = Backend.Stub });
                 await client.DecideAsync("Ready?", "alpha");
@@ -88,9 +88,11 @@ internal static partial class Program
         (string Name, Func<Task> Run)[] groups =
         [
             ("native interface", InterfaceNativeCases),
+            ("general call", GeneralCases),
             ("usage", UsageCases),
             ("construction", () => Construction(args[0])),
             ("admission", () => AdmissionCases(args[1])),
+            ("layer refusals", () => LayerRefusalCases(args[1])),
             ("conformance", () => Conformance(Path.Combine(args[1], "typed"), args[2])),
             ("options", () => OptionCases(args[1])),
             ("shared options", () => SharedOptions(Path.Combine(args[1],"..","construction","options.json"))),
@@ -145,17 +147,17 @@ internal static partial class Program
         throw new Exception("scalar failure did not fail the call");
     }
 
-    private static async Task Code(ErrorCode code, Func<Task> action)
+    private static async Task Code(string code, Func<Task> action)
     {
         try { await action(); }
         catch (ThinkThenException error)
         {
-            Check(error.ErrorCode == code, $"expected {code}, got {error.ErrorCode}");
+            Check(error.Code == code, $"expected {code}, got {error.Code}: {error.Message}");
             return;
         }
         catch(FailedException error)
         {
-            Check(error.Code==JsonSerializer.SerializeToNode(code,JsonOptions)!.GetValue<string>(),$"expected {code}, got {error.Code}"); return;
+            Check(error.Code==code,$"expected {code}, got {error.Code}"); return;
         }
         throw new Exception($"expected {code}");
     }

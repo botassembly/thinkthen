@@ -178,6 +178,10 @@ fn usage_summary_is_separate_from_answers_and_quiet_suppresses_it() {
     assert_eq!(summary["status"], "completed");
     assert_eq!(summary["usage"]["input_tokens"]["reported"], 19);
     assert_eq!(summary["usage"]["active_calls"], 0);
+    assert!(
+        summary.get("cost").is_none(),
+        "no price, no cost: {summary}"
+    );
     let quiet = run(
         &server,
         &["decide", "Is it relevant?", "--usage", "--quiet"],
@@ -186,6 +190,37 @@ fn usage_summary_is_separate_from_answers_and_quiet_suppresses_it() {
     assert!(quiet.status.success());
     assert!(quiet.stdout.is_empty());
     assert!(quiet.stderr.is_empty());
+}
+
+#[test]
+fn usage_summary_reports_dollars_at_a_configured_price() {
+    let server = Loopback::start(|_| Reply::json(200, &json!({"answers":{"q1":{"type":"noul","noul":0.9}},"usage":{"input_tokens":19,"output_tokens":0}}))).unwrap();
+    // A folder of the experiment's own holds the price, leaving the shared file alone.
+    let xdg = tempfile::tempdir().unwrap();
+    std::fs::create_dir(xdg.path().join("thinkthen")).unwrap();
+    std::fs::write(
+        xdg.path().join("thinkthen/config.json"),
+        json!({"backends": {"systemone": {"price_per_input_token": 0.5}}}).to_string(),
+    )
+    .unwrap();
+    let output = support::command()
+        .args([
+            "decide",
+            "Is it relevant?",
+            "--text",
+            "Please refund my order.",
+            "--usage",
+        ])
+        .env("XDG_CONFIG_HOME", xdg.path())
+        .env("THINKTHEN_BASE_URL", server.base())
+        .env("THINKTHEN_API_KEY", KEY)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{}", text(&output.stderr));
+    assert_eq!(text(&output.stdout), "true\n");
+    let summary: serde_json::Value = serde_json::from_slice(&output.stderr).unwrap();
+    assert_eq!(summary["usage"]["input_tokens"]["reported"], 19);
+    assert_eq!(summary["cost"], 9.5, "{summary}");
 }
 
 #[test]

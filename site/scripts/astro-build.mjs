@@ -1,5 +1,6 @@
-// Runs astro build and fails on any warning, so a page problem never ships quietly.
+// Writes the guide pages, then runs astro build and fails on any warning, so a page problem never ships quietly.
 import { spawnSync } from 'node:child_process';
+import './guide-pages.mjs';
 const r = spawnSync('npx', ['astro', 'build'], { encoding: 'utf8', env: { ...process.env, FORCE_COLOR: '0' } });
 process.stdout.write(r.stdout);
 process.stderr.write(r.stderr);

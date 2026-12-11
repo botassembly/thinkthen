@@ -11,4 +11,7 @@ pub(crate) struct Limits {
     pub(crate) questions: Option<NonZeroUsize>,
     /// Maximum options per choice, including a none option.
     pub(crate) options: Option<NonZeroUsize>,
+    /// Input tokens the backend bills for each request beyond what it sends, or
+    /// none when every question quotes its record's text.
+    pub(crate) request_tokens: Option<usize>,
 }

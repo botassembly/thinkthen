@@ -197,9 +197,12 @@ pub(super) fn run(
         destination,
     )
     .and_then(|job| {
-        job.details(details)
-            .recovery(recovery)
-            .execute_for_command(request, engine, cancel)
+        job.details(details).recovery(recovery).execute_for_command(
+            request,
+            engine,
+            cancel,
+            super::execute::run_output(args),
+        )
     });
     let (result, journal) = match result {
         Ok(mut receipt) => {

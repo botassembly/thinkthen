@@ -15,8 +15,12 @@ public final class JavaAnswerCases {
         FIRST;
         @Override public String toString() { return "left\tchoice\nvalue"; }
     }
+    // A row prints through the core, so a built row is one the core accepts: it has a source, and
+    // choose and find carry a probability.
     private static void printed(FunctionName function,Object value,String expected) {
-        Row<Object,Object> row = new Answered<>(new RowInfo(function,1,Optional.empty(),Optional.empty()),null,value,OptionalDouble.empty(),NoDetail.INSTANCE);
+        var source=new Source("question",Backend.STUB,"stub",Optional.empty());
+        var probability=function==FunctionName.CHOOSE||function==FunctionName.FIND ? OptionalDouble.of(0.9) : OptionalDouble.empty();
+        Row<Object,Object> row = new Answered<>(new RowInfo(function,1,Optional.empty(),Optional.of(source)),null,value,probability,NoDetail.INSTANCE);
         String saved=row.toJson();
         int hash=row.hashCode();
         check(row.toString().equals(expected),"fold leaves in " + function + ": " + row);
@@ -60,7 +64,7 @@ public final class JavaAnswerCases {
             check(failed instanceof Failed<?,?>,"native failure is a result");
             var error=((Failed<?,?>)failed).error();
             check(error.message().contains("\\t") && error.message().contains("\\n") && error.message().contains("\\r"),"native admission keeps visible escaped controls");
-            check(failed.toString().equals("failed: " + error.code().wireName() + ": " + error.message()),"canonical admitted error text remains intact");
+            check(failed.toString().equals("failed: " + error.code() + ": " + error.message()),"canonical admitted error text remains intact");
             check(new com.fasterxml.jackson.databind.ObjectMapper().readTree(failed.toJson()).path("error").path("message").asText().equals(error.message()),"failed canonical JSON remains intact");
         }
     }
@@ -85,7 +89,7 @@ public final class JavaAnswerCases {
             check(form.toString().equals(expected),"form prints in native UTF-8 question-name order");
             try { form.throwIfFailed(); throw new AssertionError("failed children must raise"); }
             catch(FailedException error) {
-                check(error.code()==ErrorCode.RECORD_MISSING,"select first failed name in UTF-8 order");
+                check(error.code().equals("record.missing"),"select first failed name in UTF-8 order");
                 check(error.rows().size()==1,"one affected form counts once");
                 Failed<?,?> selected=error.rows().getFirst();
                 check(selected==first && selected.function()==FunctionName.DECIDE,"keep the selected ordinary failed child");
@@ -139,11 +143,11 @@ public final class JavaAnswerCases {
             check(expected.getCause() instanceof NoAnswerException, "unsure uses the shared no-answer exception family");
             check(!(expected.getCause() instanceof ThinkThenException), "unsure is not an engine failure");
         }
-        var code = ErrorCode.fromWire("record.missing");
+        var code = "record.missing";
         Row<Boolean,String> failed = new Failed<>(info, "original", new RowError(code, "missing record", OptionalInt.empty()));
         try { answer.invoke(failed); throw new AssertionError("failure cannot become false or null"); }
         catch (java.lang.reflect.InvocationTargetException expected) {
-            check(expected.getCause() instanceof FailedException error && error.code() == code, "failure retains its engine code");
+            check(expected.getCause() instanceof FailedException error && error.code().equals(code), "failure retains its engine code");
         }
         check(probability.invoke(failed).equals(OptionalDouble.empty()), "failed rows have no probability");
         var labels = new LinkedHashMap<String,Double>();

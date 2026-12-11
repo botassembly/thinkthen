@@ -1,5 +1,5 @@
 {
-  "about": "Read by scripts/gen-reference.mjs. One entry per code in schemas/contract.json: what the error means (the page title after the code), when a reader sees it, its cause and its fix, in plain words. example names the example that reproduces it; also names a second one. The causes come from the messages in crates/thinkthen/src and from the examples' runs.",
+  "about": "One entry per code in schemas/contract.json, which scripts/check.mjs compares with it and with the troubleshooting page: what the error means (the page title after the code), when a reader sees it, its cause and its fix, in plain words. example names the example that reproduces it; also names a second one. The causes come from the messages in crates/thinkthen/src and from the examples' runs.",
   "codes": {
     "usage.threshold": {
       "means": "the cut or band is out of range",
@@ -106,7 +106,7 @@
     "usage.function": {
       "means": "the call or value belongs to another function",
       "when": "a language package or the C library is asked for a function it does not know, or for an answer or detail that a value of another function does not have",
-      "cause": "Each question, row and answer belongs to one function, such as decide or tag. The code is raised when a function number passed to the C library is unknown, when a named annotate answer is read as the wrong function, when an accessor asks a value for something its function lacks, such as tag labels from a score answer, or when kept rows are read from a call that is not a filter call. The message reads `function: expected a known function; received an unsupported value`, or names the annotate question that asks another function.",
+      "cause": "Each question, row and answer belongs to one function, such as decide or tag. The code is raised when a function number passed to the C library is unknown, when a toolbox question is selected, or a named annotate answer read, as the wrong function, when an accessor asks a value for something its function lacks, such as tag labels from a score answer, or when kept rows are read from a call that is not a filter call. The message reads `function: expected a known function; received an unsupported value`, or names the toolbox or annotate question that asks another function.",
       "fix": "Read each value with the accessor for its own function; the row's `function` field tells you which. Read kept rows only from filter calls, and in C pass function numbers from the `thinkthen.h` header. Each [function page](/functions/) lists that function's answer and detail.",
       "instead": "The `thinkthen` command picks the function from its command name, so it does not return this code."
     },
@@ -320,7 +320,7 @@
     "backend.status": {
       "means": "the service answered with an HTTP error",
       "when": "the backend's service answers a request with an error status, such as 401, 429 or 500",
-      "cause": "The service received the request and refused it. The [row](/how-thinkthen-judges/#the-terms)'s `error.http_status` holds the status: 401 or 403 points to the key, 429 to a rate limit, and 5xx to the service. ThinkThen resends a request after 429, 500, 502, 503, 504 or 529, waiting longer each time, before it fails the rows. When the service sends a `Retry-After` header, ThinkThen waits at least that long, up to 60 seconds, as [`retry.rs`](https://github.com/botassembly/thinkthen/blob/v0.2.0/crates/thinkthen/src/retry.rs) sets.",
+      "cause": "The service received the request and refused it. The [row](/how-thinkthen-judges/#the-terms)'s `error.http_status` holds the status: 401 or 403 points to the key, 429 to a rate limit, and 5xx to the service. ThinkThen resends a request after 429, 500, 502, 503, 504 or 529, waiting longer each time, before it fails the rows. When the service sends a `Retry-After` header, ThinkThen waits at least that long, up to 60 seconds, as [`retry.rs`](https://github.com/botassembly/thinkthen/blob/main/crates/thinkthen/src/retry.rs) sets.",
       "fix": "For 401 or 403, check the key variable and the account. For 429, lower `--batch` or wait. For 5xx, try again later. Rerun only the failed records.",
       "example": "error-status",
       "standIn": "refuses every request with status 401"
@@ -353,6 +353,55 @@
       "cause": "The allowance counts actual HTTP attempts, including retries, split requests and saved function steps. The refused attempt is not sent. Already reserved attempts may finish, and earlier answers may already have been emitted.",
       "fix": "Keep completed output and recovery exports, inspect `--usage`, and select only unfinished work for a later invocation. A plain rerun can pay for completed work again. [The request allowance](/reference/troubleshooting/#local-request-limit) explains its scope.",
       "instead": "An allowance of zero prevents remote sends on a configured client. The code reports incomplete work and does not describe a model answer."
+    },
+    "usage.experiment": {
+      "means": "the experiment file, or a file it names, is not valid",
+      "when": "`thinkthen experiment` or an `experiment` request reads a spec, records, labels or correctness file that breaks its rules",
+      "cause": "An experiment reads its spec, then the records, label and correctness files the spec names, and checks each before it asks anything. The message names the file and the rule it breaks, such as a record that carries a reviewed answer or a label for another question.",
+      "fix": "Change the file the message names as it says, then run the step again. Saved answers are kept.",
+      "instead": "The experiment tests show each refusal; no example on this site reproduces one."
+    },
+    "usage.held-out-spent": {
+      "means": "the experiment's held-out part was already scored",
+      "when": "`thinkthen experiment freeze`, or an `experiment` request with action `freeze`, meets a held-out part a freeze already claimed",
+      "cause": "A freeze scores the held-out part once, so its result is not tuned to that part. Each claim is recorded beside every label file and in the user's state folder. The message names where the claim was recorded and whether that freeze finished scoring.",
+      "fix": "Keep the earlier freeze's report. A new held-out score needs new reviewed records that no freeze has seen.",
+      "instead": "The experiment tests freeze twice to show it; no example on this site reproduces it."
+    },
+    "usage.saved-answers": {
+      "means": "an offline experiment lacks the saved answers or measured costs it needs",
+      "when": "an experiment step runs with `--offline`, or `\"offline\": true`, and a question, record, cost or capability backend has no saved answer yet",
+      "cause": "Offline, an experiment uses only answers and costs saved by earlier online steps and makes no model call. A changed question list, a new record or a routing candidate never run online leaves something to ask.",
+      "fix": "Run the step online once, with a backend and its key. Later offline steps reuse what it saves.",
+      "instead": "The experiment tests show it after a question changes; no example on this site reproduces it."
+    },
+    "usage.shell": {
+      "means": "the experiment's eval program was not allowed to run",
+      "when": "an experiment's `eval` names a program and the step was not given `--allow-shell`, or `\"allow_shell\": true`",
+      "cause": "An eval program is a command on this machine, so it runs only when the caller allows it, as a toolbox shell step does.",
+      "fix": "Read the program the message names. If you trust it, run the step again with `--allow-shell`.",
+      "instead": "The experiment tests show it; no example on this site reproduces it."
+    },
+    "usage.price": {
+      "means": "a routing candidate has no configured price",
+      "when": "a routing experiment compares candidate backends and one of them has no price in the configuration file",
+      "cause": "A routing rule is chosen on accuracy and cost together, so every candidate, and the backend that answers the capability questions, needs a price.",
+      "fix": "Give the backend the message names a `price_per_call` or token prices in the configuration file.",
+      "instead": "The routing tests show it; no example on this site reproduces it."
+    },
+    "usage.not-allowed": {
+      "means": "the client does not allow what the request asks",
+      "when": "a general call asks for an operation the client was not opened to run, sets `allow_shell` on a client that starts no program, or routes to a backend other than the one the client was opened with",
+      "cause": "Whoever opens a client decides what its calls may do. A program's own client allows everything; a database's client, or one opened with `operations`, `allow_shell: false` or `other_backends: false`, runs only what those allow, and refuses the rest before it reads a file, starts a program or sends a request.",
+      "fix": "Send the request to a client that allows it, such as your own program's, or ask whoever opened the client to allow the operation. `describe` on the client lists the operations it runs.",
+      "instead": "The general call tests show it; no example on this site reproduces it."
+    },
+    "local.eval": {
+      "means": "the experiment's eval program failed",
+      "when": "an experiment's eval program could not start, exited with an error, ran past its time limit, or printed something other than one JSON value",
+      "cause": "The program reads one JSON line per reviewed case and must print one JSON value of scores within `timeout_ms`, ten minutes by default. The message says which of these went wrong.",
+      "fix": "Run the program by hand on a few cases and fix it. Raise `timeout_ms` in the spec only if it is slow rather than stuck.",
+      "instead": "The experiment tests show a program stopped at its time limit; no example on this site reproduces it."
     },
     "local.io": {
       "means": "a file could not be read or written",

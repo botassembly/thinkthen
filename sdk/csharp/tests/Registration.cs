@@ -25,7 +25,7 @@ internal static partial class Program
             Row<bool, string> row = await client.DecideAsync("Ready?", "alpha");
             Check(row.Source.Backend == Backend.Stub, "DI options did not reach the client");
             Check(!Row(row).ToJsonString().Contains(secret, StringComparison.Ordinal), "row source leaked a key");
-            await Code(ErrorCode.UsageQuestion, async () => { await client.DecideAsync("", "alpha"); });
+            await Code("usage.question", async () => { await client.DecideAsync("", "alpha"); });
             await foreach (var _ in client.DecideStreamAsync("Ready?", Records(new string?[] { null, null }))) { }
             Check(captured.Levels.Where(entry => entry.Message.Contains("row failed", StringComparison.Ordinal))
                 .All(entry => entry.Level == LogLevel.Debug), "record failures flooded warning logs");

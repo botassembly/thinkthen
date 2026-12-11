@@ -1,5 +1,6 @@
 #!/bin/sh
-# Lists product code regions no test runs. Uncovered code does not fail the run.
+# Lists product code regions no Rust test or compiled C program runs. Uncovered code
+# does not fail the run.
 set -eu
 cd "$(dirname "$0")/.."
 # rustup's toolchain carries llvm-tools from rust-toolchain.toml, so the user's
@@ -10,10 +11,7 @@ cargo llvm-cov clean --workspace
 export CARGO_TARGET_DIR="$PWD/target/llvm-cov-target"
 eval "$(cargo llvm-cov show-env --export-prefix)"
 if [ -f scripts/c-gate ]; then scripts/c-gate; fi
-cargo test --workspace --locked
-THINKTHEN_COVERAGE_ROOT="$PWD" scripts/sdk-gates
-# The R gate retains its installed shared object under the workspace crate name,
-# so cargo-llvm-cov discovers it alongside the other instrumented targets.
+cargo test --workspace --features thinkthen/stream --locked
 report=$(mktemp)
 trap 'rm -f "$report"' EXIT HUP INT TERM
 cargo llvm-cov report --json --output-path "$report" \

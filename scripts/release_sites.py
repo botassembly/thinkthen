@@ -40,6 +40,11 @@ def crates(staged):
     for name in CRATES:
         archive = destination / f'{name}-{version()}.crate'
         shutil.copy2(target / 'package' / archive.name, archive)
+        if name == 'thinkthen':
+            from package_readme import package_readme
+            from release_readme import tar_bytes
+            readme = {f'{name}-{version()}/README.md': package_readme('rust').encode()}
+            archive.write_bytes(tar_bytes(archive.read_bytes(), readme))
         from release_crates import metadata
         archive.with_suffix('.json').write_text(json.dumps(metadata(archive)) + '\n')
 

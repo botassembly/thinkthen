@@ -4,7 +4,7 @@
 #include <chrono>
 #include <ostream>
 #include <stop_token>
-namespace thinkthen { inline namespace v0_2 {
+namespace thinkthen { inline namespace v0_3 {
 /// A named backend supported by the engine.
 enum class backend : std::uint32_t {
     /// systemone: The System One service; needs an API key.
@@ -46,7 +46,7 @@ struct retry_policy {
 };
 /// Client configuration. Absent settings use the engine’s defaults and environment.
 struct settings {
-    /// Override THINKTHEN_BACKEND when supplied.
+    /// Override the backend the configuration file or environment would choose.
     std::optional<thinkthen::backend> backend{};
     /// Override the backend address.
     std::optional<std::string> url{};

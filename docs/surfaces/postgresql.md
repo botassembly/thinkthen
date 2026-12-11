@@ -22,7 +22,7 @@ Rule 1 has one trap, and it is SQL's own: `ELSE`, `coalesce` and `NOT IN` all tr
 
 The extension runs in PostgreSQL 18, on Linux x86-64 or arm64 with glibc 2.28 or later. It contains the engine, so there is nothing else to install.
 
-1. Download the PostgreSQL 18 archive for your server from the [0.2.0 release](https://github.com/botassembly/thinkthen/releases/tag/v0.2.0), check it against the release's checksum, and extract it.
+1. Download the PostgreSQL 18 archive for your server from the [release page](https://github.com/botassembly/thinkthen/releases/latest), check it against the release's checksum, and extract it.
 2. Copy `lib/thinkthen_postgres.so` into the folder `pg_config --pkglibdir` prints, and `share/extension/*` into the `extension` folder under `pg_config --sharedir`.
 3. Set `THINKTHEN_API_KEY` in the server's environment, then restart the server.
 4. In each database that needs it, run this as an administrator:
@@ -271,7 +271,7 @@ FROM thinkthen.filter('SELECT msg_id AS id, body AS record FROM messages WHERE m
                       'Does the customer request a refund?') AS refund_request;
 ```
 
-filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `threshold => 0.7` moves the bar. `low` and `high` are refused with a `usage.threshold` error that names `thinkthen.decide`: when you want not sure, use `thinkthen.decide`, as in the section above.
+filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `threshold => 0.7` moves the bar. `low` and `high` are refused with a `usage.threshold` error: when you want not sure, use `thinkthen.decide`, as in the section above.
 
 Your own records can't carry a failure. So if any record fails, a fully consumed filter call raises one error after every record is judged, and the statement fails as a whole. It works as `raise_if_failed` does: nothing is saved, and the error says how many records failed, the position of the first, and its code.
 
@@ -544,7 +544,7 @@ One statement is all or nothing. If it is cancelled or fails, nothing it would h
 
 ## Settings
 
-The extension reads `THINKTHEN_API_KEY` and `THINKTHEN_BACKEND` from the environment of the database process. To choose settings yourself, set them for the session.
+The extension reads `THINKTHEN_API_KEY` and `THINKTHEN_BACKEND` from the environment of the database process. It does not read your home configuration file. To give it backends of your own, set `THINKTHEN_SQL_CONFIG` in the environment of the database process to the absolute path of a [configuration file](https://thinkthen.dev/configuration/); a relative path is a `usage.settings` error. To choose settings yourself, set them for the session.
 
 ```sql
 SET thinkthen.batch = 16;
@@ -566,7 +566,7 @@ SQL can't set a key or a service address. Both come only from the environment of
 
 ### Who may call the functions
 
-`CREATE EXTENSION` takes the ten functions away from `PUBLIC`, so at first only an administrator can call them. An administrator grants a role the schema, each function it calls and the tables its queries read:
+`CREATE EXTENSION` takes the eleven functions away from `PUBLIC`, so at first only an administrator can call them. An administrator grants a role the schema, each function it calls and the tables its queries read:
 
 ```sql
 CREATE ROLE app LOGIN;
@@ -578,7 +578,7 @@ ALTER ROLE app SET thinkthen.allowed_backends = 'systemone:*';
 
 The query you give a function runs as the role that calls it, so it can read only what that role can read.
 
-`thinkthen.allowed_backends` says which services and models a session may choose. It lists `backend:model` pairs separated by commas, such as `'systemone:*,openai:*'`, where `*` allows any model. Only an administrator can set it. Without it, a session may use only `systemone` with its default model, and that holds for a service chosen through `THINKTHEN_BACKEND` too. A session that chooses anything else gets a `usage.sql-selection` error at its next call.
+`thinkthen.allowed_backends` says which services and models a session may choose. It lists `backend:model` pairs separated by commas, such as `'systemone:*,openai:*'`, where `*` allows any model. Only an administrator can set it. Without it, a session may use only the default service with its default model. That is `systemone`, unless the configuration file named in `THINKTHEN_SQL_CONFIG` names another, and the same holds for a service chosen through `THINKTHEN_BACKEND`. That file can also give the service's address and the name of the variable that holds its key. A session that chooses anything else gets a `usage.sql-selection` error at its next call.
 
 ## Cancel
 
@@ -588,7 +588,7 @@ Stop a statement the way PostgreSQL stops any statement: Ctrl-C in psql, your cl
 
 | What happened | What you get |
 | --- | --- |
-| A mistake in the call, such as a bad threshold, a missing list, `low` and `high` on filter, or a column your query does not have | The statement fails before anything is sent. The error carries a code such as `usage.threshold` |
+| A mistake in the call, such as a bad threshold, a missing list, `low` and `high` on filter, or a column your query does not have | The statement fails before anything is sent. The error carries a code such as `usage.threshold`, or `usage.argument` for an argument of the wrong kind, as in `top => -1` |
 | The engine could not start, such as no API key | The statement fails before anything is sent, with a code such as `usage.key-missing` |
 | The statement was cancelled | The statement fails with PostgreSQL's own "cancelled" error |
 | A record could not be judged, or the service failed | A row with `status` of `failed`, a NULL `answer`, and the reason in `error_code` and `error_message`. The statement goes on |
@@ -605,7 +605,7 @@ HTTP 401 or 403 stops the call with `backend.status`. The call also stops when e
 
 A failed row's `error_code` is one of eight: `record.empty`, `record.missing`, `record.invalid`, `record.json`, `record.too-large`, `backend.transport`, `backend.status` and `backend.reply`. Every other code belongs to a failed statement. Branch on the code, never on the message, which is written for people and can change.
 
-A raised error carries its code in `DETAIL`, not at the start of the message. psql prints it on the `DETAIL:` line, and a client library gives it as the error's detail. Many errors also carry a `HINT` with the fix. For a failed-record report, the main message carries how many failed out of those judged, then the first failed position and that record's actual code and reason. In psql, the main message follows `ERROR:` and the code appears separately after `DETAIL:`.
+A raised error carries its code in `DETAIL`, not at the start of the message. psql prints it on the `DETAIL:` line, and a client library gives it as the error's detail. For a failed-record report, the main message carries how many failed out of those judged, then the first failed position and that record's actual code and reason. In psql, the main message follows `ERROR:` and the code appears separately after `DETAIL:`.
 
 The error's SQLSTATE says what kind of fix it needs, so a program that retries can tell a service that is down from a mistake in the call. A "records failed" error takes the SQLSTATE of its first failure.
 
@@ -623,31 +623,15 @@ Four mistakes in the call are caught by PostgreSQL's own checks and carry Postgr
 
 When an error is raised for failed records, no rows have been handed over. PostgreSQL collects a function's rows before it returns any, so a program never holds part of a failed statement's result.
 
-## Upgrading from 0.1
+## Any operation
 
-The [published 0.1.2 source archive](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip) includes the real PostgreSQL extension under `databases/postgresql`, with scalar and keyed `_many` functions in `public`. Use that source as the migration baseline. The current test-build fixture alone does not prove migration from those definitions; the PostgreSQL ticket must run the migration against the actual old definitions.
-
-The 0.2.0 package has no `ALTER EXTENSION` update path from the published 0.1.2 source's definitions. Back up the database, copy the 0.2.0 files over the old ones, and make the extension again in each database:
+`thinkthen.call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as `jsonb` in its `result` column. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes. This asks whether `describe` is one of them:
 
 ```sql
-DROP EXTENSION thinkthen;
-CREATE EXTENSION thinkthen;
+SELECT result -> 'operations' @> '[{"name": "describe"}]' AS listed
+FROM thinkthen.call('{"operation": "describe"}');
 ```
 
-The new extension lives in the `thinkthen` schema. Your own tables and their rows are untouched, and dumps of the database restore.
-
-A view or a column that uses the old functions or types blocks the `DROP`. Drop it yourself, and make it again afterward on the new functions. Never add `CASCADE`, which drops them without asking.
-
-Then rewrite each call. The 0.1 functions took one text and gave back one value. Each of the ten now takes a query and gives back rows:
-
-| 0.1 | 0.2 |
-| --- | --- |
-| `thinkthen_decide(question, text)` and the other `thinkthen_` functions in `public` | `thinkthen.decide(query, question)` and the other nine in `thinkthen`, with the records first and the question second |
-| The `_many` functions, such as `thinkthen_decide_many` | The same function, over a query of many rows |
-| `thinkthen_details` and `thinkthen_try_details` | The `probability`, `status`, error and `detail` columns on every row |
-| A model, a batch size or other settings passed in the call | Session settings, as in [Settings](#settings) |
-| `thinkthen_usage()` and `thinkthen_plan` | Gone, with nothing in their place |
-
-The extension in the published 0.1.2 source already refuses `thinkthen_warm` and `thinkthen_probability` with migration advice; they are not working old calls to preserve.
+It runs only operations that read no file and start no program, and asks only a service the session may use. Any other request fails with `usage.not-allowed` before it does anything. A request needs an `operation`: to ask a question this way, use `"ask"` and put the records in the request's `records`. An administrator grants it like the other functions, with `GRANT EXECUTE ON FUNCTION thinkthen.call TO app`.
 
 ---

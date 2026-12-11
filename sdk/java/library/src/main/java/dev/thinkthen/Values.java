@@ -9,6 +9,8 @@ import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import dev.thinkthen.internal.GeneralClient;
+import dev.thinkthen.internal.NativeError;
 
 final class Values {
     static final ObjectMapper JSON = new ObjectMapper().enable(com.fasterxml.jackson.databind.DeserializationFeature.USE_BIG_DECIMAL_FOR_FLOATS).enable(com.fasterxml.jackson.databind.DeserializationFeature.FAIL_ON_TRAILING_TOKENS).configure(com.fasterxml.jackson.databind.cfg.JsonNodeFeature.STRIP_TRAILING_BIGDECIMAL_ZEROES,false);
@@ -60,33 +62,28 @@ final class Values {
         return new Relation(mention(value.get("source"),canonical.get("source")),mention(value.get("target"),canonical.get("target")),value.get("relation").asText(),value.get("probability").doubleValue(),value.has("either") ? java.util.Optional.of(value.get("either").booleanValue()) : java.util.Optional.empty());
     }
     static RowError error(JsonNode value) {
-        return new RowError(ErrorCode.fromWire(value.get("code").asText()),value.get("message").asText(),value.has("http_status") ? java.util.OptionalInt.of(value.get("http_status").intValue()) : java.util.OptionalInt.empty());
+        return new RowError(value.get("code").asText(),value.get("message").asText(),value.hasNonNull("http_status") ? java.util.OptionalInt.of(value.get("http_status").intValue()) : java.util.OptionalInt.empty());
     }
-    static java.util.concurrent.CancellationException cancelled() {
-        var shared = dev.thinkthen.internal.DriverClient.cancelledError();
-        var cause = new ThinkThenException(new RowError(ErrorCode.fromWire(shared.name()),shared.message(),java.util.OptionalInt.empty()),null);
-        var error = new java.util.concurrent.CancellationException(shared.message()); error.initCause(cause); return error;
-    }
-    static java.util.concurrent.CancellationException cancellation(java.util.concurrent.CancellationException error) {
-        return error.getCause() instanceof dev.thinkthen.internal.DriverException coded ? (java.util.concurrent.CancellationException) error(coded) : error;
-    }
-    static RuntimeException setup(dev.thinkthen.internal.DriverException cause) {
-        if (cause.error().name().equals("local.io")) {
-            var raw=cause.error();
-            return new SetupException(new RowError(ErrorCode.LOCAL_IO,raw.message(),raw.httpStatus()==null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(raw.httpStatus())),cause);
-        }
-        return error(cause);
-    }
-    static RuntimeException error(dev.thinkthen.internal.DriverException cause) {
-        var raw = cause.error();
-        var rowError = new RowError(ErrorCode.fromWire(raw.name()),raw.message(),raw.httpStatus() == null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(raw.httpStatus()));
-        ThinkThenException coded = switch (rowError.code().family()) {
-            case USAGE -> rowError.code() == ErrorCode.USAGE_KEY_MISSING || rowError.code() == ErrorCode.USAGE_ABI ? new SetupException(rowError,cause) : new UsageException(rowError,cause);
-            case INTERNAL -> new InternalException(rowError,cause);
-            case LOCAL -> rowError.code() == ErrorCode.LOCAL_CANCELLED ? new ThinkThenException(rowError,cause) : new InternalException(rowError,cause);
+    /** The library's standard error for one the layer raises itself, as Java's exception. */
+    static RuntimeException layer(String code) { return error(GeneralClient.layerError(code,LANGUAGE,null)); }
+    static RuntimeException layer(String code,String function) { return error(GeneralClient.layerError(code,LANGUAGE,function)); }
+    static RuntimeException site(String code,String site,@org.jspecify.annotations.Nullable String name) { return error(GeneralClient.siteError(code,LANGUAGE,site,name)); }
+    static java.util.concurrent.CancellationException cancelled() { return (java.util.concurrent.CancellationException) layer("local.cancelled"); }
+    /** Each of the library's six classes as Java's exception; a cancelled call is the standard CancellationException. */
+    static RuntimeException error(NativeError cause) {
+        var rowError = new RowError(cause.code(),cause.getMessage(),cause.httpStatus() == null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(cause.httpStatus()));
+        return switch (cause.errorClass()) {
+            case "usage" -> new UsageException(rowError,cause);
+            case "setup" -> new SetupException(rowError,cause);
+            case "backend" -> new BackendException(rowError,cause);
+            case "record" -> new FailedException(rowError,java.util.List.of());
+            case "cancelled" -> {
+                var cancelled = new java.util.concurrent.CancellationException(cause.getMessage());
+                cancelled.initCause(new CancelledException(rowError,cause));
+                yield cancelled;
+            }
             default -> new InternalException(rowError,cause);
         };
-        if (coded.code() != ErrorCode.LOCAL_CANCELLED) return coded;
-        var cancelled = new java.util.concurrent.CancellationException(); cancelled.initCause(coded); return cancelled;
     }
+    static final String LANGUAGE = "java";
 }

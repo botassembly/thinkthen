@@ -22,7 +22,7 @@ def polars_case(index, name):
         output = repr('try again later: backend.status the backend answered status 503: {"error":"unavailable"}\n' if failed else 'a person reads it\n' if name == 'unsure' else 'refund queue\n' if value else 'inbox\n')
     elif index == 3:
         if failed:
-            proof = '_expected = pl.DataFrame({"position": [1], "status": pl.Series(["failed"], dtype=pl.Enum([s.value for s in tt.Status])), "error_code": pl.Series(["backend.status"], dtype=pl.Enum([c.value for c in tt.ErrorCode]))})'
+            proof = '_expected = pl.DataFrame({"position": [1], "status": pl.Series(["failed"], dtype=pl.Enum([s.value for s in tt.Status])), "error_code": pl.Series(["backend.status"], dtype=pl.Enum([c["code"] for c in tt.describe()["codes"]]))})'
             from bash_guide_examples import FAILURE
             output = repr('could not judge every record: ' + FAILURE.removeprefix('failed: backend.status: ') + '\n') + ' + str(_expected) + "\\n"'
         else:

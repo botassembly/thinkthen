@@ -1,15 +1,22 @@
 #!/usr/bin/env python3
 """Check prepared, pinned RustSec data and dependency licenses without network access."""
 import argparse
+import fcntl
+import math
 import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
+import time
 import tomllib
-from runtime_floors import FLOORS
+import source_checkers
 
 ROOT = Path(__file__).resolve().parent.parent
+# A failed download falls back to a cached one no older than this many days.
+MAX_AGE = "THINKTHEN_ADVISORY_MAX_AGE_DAYS"
+DEFAULT_MAX_AGE_DAYS = 7
 
 
 def output(*command, cwd=ROOT):
@@ -33,30 +40,68 @@ def database(database_root):
     return database
 
 
+def hold(database_root):
+    """Hold the machine's advisory folder for this whole run; another run waits its turn."""
+    database_root.mkdir(parents=True, exist_ok=True)
+    lock = open(database_root / "lock", "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        print(f"rust advisories: waiting for another run to finish with {database_root}", file=sys.stderr, flush=True)
+        fcntl.flock(lock, fcntl.LOCK_EX)
+    # Writers keep the hold until they exit, so a Git lock found now was left by a killed run.
+    for stale in database_root.glob("advisory-db-*/.git/**/*.lock"):
+        print(f"rust advisories: removing {stale}, left by an interrupted run", file=sys.stderr, flush=True)
+        stale.unlink()
+    return lock
+
+
+def max_age():
+    value = os.environ.get(MAX_AGE) or str(DEFAULT_MAX_AGE_DAYS)
+    try:
+        limit = float(value)
+    except ValueError:
+        limit = -1.0
+    if not 0 <= limit < math.inf:
+        raise SystemExit(f"rust advisories: {MAX_AGE} must be a number of days, 0 or more, not {value!r}")
+    return limit
+
+
+def download(command, database_root, revision, lock):
+    """Download the database and check out the pinned revision; on failure, fall back to a recent enough earlier download."""
+    downloaded = database_root / "downloaded"
+    limit = max_age()
+    keep = {"pass_fds": (lock.fileno(),)}
+    try:
+        subprocess.run([*command, "fetch"], check=True,
+                       env=dict(os.environ, THINKTHEN_ADVISORY_DB_ROOT=str(database_root)), **keep)
+        subprocess.run(["git", "fetch", "origin", revision], cwd=database(database_root), check=True, **keep)
+        downloaded.touch()
+    except subprocess.CalledProcessError as error:
+        failure = f"rust advisories: the advisory database download failed ({' '.join(map(str, error.cmd))} exited {error.returncode})"
+        if not downloaded.exists():
+            cached = "has no record of when it was downloaded" if any(database_root.glob("advisory-db-*")) else "holds no earlier download"
+            raise SystemExit(f"{failure}, and {database_root} {cached}")
+        age = (time.time() - downloaded.stat().st_mtime) / 86400
+        if age < 0:
+            raise SystemExit(f"{failure}, and the cached download is dated {-age:.1f} days in the future; check this machine's clock")
+        if age > limit:
+            raise SystemExit(f"{failure}, and the cached download is {age:.1f} days old, past the {limit:g}-day limit ({MAX_AGE})")
+        print(f"{failure}; warning: using the cached download from {age:.1f} days ago", file=sys.stderr, flush=True)
+    subprocess.run(["git", "checkout", "--detach", revision], cwd=database(database_root), **keep)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--self-test", action="store_true", help="prove a planted advisory refuses the dependency graph")
     parser.add_argument("--prepare", action="store_true", help="prepare pinned tools and data with network access")
     args = parser.parse_args()
     pins = tomllib.loads((ROOT / "Cargo.toml").read_text())["workspace"]["metadata"]["supply-chain"]
-    command = ['cargo', 'deny']
-    if os.environ.get('THINKTHEN_FLOOR_BUILD') == '1':
-        channel = tomllib.loads((ROOT / 'rust-toolchain.toml').read_text())['toolchain']['channel']
-        prefix = Path.home() / '.local/share/thinkthen-build-tools/cargo-deny' / f'{pins["cargo-deny"]}-glibc{FLOORS["linux"]["glibc"]}-rust{channel}' / 'installed/bin'
-        if not (prefix / 'cargo-deny').is_file():
-            raise SystemExit('rust advisories: prepare the pinned floor tool at ' + str(prefix))
-        command = [str(prefix / 'cargo-deny')]
-    database_root = Path(os.environ.get("THINKTHEN_ADVISORY_DB_ROOT", Path.home() / ".local/share/thinkthen-build-tools/advisory-dbs" / pins["advisory-revision"]))
-    if args.prepare and os.environ.get('THINKTHEN_FLOOR_BUILD') != '1' and shutil.which('cargo-deny') is None:
-        subprocess.run(["cargo", "install", "--locked", "--version", pins["cargo-deny"], "cargo-deny"], check=True)
-    actual = output(*command, "--version")
-    if actual != "cargo-deny " + pins["cargo-deny"]:
-        raise SystemExit("rust advisories: prepare cargo-deny " + pins["cargo-deny"] + "; found " + actual)
+    command = [source_checkers.command('cargo-deny', prepare=args.prepare)]
+    database_root = Path(os.environ.get("THINKTHEN_ADVISORY_DB_ROOT", source_checkers.TOOLS / "advisory-dbs" / pins["advisory-revision"]))
+    lock = hold(database_root)
     if args.prepare:
-        subprocess.run([*command, "fetch"], check=True,
-                       env=dict(os.environ, THINKTHEN_ADVISORY_DB_ROOT=str(database_root)))
-        subprocess.run(["git", "fetch", "origin", pins["advisory-revision"]], cwd=database(database_root), check=True)
-        subprocess.run(["git", "checkout", "--detach", pins["advisory-revision"]], cwd=database(database_root), check=True)
+        download(command, database_root, pins["advisory-revision"], lock)
     selected = database(database_root)
     if output("git", "rev-parse", "HEAD", cwd=selected) != pins["advisory-revision"] or output("git", "status", "--porcelain", cwd=selected):
         raise SystemExit("rust advisories: require a clean advisory database at " + pins["advisory-revision"])

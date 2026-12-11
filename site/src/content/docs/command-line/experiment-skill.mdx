@@ -1,0 +1,321 @@
+---
+title: Experiment skill
+description: A skill for a coding agent that improves a weak yes-or-no question with side questions or routing, using only the thinkthen command and reviewed answers, and scores the result once on answers it never looked at.
+goal: An agent with a shell finds why a question goes wrong, writes side questions or a routing experiment, revises them on the check part, and reads one honest held-out score.
+reader: A coding agent, or the developer who sets one up
+kind: how-to
+verified: 2026-12-04
+---
+
+This skill teaches an agent to make a weak yes-or-no question better with the `thinkthen` command alone. The agent finds why the question goes wrong, writes small side questions that a fitted rule combines with it, revises them on the check part, and scores the final list once on held-out answers it never saw. Save this page's Markdown, at `https://thinkthen.dev/command-line/experiment-skill.md`, where your agent reads its skills. [Improve a weak question with side questions](/how-tos/improve-a-weak-question-with-side-questions/) walks the same loop on public data.
+
+## When to use it
+
+Use it when a `decide` question answers your own reviewed answers poorly, and you have a few hundred reviewed answers to spare. Side questions help where the plain question misses something the text shows. Where the plain question is already right, they add only cost, because every statement is asked every side question.
+
+You need:
+
+- the statements as JSON Lines, each with a stable `id`, the text, and any field that groups related statements, such as the paper they came from;
+- a reviewed answer for each one, as `{"id": 7, "answer": true}` lines in a separate file;
+- the `thinkthen` command, with `THINKTHEN_API_KEY` set, and a price in the [configuration file](/configuration/) if you want the report to show dollars.
+
+A price goes under the service's name in a configuration file. Keep one for the experiment in its own folder rather than editing the shared `~/.config/thinkthen/config.json`: the command reads `$XDG_CONFIG_HOME/thinkthen/config.json`, so point `XDG_CONFIG_HOME` at a folder beside the experiment, given as an absolute path, since a relative one is ignored. Jev on System One bills input tokens only, $0.042 per million, so the file needs one member:
+
+```bash
+mkdir -p config/thinkthen
+echo '{"backends": {"systemone":
+  {"price_per_input_token": 0.000000042}}}' \
+  > config/thinkthen/config.json
+export XDG_CONFIG_HOME="$PWD/config"
+```
+
+Run every later step in the same shell, so each one reads this file. Without a price, `cost` is `null` and the token counts still give every ratio. If the command warns that it ignored the configuration file, the file's top level holds something besides `backend`, `backends` and `retry`, such as an old `schema` member; remove it, or no price applies.
+
+Never put the reviewed answer in the statements file. `thinkthen experiment` refuses a statement with a `gold` or `reviewed_answer` member, and any other name would hand the model the answer.
+
+## 1. Set the held-out part aside first
+
+Choose the held-out statements before you look at any answer: about a quarter of them, whole groups at a time, such as every statement from one paper. Write their IDs to `held-out.json` as one JSON array, such as `[101, 102, 205]`, with each ID written as it is in the statements file. From now on, never read their reviewed answers, never ask the model about them, and never show them to anyone revising questions. They are scored once, at the end, and that score is the only one that tells you how the list does on statements it was not tuned on.
+
+The experiment splits the rest by itself: it keeps a quarter of the remaining groups as the check part, and fits on the training part.
+
+A gain is judged only on a part with at least six groups (`split.min_groups` in the spec changes this). So hold out at least six groups, and keep at least two dozen for the rest, so that the check part's quarter has six too. With fewer, the report says `too_few_groups` instead of a recommendation.
+
+Split the reviewed answers in two before you read any of them, and from now on read only `tuning-answers.jsonl`. Leave `answers.jsonl` and `held-out-answers.jsonl` closed until the freeze:
+
+```bash
+jq -c --slurpfile h held-out.json \
+  'select(.id as $i | $h[0] | index($i) | not)' \
+  answers.jsonl > tuning-answers.jsonl
+jq -c --slurpfile h held-out.json \
+  'select(.id as $i | $h[0] | index($i))' \
+  answers.jsonl > held-out-answers.jsonl
+```
+
+Put the main question in a file, `question.json`, as `{"function": "decide", "question": "..."}`, and turn each half into a label file for it. The spec's main question must have exactly the same text:
+
+```bash
+thinkthen review labels tuning-answers.jsonl \
+  --output labels.jsonl --question "$(cat question.json)"
+thinkthen review labels held-out-answers.jsonl \
+  --output held-out-labels.jsonl --question "$(cat question.json)"
+```
+
+The experiment reads both label files, but only `labels.jsonl` is yours to open: `held-out-labels.jsonl` holds nothing but held-out answers.
+
+## 2. Find why the plain question goes wrong
+
+Ask the plain question about the statements outside the held-out part. These include the check part, which is fine: the check part is there to revise against. Only the held-out part must stay unseen. Use the same `--batch` as every later step, so the cost comparison at the end is fair; `--max-requests` is sized as in step 4.
+
+```bash
+jq -c --slurpfile h held-out.json \
+  'select(.id as $i | $h[0] | index($i) | not)' \
+  statements.jsonl > tuning.jsonl
+thinkthen decide "$(jq -r .question question.json)" \
+  tuning.jsonl --field /text --json \
+  --batch 20 --max-requests 14 --usage \
+  | jq -c '{id, answer, probability, text: .item.text}' \
+  > plain.jsonl
+```
+
+Put each answer beside its reviewed answer, keep the mistakes, and count them:
+
+```bash
+jq -c --slurpfile a tuning-answers.jsonl \
+  'INDEX($a[]; .id) as $g
+   | select(.answer != $g[.id | tostring].answer)' \
+  plain.jsonl > mistakes.jsonl
+jq -s -c 'group_by(.answer)
+  | map({said: .[0].answer, count: length})' mistakes.jsonl
+```
+
+`said: true` counts wrong yeses (the model said yes, the reviewed answer is no), and `said: false` missed yeses. Read at least twenty mistakes in full, with `jq -r .text mistakes.jsonl`. For each, write one sentence on what in the text the model missed or misread. Then group the sentences: most mistakes fall into three to six causes, such as "reports no effect", "the finding is about a different variant" or "the result is mixed".
+
+Some causes come from how the curators file labels, not from anything in the text. A sign is a cause whose statements say the same kind of thing as statements with the other answer, so that a careful reader of the text alone would answer them alike; another is a cause that matches a rule the curators follow, such as filing every "made no difference" finding under one answer. A side question can only find such a cause through words that happen to go with the convention in this data, which may not hold on the next. Name these causes when you report. If most mistakes are of this kind, expect side questions to help little: the plain question asks about the text, and the labels follow a filing rule.
+
+If you can't say in plain words why the question fails, stop here. Side questions written without a cause are guesses, and each guess costs money on every statement.
+
+Keep the `--usage` line this step prints on standard error. Its input tokens, and its `cost` in dollars when a price is set, are the plain question's cost, which every later cost is compared with.
+
+These mistakes are counted at the default bar: `answer` is yes when the probability is 0.5 or more. The experiment instead scores the plain question at a bar it fits on the training part, the report's `main_threshold`, and on the check part only, so its mistakes there can differ a lot from this count. Don't compare this count with the report: compare the report's `main` with its `combined`, which are scored on the same statements at their own fitted bars.
+
+## 3. Write the experiment
+
+Write one JSON file. `main` names the plain question, unchanged. Each side question is one yes-or-no `decide` question:
+
+```json
+{
+  "main": "supports",
+  "questions": {
+    "supports": {"function": "decide", "question": "Q?"},
+    "null": {"function": "decide", "question": "Does ..."}
+  },
+  "field": "/text",
+  "records": "statements.jsonl",
+  "labels": ["labels.jsonl", "held-out-labels.jsonl"],
+  "split": {"held_out": [101, 102], "group_by": "/paper"},
+  "eval": "audit"
+}
+```
+
+Paste the array from `held-out.json` into `split.held_out`. `labels` names both label files from step 1, such as `["labels.jsonl", "held-out-labels.jsonl"]`; one file also works. `group_by` keeps statements of one group in the same part.
+
+Write the side questions from the causes in step 2, at most twenty, usually six to ten:
+
+- One cause per question. Name the thing the main question doesn't name: a null result, a refutation, a different subject, mixed findings.
+- Each must be answerable from the text alone, by a reader who has never seen the reviewed answers.
+- Never restate the main question, and never ask about the label itself ("Did a curator mark this as supporting?").
+- Short and literal. A side question that is itself hard to answer adds noise.
+- Questions that point both ways help: one whose yes means the answer is more likely yes, and one whose yes means it is more likely no.
+
+## 4. Run it and read the check-part report
+
+```bash
+thinkthen experiment run spec.json --batch 20 \
+  --max-requests 20 --usage > run-1.json
+```
+
+`run` asks only the training and check statements, fits the rule on training, and scores it on check, and prints one JSON report. `--max-requests` caps the paid requests. One request carries every question in the list for one batch of statements, so the number of side questions doesn't change the count: allow about one and a half times the statements divided by `--batch`, since a large request may be split. For example, 176 statements at `--batch 20` took 9 requests for the plain question alone and 11 for a list of eight, so `--max-requests 14` was enough for either. Answers received before the cap are saved, and the next run asks only what is missing.
+
+The first run asks the main question again, inside the same request as the side questions, rather than reusing step 2's answers. That is meant: the rule must be fitted and served on answers given together in one request, as `decide --rule` will ask them later, and an answer the model gave alone can differ. It adds little, since the main question is one more question in requests that are sent anyway.
+
+This filter picks out what each round needs, in percent. Save it as `summary.jq` and read every report with `jq -f summary.jq run-1.json`:
+
+```text
+# The parts of an experiment report the loop reads, in percent.
+def pct: . * 1000 | round / 10;
+.fit | {
+  part: .scored_part,
+  cases: .scored_cases,
+  main: (.main.balanced_accuracy | pct),
+  combined: (.combined.balanced_accuracy | pct),
+  gain: (.paired_gain.balanced_accuracy
+    | [.estimate, .interval_95[]] | map(pct)),
+  recommendation,
+  negligible: .negligible_weight
+} + if .wrong then {wrong: (.wrong | length)} else {} end
+```
+
+The report's top level says what the step did:
+
+- `parts`: how many reviewed statements fell in `training`, `check` and `held_out`.
+- `asked`: statements sent to the model in this step; `asked_questions`: the questions asked; `reused`: statements answered entirely from saved answers; `failed`: statements with a question that failed, which the next run asks again.
+- `usage` and `cost`: requests and tokens for this step, and dollars when a price is set.
+
+The parts of `fit`:
+
+- `scored_part` is `check`, and `scored_cases` counts its statements. Every score in this report is a check score. `training_cases` counts the statements the rule was fitted on, and `complete_training_cases` those with an answer to every question.
+- `main_threshold`: the plain question's bar, fitted on training. The plain question says yes when its probability is at least this.
+- `main` and `combined`: the plain question at that bar, and the rule over every question, as `accuracy` and `balanced_accuracy`. Judge by balanced accuracy when the yes and no counts differ.
+- `paired_gain`: the rule's gain over the plain question on the same statements, with a 95% interval. An interval that crosses zero means the check part can't tell the two apart yet.
+- `recommendation`: `use_side_questions` or `drop_side_questions`, judged on the check part. It says use only when the gain's interval lies above zero, so a small check part often says drop even when the gain is real; read it with the interval. It says `too_few_groups` when the part has fewer groups than `split.min_groups`, 6 unless the spec sets it, because on so few groups the interval cannot tell; `paired_gain.groups` counts the part's groups.
+- `rule`: the fitted rule. `weights` holds each question's weight, the main question's included, and its sign says which way a yes pushes the answer. `intercept` is where the total starts, and `feature_form` is `log_odds`; [Check a rule by hand](#check-a-rule-by-hand) shows how they combine. `strength` is how hard the fit pulled every weight toward zero, chosen on the check part from 1, 0.1, 0.01 and 0.001: at 1, the strongest, every weight is small, so compare the weights with each other rather than with a fixed number.
+- `negligible_weight`: questions whose weight is below `negligible_cutoff` (0.05 unless the spec sets `negligible_weight`) either way. They cost money and add almost nothing.
+- `wrong`: each check statement the rule still gets wrong, with its reviewed answer (`gold`), the rule's `probability`, `main_correct` (whether the plain question alone was right) and every question's answer in `answers`, with its `probability` under the question's name, as `rows.jsonl` holds it under `answer`:
+
+```json
+{"id": 7, "gold": false, "probability": 0.62, "main_correct": true,
+ "answers": {"supports": {"probability": 0.55}, "null": {"probability": 0.14}}}
+```
+
+How large is a large weight? A weight multiplies the log odds of the question's probability, which is 0 at 0.5, about 3 at 0.95 and about −3 at 0.05. So a question whose answers run from 0.05 to 0.95 moves the total by about six times its weight between a clear no and a clear yes. A move of 1 or more is large: on its own, it turns a statement the rule rates 50% into 73%. A weight of 0.1 moves the total about 0.6, enough to matter when a few such questions agree; the cutoff of 0.05 moves it about 0.3.
+
+For each statement in `wrong`, look up its text in the statements file by `id` and ask: which question should have told it apart, and why didn't it? A statement where every side question sits near 0.5 needs a question that doesn't exist yet. A statement where `main_correct` is true is one the side questions broke.
+
+Check each weight's sign against the question's purpose. A question written to push the answer toward no should have a negative weight, and one written to push toward yes a positive one. When the sign is the opposite, the question is answering as written but carries a different signal in the training statements: the texts it says yes to lean the other way there. It then pushes the very statements it was written for the wrong way. Reword it so it asks only about the cause you meant, or drop it.
+
+## 5. Revise, prune, and run again
+
+Change the list, then run again with the same command:
+
+- Remove each question in `negligible_weight`.
+- Add one question for each new cause in `wrong`, written the same way as in step 3.
+- Reword a question whose answers look wrong for the texts you read.
+
+A later run asks only the new or reworded questions, and reuses every saved answer whose wording, model and service are unchanged. Earlier answers stay in the experiment folder's `rounds` folder, so going back to an earlier list asks nothing; `--offline` replays any saved list without a model call.
+
+Stop after two or three rounds. Keep the list with the best check score, and when two lists score alike, keep the shorter one: each question adds to the cost of every statement for as long as the rule is used. Revising past that point tunes the list to the check part's few statements, not to the task.
+
+Stop too when a round changes nothing on the check part: the same scores and the same statements in `wrong` as the round before. Another revision is unlikely to move it. Keep the shortest list that scored that way, and freeze.
+
+Stop sooner when there is nothing left to revise against. If `wrong` is empty and the rule scores 100% on check, remove what `negligible_weight` lists, run once more to confirm the shorter list scores the same, and freeze. Don't add or reword questions to chase a check part that is already perfect. Expect the held-out score to be lower: a perfect score on a few dozen check statements says more about the check part than about the list.
+
+## 6. Freeze once and read the held-out score
+
+```bash
+thinkthen experiment freeze spec.json --batch 20 \
+  --max-requests 10 --usage > freeze.json
+```
+
+`freeze` asks the held-out statements, scores the current list and rule on them, and saves the rule as `rule_file`. Its `fit` has the same parts as `run`'s, with `scored_part` set to `held_out` and no `wrong` list. Its scores are usually lower than the check part's, the plain question's too, since the list and the rule's strength were chosen on the check part. Report `main`, `combined`, `paired_gain` and `recommendation` as they are. Keep the rule only if `recommendation` is `use_side_questions`; otherwise, `too_few_groups` included, keep the plain question.
+
+The held-out part is spent the moment scoring starts; a freeze that stops before then, such as on a program that cannot start, leaves it unspent. Never revise the list after you see this score, and never freeze again to get a better one: thinkthen refuses a second freeze of the same held-out statements graded by the same labels, and its refusal says whether the first one finished scoring or only claimed the part; either way the part is spent. Don't choose a new split to get another try either. A new held-out list makes a new held-out part, and it may overlap the spent one, so its score would include statements you already tuned against after seeing them scored. If the result disappoints, say so and report it; a fresh try needs fresh reviewed answers.
+
+If any held-out statement fails, freeze scores nothing and exits with status 6. Run it again: only the failed statements are asked.
+
+A frozen rule answers new statements in place of the question:
+
+```bash
+thinkthen decide --rule spec.experiment/rule-KEY.json \
+  new.jsonl --json
+```
+
+## Check a rule by hand
+
+After the freeze, you may read the held-out answers, and you can re-score the held-out part without `thinkthen` to check the report. Every answer the experiment received is saved in the folder beside the spec, `spec.experiment`: `rows.jsonl` holds one line per statement for the current list, with each question's `probability` under `answer`, and `rounds` holds the lines for earlier lists. The rule file holds `intercept` and `weights`.
+
+The plain question says yes when its probability is at least `main_threshold`. The rule takes each question's probability `p`, clamped to between 0.0001 and 0.9999, turns it into log odds, `log(p / (1 − p))`, multiplies it by the question's weight, adds the products to `intercept`, and says yes when the total is zero or more. Its `probability` is `1 / (1 + e^(−total))`.
+
+```bash
+jq -c --slurpfile r "$(jq -r .rule_file freeze.json)" \
+  --slurpfile h held-out.json \
+  --argjson bar "$(jq .fit.main_threshold freeze.json)" '
+  def lo: if . < 0.0001 then 0.0001
+    elif . > 0.9999 then 0.9999 else . end
+    | . / (1 - .) | log;
+  $r[0] as $rule
+  | select(.id as $i | $h[0] | index($i))
+  | .answer as $a
+  | {id,
+     plain: ($a[$rule.main_question].probability >= $bar),
+     rule: ($rule.intercept + ($rule.weights | to_entries
+       | map(.value * ($a[.key].probability | lo)) | add) >= 0)}' \
+  spec.experiment/rows.jsonl > hand.jsonl
+jq -s -c --slurpfile g held-out-answers.jsonl \
+  'INDEX($g[]; .id) as $g
+   | {cases: length,
+      plain: map(select(.plain == $g[.id | tostring].answer)) | length,
+      rule: map(select(.rule == $g[.id | tostring].answer)) | length}' \
+  hand.jsonl
+```
+
+`plain` and `rule` count the right answers. Divided by `cases`, they should equal `main.accuracy` and `combined.accuracy` in `freeze.json`.
+
+## Judge the cost
+
+Each step's report shows `usage` (requests, and input and output tokens as the service reported them), `asked` (statements asked in this step) and `cost` in dollars when the configuration file gives a price. Without a price, the token counts still give every ratio below.
+
+- What the experiment cost: add up `cost`, or the input tokens, of the plain question and every step that asked the model. A run with `--offline` costs nothing.
+- What the rule costs to use: a `run` that reuses answers asks only the changed questions, so it costs less than the list costs to serve. The freeze asks every held-out statement every question, so its `cost` divided by its `asked` is what the rule costs per statement.
+- What the plain question costs: step 2's `cost`, or its input tokens, divided by the statements it asked. The `run` steps ask the main question too, but inside the side questions' requests, so their tokens are not the plain question's cost.
+- The ratio: the rule's cost per statement over the plain question's. Requests carry a fixed part, which is why step 2 and the freeze use the same `--batch`.
+
+Report the ratio next to the held-out gain, such as "ten points of balanced accuracy for five times the cost", and let the person who pays decide. Each side question adds to the cost of every statement for as long as the rule is used, which is why pruning matters.
+
+## When the question chooses
+
+The same loop improves a `choose` question that confuses two of its choices. Make it the main question, `{"function": "choose", "question": "Q?", "choices": ["a", "b", "c"]}`, and write the label files with `--question` set to it, from answers such as `{"id": 7, "answer": "b"}`. Write each side question about what tells the confused choices apart.
+
+The report reads the same way, with three differences. `main` scores the plain question's own choice, the one it rates highest, so there is no `main_threshold`. The rule's `choices` gives each choice an `intercept`, a `main` weight on the log of each choice's probability and a `side` weight on each side question's log odds, and the rule picks the choice with the highest total. A side question is negligible when its weight is below the cutoff for every choice, and each statement in `wrong` shows the rule's `answer` and the plain question's `main_answer` beside `gold`. Serve the frozen rule with `thinkthen choose --rule spec.experiment/rule-KEY.json new.jsonl --json`.
+
+## Route instead of adding questions
+
+Side questions buy accuracy with cost. Routing buys cost with accuracy: when two services in the configuration file answer the same question at different prices, a routing experiment sends each statement to the cheap one when it is likely right, and to the strong one otherwise. Choose it when the strong service is right much more often but costs much more, and the cheap one is often unsure where it is wrong.
+
+Give each candidate a price in the configuration file, then write the experiment with a `route` object in place of `main`, `questions` and `eval`:
+
+```json
+{
+  "route": {
+    "question": {"function": "decide", "question": "Q?"},
+    "candidates": ["cheap", "strong"],
+    "policy": "cascade"
+  },
+  "field": "/text",
+  "records": "statements.jsonl",
+  "labels": "labels.jsonl",
+  "split": {"held_out": [101, 102], "group_by": "/paper"}
+}
+```
+
+```bash
+thinkthen experiment run route.json --backend cheap --usage \
+  > route-1.json
+```
+
+Start with the cascade: the first candidate answers every statement, and those whose probability falls in a fitted range go to the second. The experiment asks each candidate the question, within `--max-requests`, to learn which one is right on each statement. A tree can instead take a `"correct"` file, when you already know, and then asks no candidate; a cascade refuses one. The [command guide](/command-line/guide/#route-records-between-backends) lists every member, including the tree policy, which asks `capabilities` questions and fits a small tree on their answers.
+
+Read the routing report as you read the side-question one, on the check part during `run`:
+
+- the rule's accuracy and cost per statement, beside each candidate's;
+- the best random mix of two candidates that costs no more than the rule, and the rule's gain over it. Routing pays only when the rule beats that mix; otherwise send everything to one candidate;
+- how many statements went to each candidate;
+- `wrong`: check statements the rule sent to a candidate that answers wrong, with the candidates that were right. For a tree, these show which capability question is missing.
+
+Revise a tree's capability questions as you would side questions, freeze once, and use the frozen rule with `thinkthen route RULE new.jsonl`. The same rules hold: the held-out part is spent once.
+
+## Your own scoring
+
+When balanced accuracy is the wrong measure, give `"eval": {"program": ["python3", "score.py"]}` and run with `--allow-shell`. The program reads one JSON line per reviewed statement, with its `id`, `part`, `gold` and its saved answers as `row`, and prints one JSON value, which the report shows as `eval`. It never sees held-out statements during `run`. It is stopped after ten minutes unless the eval object sets `timeout_ms`. Try it with `run` first: once freeze starts scoring, the held-out part is spent even if the program fails.
+
+## Rules the skill never breaks
+
+- Never read a held-out reviewed answer before freeze: leave `answers.jsonl`, `held-out-answers.jsonl` and `held-out-labels.jsonl` closed.
+- Never put the reviewed answer in the statements the model reads.
+- Never revise after freeze, never freeze twice, and never re-split to get another held-out score.
+- Never report a check score as the result. The held-out score is the result.
+- One question proves little. A side-question list that helps on one question may not help on the next; judge the method across several.
+
+## Next
+
+[Improve a weak question with side questions](/how-tos/improve-a-weak-question-with-side-questions/) runs every step above on CIViC statements, with saved answers you can replay offline.

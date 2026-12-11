@@ -9,16 +9,17 @@ use std::{
     mem::{size_of, zeroed},
     ptr,
 };
+use thinkthen::records::RecordKind;
 use thinkthen_ffi::*;
 
-unsafe fn row(server: &loopback::Loopback, request: &str, unit: u32) -> HostRow {
+unsafe fn row(server: &loopback::Loopback, request: &Value, unit: u32) -> HostRow {
     // SAFETY: the helper retains the same counted inputs and owned outputs.
     unsafe { row_input(server, request, unit, None) }
 }
 
 unsafe fn row_input(
     server: &loopback::Loopback,
-    request: &str,
+    request: &Value,
     unit: u32,
     raw: Option<&str>,
 ) -> HostRow {
@@ -26,58 +27,121 @@ unsafe fn row_input(
     unsafe { row_input_at(server, request, unit, raw, 1) }
 }
 
+/// A question from its JSON, as C builds one: a toolbox entry's, or for annotate, a new
+/// annotate question holding each entry's.
+unsafe fn c_question(question: &Value) -> *mut QuestionHandle {
+    let mut built = ptr::null_mut();
+    // SAFETY: counted inputs are copied; every handle but the one returned is freed here.
+    unsafe {
+        if question["function"] == "annotate" {
+            assert_eq!(
+                thinkthen_question_new(10, ptr::null(), 0, &mut built, ptr::null_mut()),
+                0
+            );
+            if let Some(field) = question["field"].as_str() {
+                let status = thinkthen_question_set_field(
+                    built,
+                    field.as_ptr(),
+                    field.len(),
+                    ptr::null_mut(),
+                );
+                assert_eq!(status, 0);
+            }
+            for (name, entry) in question["questions"].as_object().unwrap() {
+                let entry = c_question(entry);
+                let status = thinkthen_question_add_entry(
+                    built,
+                    name.as_ptr(),
+                    name.len(),
+                    entry,
+                    ptr::null_mut(),
+                );
+                assert_eq!(status, 0);
+                thinkthen_question_free(entry);
+            }
+            return built;
+        }
+        let saved = json!({"entries": {"q": {"question": question}}}).to_string();
+        let mut toolbox = ptr::null_mut();
+        let status =
+            thinkthen_toolbox_from_json(saved.as_ptr(), saved.len(), &mut toolbox, ptr::null_mut());
+        assert_eq!(status, 0);
+        let status =
+            thinkthen_toolbox_select(toolbox, b"q".as_ptr(), 1, &mut built, ptr::null_mut());
+        assert_eq!(status, 0);
+        thinkthen_toolbox_free(toolbox);
+    }
+    built
+}
+
+/// The row at position of a call given the request's records, or the one raw JSON record.
 unsafe fn row_input_at(
     server: &loopback::Loopback,
-    request: &str,
+    request: &Value,
     unit: u32,
     raw: Option<&str>,
     position: u64,
 ) -> HostRow {
     let settings =
         json!({"backend":"systemone","url":server.base(),"api_key":loopback::KEY}).to_string();
+    let records: Vec<(RecordKind, String)> = match raw {
+        Some(raw) => vec![(RecordKind::Json, raw.to_owned())],
+        None => request["records"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|record| match record {
+                Value::String(text) => (RecordKind::Text, text.clone()),
+                other => (RecordKind::Json, other.to_string()),
+            })
+            .collect(),
+    };
+    let inputs: Vec<_> = records
+        .iter()
+        .map(|(kind, bytes)| RecordInput {
+            struct_size: size_of::<RecordInput>() as u32,
+            kind: kind.abi(),
+            data: bytes.as_ptr(),
+            len: bytes.len(),
+        })
+        .collect();
+    let name = request["name"].as_str().map(|name| TextView {
+        data: name.as_ptr(),
+        len: name.len(),
+    });
+    let name = name
+        .as_ref()
+        .map_or(ptr::null(), |name| name as *const TextView);
     // SAFETY: every counted input and initialized output lives until its matching cleanup.
     unsafe {
-        let mut client = ptr::null_mut();
+        let (mut settings_handle, mut client) = (ptr::null_mut(), ptr::null_mut());
+        let status = thinkthen_settings_from_json(
+            settings.as_ptr(),
+            settings.len(),
+            &mut settings_handle,
+            ptr::null_mut(),
+        );
+        assert_eq!(status, 0);
         assert_eq!(
-            thinkthen_client_open_json(
-                settings.as_ptr(),
-                settings.len(),
-                &mut client,
-                ptr::null_mut()
-            ),
+            thinkthen_client_open(settings_handle, &mut client, ptr::null_mut()),
             0
         );
+        thinkthen_settings_free(settings_handle);
+        let question = c_question(&request["question"]);
         let mut call = ptr::null_mut();
-        let opened = if let Some(raw) = raw {
-            let input = RecordInput {
-                struct_size: size_of::<RecordInput>() as u32,
-                kind: thinkthen::records::RecordKind::Json.abi(),
-                data: raw.as_ptr(),
-                len: raw.len(),
-            };
-            thinkthen_call_open_records_json(
-                client,
-                request.as_ptr(),
-                request.len(),
-                &input,
-                1,
-                size_of::<RecordInput>(),
-                unit,
-                &mut call,
-                ptr::null_mut(),
-            )
-        } else {
-            thinkthen_call_open_json(
-                client,
-                request.as_ptr(),
-                request.len(),
-                unit,
-                &mut call,
-                ptr::null_mut(),
-            )
-        };
+        let opened = thinkthen_call_open_records_question(
+            client,
+            question,
+            name,
+            inputs.as_ptr(),
+            inputs.len(),
+            size_of::<RecordInput>(),
+            unit,
+            &mut call,
+            ptr::null_mut(),
+        );
         assert_eq!(opened, 0);
-        thinkthen_call_end_input(call);
+        thinkthen_question_free(question);
         let mut result: HostRow = zeroed();
         result.struct_size = size_of::<HostRow>() as u32;
         for _ in 0..position {
@@ -118,16 +182,16 @@ unsafe fn saved(row: &HostRow) -> Buffer {
 }
 
 unsafe fn host_span(row: &HostRow) -> (u64, u64) {
-    // SAFETY: the copied value owns its native span until freed below.
+    let mut span = SpanView::default();
+    // SAFETY: the live row lends its span until it is freed.
     unsafe {
-        let mut value = ptr::null_mut();
-        assert_eq!(thinkthen_row_values(row, &mut value, ptr::null_mut()), 0);
-        let mut span = SpanView::default();
-        assert_eq!(thinkthen_value_span(value, &mut span, ptr::null_mut()), 0);
-        assert_eq!(span.present, 1);
-        thinkthen_value_free(value);
-        (span.start, span.end)
+        assert_eq!(
+            thinkthen_row_answer_span(row, &mut span, ptr::null_mut()),
+            0
+        );
     }
+    assert_eq!(span.present, 1);
+    (span.start, span.end)
 }
 
 #[test]
@@ -137,8 +201,7 @@ fn serialization_keeps_native_spans_and_outlives_row_call_and_client() {
     ]}))
     .unwrap();
     let request = json!({"question":{"function":"find","question":"Which line?","field":"/text"},
-        "records":[{"id":"row-01","text":"é🦀\r\n E\u{301}lise"}]})
-    .to_string();
+        "records":[{"id":"row-01","text":"é🦀\r\n E\u{301}lise"}]});
     for (unit, host) in [(0, (8, 16)), (1, (5, 12)), (2, (4, 11)), (3, (5, 11))] {
         // SAFETY: returned rows and buffers remain owned until explicit cleanup.
         unsafe {
@@ -186,7 +249,7 @@ fn unsure_failure_and_answered_null_are_serialized_without_an_answer_read() {
         let server = loopback::Loopback::case(&case).unwrap();
         // SAFETY: the row and result buffer are independent engine owners.
         unsafe {
-            let mut result = row(&server, &case["request"].to_string(), 0);
+            let mut result = row(&server, &case["request"], 0);
             let encoded = saved(&result);
             thinkthen_row_free(&mut result);
             let value = decode(encoded);
@@ -229,7 +292,7 @@ fn raw_non_string_json_and_form_field_overrides_use_engine_character_coordinates
         "missing":{"function":"find","question":"Which line?","field":"/absent"},
         "raw":{"function":"find","question":"Which JSON line?","field":"/json"}
     }});
-    let request = json!({"question":question}).to_string();
+    let request = json!({"question":question});
     let mut previous = None;
     for unit in [0, 1, 2] {
         // SAFETY: metadata retained by the row remains live after the call/client are freed.
@@ -290,7 +353,7 @@ fn relation_answer_and_details_serialize_the_retained_character_endpoints() {
     for unit in [0, 1, 2] {
         // SAFETY: each serialization borrows a live row, then its buffer owns the saved bytes.
         unsafe {
-            let mut result = row(&server, &case["request"].to_string(), unit);
+            let mut result = row(&server, &case["request"], unit);
             let encoded = saved(&result);
             thinkthen_row_free(&mut result);
             let value = decode(encoded);
@@ -304,24 +367,16 @@ fn relation_answer_and_details_serialize_the_retained_character_endpoints() {
     }
 }
 
-unsafe fn detached_metadata(child: &HostRow, parent: &Value, selected: Option<&str>) {
-    // SAFETY: the retained row and value snapshot own all borrowed metadata views.
+unsafe fn detached_metadata(child: &HostRow, parent: &Value) {
+    // SAFETY: the retained row owns all borrowed metadata views.
     unsafe {
         assert_eq!(child.position, 2);
         let mut id = IdView::default();
         assert_eq!(thinkthen_row_id(child, &mut id, ptr::null_mut()), 0);
         assert_eq!(id.kind, thinkthen::records::IdKind::Unsigned.abi());
         assert_eq!(id.unsigned_value, u64::MAX);
-        let mut snapshot = ptr::null_mut();
-        assert_eq!(
-            thinkthen_row_values(child, &mut snapshot, ptr::null_mut()),
-            0
-        );
         let mut source = SourceView::default();
-        assert_eq!(
-            thinkthen_value_source(snapshot, &mut source, ptr::null_mut()),
-            0
-        );
+        assert_eq!(thinkthen_row_source(child, &mut source, ptr::null_mut()), 0);
         let identity = std::str::from_utf8(std::slice::from_raw_parts(
             source.question_identity.data,
             source.question_identity.len,
@@ -331,18 +386,6 @@ unsafe fn detached_metadata(child: &HostRow, parent: &Value, selected: Option<&s
             identity,
             parent["source"]["question_identity"].as_str().unwrap()
         );
-        thinkthen_value_free(snapshot);
-        if let Some(expected) = selected {
-            let mut text = TextView::default();
-            assert_eq!(
-                thinkthen_row_selected_text(child, ptr::null(), 0, &mut text, ptr::null_mut()),
-                0
-            );
-            assert_eq!(
-                std::slice::from_raw_parts(text.data, text.len),
-                expected.as_bytes()
-            );
-        }
     }
 }
 
@@ -356,11 +399,11 @@ fn detached_entries_reload_as_canonical_rows_after_parent_and_client_cleanup() {
     .unwrap();
     let text = "é🦀\r\n E\u{301}lise";
     let record = json!({"id":u64::MAX,"text":text});
-    let request=json!({"name":"detached-audit","question":{"function":"annotate","field":"/text","questions":{
+    let request = json!({"name":"detached-audit","question":{"function":"annotate","field":"/text","questions":{
         "action":{"function":"find","question":"Which line?"},
         "uncertain":{"function":"decide","question":"Unsure?","threshold":{"low":0.2,"high":0.8}},
         "failed":{"function":"decide","question":"Failed?"}
-    }},"records":[record,record]}).to_string();
+    }},"records":[record,record]});
     for unit in [0, 1] {
         // SAFETY: each child and buffer is independently owned until its explicit cleanup.
         unsafe {
@@ -389,7 +432,7 @@ fn detached_entries_reload_as_canonical_rows_after_parent_and_client_cleanup() {
             }
             thinkthen_row_free(&mut parent);
             for (name, mut child) in children {
-                detached_metadata(&child, &parent_json, (name == "action").then_some(text));
+                detached_metadata(&child, &parent_json);
                 let value = decode(saved(&child));
                 let loaded: thinkthen::results::AnyRow = serde_json::from_value(value.clone())
                     .expect("a detached saved entry must reload as an ordinary canonical row");
@@ -401,20 +444,11 @@ fn detached_entries_reload_as_canonical_rows_after_parent_and_client_cleanup() {
                     expected[key] = parent_json[key].clone();
                 }
                 assert_eq!(value, expected);
-                let mut projected = Buffer::default();
-                assert_eq!(
-                    thinkthen_row_host_json(&child, &mut projected, ptr::null_mut()),
-                    0
-                );
-                let host = decode(projected);
-                assert_eq!(host["position"], 2);
-                assert_eq!(host["source"], parent_json["source"]);
                 if name == "action" {
                     assert_eq!(value["status"], "answered");
                     assert_eq!(value["answer"]["start"], 4);
                     let offsets = host_span(&child);
                     assert_eq!(offsets, if unit == 0 { (8, 16) } else { (5, 12) });
-                    assert_eq!(host["answer"]["start"], offsets.0);
                 } else {
                     assert_eq!(
                         value["status"],

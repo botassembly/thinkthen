@@ -51,7 +51,7 @@ def rows(sql, statement, expected, parameters=()):
 
 def run(command, negative=None):
     guide = blocks(ROOT / 'docs/surfaces/sqlite.md')
-    assert len(guide) == 32 and all(lang == 'sql' for lang, _, _ in guide), 'unaccounted guide block'
+    assert len(guide) == 33 and all(lang == 'sql' for lang, _, _ in guide), 'unaccounted guide block'
     names = ('yes', 'no', 'unsure', 'failed', 'refund-failed', 'topic-failed',
              'urgency-failed', 'refund-unsure', 'topic-unsure', 'low-score', 'relations')
     failures = []
@@ -183,6 +183,9 @@ def check_other(sql, name, index, statement, result, fails):
         expected = [[state,3]] if 'count(*)' in statement else [[n,text] for n,text in MESSAGES[:3]] if pu else []
     elif index == 31:
         expected = [[1]]
+    elif index == 32:
+        assert ['ask'] in actual and ['describe'] in actual, (name, index, result)
+        return
     if expected is not None:
         assert actual == expected, (name,index,expected,result)
 

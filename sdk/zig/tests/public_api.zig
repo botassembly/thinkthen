@@ -44,6 +44,29 @@ test "typed named functions preserve caller records and typed detail" {
     _ = try form.errIfFailed(null);
 }
 
+// Feature: a stream of stub rows reaches the caller whole; the log gives rows per second.
+test "stub rows stream whole and the log gives rows per second" {
+    var client = try tt.Client.init(.{ .backend = .stub }, null);
+    defer client.deinit();
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const count = 20000;
+    const texts = try arena.allocator().alloc([]const u8, count);
+    for (texts, 0..) |*text, index| text.* = try std.fmt.allocPrint(arena.allocator(), "record {d}", .{index});
+    const start = std.Io.Timestamp.now(testing.io, .awake);
+    var rows = try client.decideAll(testing.allocator, tt.Decide{ .question = "Ready?" }, texts, null);
+    defer rows.deinit();
+    var received: u64 = 0;
+    while (try rows.next(null)) |row| {
+        received += 1;
+        try testing.expectEqual(received, row.position);
+    }
+    const elapsed = start.durationTo(std.Io.Timestamp.now(testing.io, .awake));
+    try testing.expectEqual(@as(u64, count), received);
+    const seconds = @as(f64, @floatFromInt(elapsed.nanoseconds)) / std.time.ns_per_s;
+    std.debug.print("stub throughput: {d} rows in {d:.3} seconds, {d:.0} rows per second\n", .{ count, seconds, count / seconds });
+}
+
 test "nextInto retains rows after later reads call and client teardown" {
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
@@ -69,7 +92,7 @@ test "blank and invalid IDs are failed rows while every later record survives" {
     defer arena.deinit();
     var diag: tt.Diagnostic = .{};
     try testing.expectError(error.Failed, client.decide(arena.allocator(), asks, "  ", &diag));
-    try testing.expectEqual(tt.ErrorCode.record_empty, diag.code.?);
+    try testing.expectEqualStrings("record.empty", diag.code().?);
     const inputs = [_]tt.Record{ .{ .json = "{\"id\":null,\"text\":\"x\"}" }, .{ .json = "{\"id\":{},\"text\":\"x\"}" }, .{ .json = "{\"id\":1.5,\"text\":\"x\"}" }, .{ .text = "valid" } };
     var rows = try client.decideAll(testing.allocator, asks, &inputs, &diag);
     defer rows.deinit();
@@ -79,14 +102,14 @@ test "blank and invalid IDs are failed rows while every later record survives" {
         if (count < 3) {
             try testing.expect(row.id == null);
             try testing.expectError(error.Failed, row.answer(&diag));
-            try testing.expectEqual(tt.ErrorCode.record_invalid, diag.code.?);
+            try testing.expectEqualStrings("record.invalid", diag.code().?);
             try testing.expectEqualStrings(inputs[count].json, row.item.json);
         } else try testing.expect(row.status != .failed);
     }
     try testing.expectEqual(inputs.len, count);
     client.deinit();
     try testing.expectError(error.Usage, client.decide(arena.allocator(), asks, "closed", &diag));
-    try testing.expectEqual(tt.ErrorCode.usage_closed, diag.code.?);
+    try testing.expectEqualStrings("usage.closed", diag.code().?);
 }
 
 test "integer and string IDs retain exact admitted values" {
@@ -153,7 +176,7 @@ test "untaught sources preserve reused bytes and propagate source failure once" 
     defer failed.deinit();
     var diag: tt.Diagnostic = .{};
     try testing.expectError(error.RecordSource, failed.next(&diag));
-    try testing.expect(diag.code == null);
+    try testing.expect(diag.code() == null);
     try testing.expect(try failed.next(&diag) == null);
 }
 
@@ -209,16 +232,58 @@ test "usage is an independent allocation-free snapshot and keys never format" {
     for (texts) |text| try testing.expect(std.mem.indexOf(u8, text, secret) == null);
 }
 
-test "nonfinite bars reach the shared typed threshold admission" {
+// Feature: a bar JSON cannot hold reaches the library, which refuses it as the caller's mistake.
+test "nonfinite bars are refused by the library as usage errors" {
     var client = try tt.Client.init(.{ .backend = .stub }, null);
     defer client.deinit();
     var arena = std.heap.ArenaAllocator.init(testing.allocator);
     defer arena.deinit();
     var diag: tt.Diagnostic = .{};
     try testing.expectError(error.Usage, client.decide(arena.allocator(), tt.Decide{ .question = "Ready?", .threshold = .cut(std.math.nan(f64)) }, "text", &diag));
-    try testing.expectEqual(tt.ErrorCode.usage_threshold, diag.code.?);
+    try testing.expectEqualStrings("usage.threshold", diag.code().?);
+    const nan = try arena.allocator().dupe(u8, diag.message());
     try testing.expectError(error.Usage, client.find(arena.allocator(), tt.Find{ .question = "Which?", .threshold = .cut(std.math.inf(f64)) }, "text", &diag));
-    try testing.expectEqual(tt.ErrorCode.usage_threshold, diag.code.?);
+    try testing.expectEqualStrings("usage.threshold", diag.code().?);
+    try testing.expectEqualStrings(nan, diag.message());
+    try testing.expectError(error.Usage, client.decide(arena.allocator(), tt.Decide{ .question = "Ready?", .threshold = .band(0.2, std.math.inf(f64)) }, "text", &diag));
+    try testing.expectEqualStrings("usage.threshold", diag.code().?);
+    // An annotate form's entries are checked too.
+    const decide_entry = tt.annotate(.{ .ready = tt.Decide{ .question = "Ready?", .threshold = .cut(std.math.inf(f64)) } });
+    try testing.expectError(error.Usage, client.annotate(arena.allocator(), decide_entry, "text", &diag));
+    try testing.expectEqualStrings("usage.threshold", diag.code().?);
+    try testing.expectEqualStrings(nan, diag.message());
+    const choose_entry = tt.annotate(.{ .topic = tt.Choose([]const u8){ .question = "Which?", .choices = &.{ "billing", "shipping" }, .threshold = .cut(std.math.nan(f64)) } });
+    try testing.expectError(error.Usage, client.annotate(arena.allocator(), choose_entry, "text", &diag));
+    try testing.expectEqualStrings("usage.threshold", diag.code().?);
+    std.debug.print("infinite threshold: {f}\n", .{diag});
+}
+
+/// A saved row of question type Q, printed.
+fn printed(comptime Q: type, a: std.mem.Allocator, comptime fields: []const u8) ![]const u8 {
+    const source = "\"position\":1,\"source\":{\"question_identity\":\"x\",\"backend\":\"stub\",\"model\":\"stub\"},";
+    const row = try std.json.parseFromSliceLeaky(tt.Row(Q, void), a, "{" ++ source ++ fields ++ "}", .{});
+    return std.fmt.allocPrint(a, "{f}", .{row});
+}
+
+test "a row prints as the core's text, for each function and for unsure and failed rows" {
+    var arena = std.heap.ArenaAllocator.init(testing.allocator);
+    defer arena.deinit();
+    const a = arena.allocator();
+    const answered = "\"status\":\"answered\",";
+    try testing.expectEqualStrings("true", try printed(tt.Decide, a, answered ++ "\"function\":\"decide\",\"answer\":true,\"probability\":0.9"));
+    try testing.expectEqualStrings("bill ing", try printed(tt.Choose([]const u8), a, answered ++ "\"function\":\"choose\",\"answer\":\"bill\\ting\",\"probability\":1"));
+    try testing.expectEqualStrings("billing\tshipping", try printed(tt.Tag([]const u8), a, answered ++ "\"function\":\"tag\",\"answer\":[\"billing\",\"shipping\"]"));
+    try testing.expectEqualStrings("0.25", try printed(tt.Score([]const u8), a, answered ++ "\"function\":\"score\",\"answer\":0.25"));
+    try testing.expectEqualStrings("2", try printed(tt.Rank(Urgency), a, answered ++ "\"function\":\"rank\",\"answer\":2"));
+    try testing.expectEqualStrings("refund me", try printed(tt.Find, a, answered ++ "\"function\":\"find\",\"answer\":{\"text\":\"refund me\",\"start\":0,\"end\":9},\"probability\":1"));
+    try testing.expectEqualStrings("person: Émile (0..5)", try printed(tt.Recognize, a, answered ++ "\"function\":\"recognize\",\"answer\":[{\"kind\":\"person\",\"text\":\"Émile\",\"start\":0,\"end\":5,\"probability\":1}]"));
+    const endpoints = "\"source\":{\"kind\":\"person\",\"text\":\"Morgan\",\"start\":0,\"end\":6},\"target\":{\"kind\":\"organization\",\"text\":\"Example Group\",\"start\":17,\"end\":30}";
+    try testing.expectEqualStrings("Morgan --works_for--> Example Group", try printed(tt.Relate, a, answered ++ "\"function\":\"relate\",\"answer\":[{" ++ endpoints ++ ",\"relation\":\"works_for\",\"probability\":1}]"));
+    const Form = @TypeOf(tt.annotate(.{ .ready = tt.Decide{ .question = "Ready?" }, .topic = tt.Choose([]const u8){ .question = "Which?", .choices = &.{"billing"} }, .line = tt.Find{ .question = "Which line?" } }));
+    const entries = "\"line\":{\"function\":\"find\",\"status\":\"unsure\",\"probability\":0.5},\"ready\":{\"function\":\"decide\",\"status\":\"answered\",\"answer\":true,\"probability\":0.9},\"topic\":{\"function\":\"choose\",\"status\":\"answered\",\"answer\":\"billing\",\"probability\":1}";
+    try testing.expectEqualStrings("line=unsure\tready=true\ttopic=billing", try printed(Form, a, answered ++ "\"function\":\"annotate\",\"answer\":{" ++ entries ++ "}"));
+    try testing.expectEqualStrings("unsure", try printed(tt.Decide, a, "\"status\":\"unsure\",\"function\":\"decide\",\"probability\":0.5"));
+    try testing.expectEqualStrings("failed: record.missing: the record has no text", try printed(tt.Decide, a, "\"status\":\"failed\",\"function\":\"decide\",\"error\":{\"code\":\"record.missing\",\"message\":\"the record has no text\"}"));
 }
 
 test "saved rows retain character positions and answered null without an item" {
@@ -234,10 +299,6 @@ test "saved rows retain character positions and answered null without an item" {
     const none = try std.json.parseFromSliceLeaky(tt.Row(tt.Find, void), a, empty, .{});
     try testing.expect(try none.answer(null) == null);
     try testing.expectEqualStrings(empty, try std.json.Stringify.valueAlloc(a, none, .{}));
-}
-
-test {
-    _ = @import("registry.zig");
 }
 
 test "clients keep cancellation tokens independently of token teardown" {
@@ -279,5 +340,49 @@ test "scalar cancellation keeps the native cancellation diagnostic" {
     stop.cancel();
     var diag: tt.Diagnostic = .{};
     try testing.expectError(error.Cancelled, client.decide(arena.allocator(), asks, "record", &diag));
-    try testing.expectEqual(tt.ErrorCode.local_cancelled, diag.code.?);
+    try testing.expectEqualStrings("local.cancelled", diag.code().?);
+}
+
+// Feature: an operation with no typed function runs through the general call.
+test "the general call runs describe and reads its one result" {
+    var client = try tt.Client.init(.{ .backend = .stub }, null);
+    defer client.deinit();
+    var diag: tt.Diagnostic = .{};
+    var general = try client.call("{\"operation\":\"describe\"}", &diag);
+    defer general.deinit();
+    const result = (try general.next(&diag)).?;
+    const parsed = try std.json.parseFromSlice(std.json.Value, testing.allocator, result, .{});
+    defer parsed.deinit();
+    var named = false;
+    for (parsed.value.object.get("operations").?.array.items) |operation| {
+        if (std.mem.eql(u8, operation.object.get("name").?.string, "describe")) named = true;
+    }
+    try testing.expect(named);
+    try testing.expect(try general.next(&diag) == null);
+}
+
+// Feature: the library owns a result's bytes until the layer frees them; the layer's own
+// memory comes from the caller's allocator, and the leak-checking test allocator sees it all returned.
+test "results belong to the library until the next read and freeing twice is safe" {
+    var client = try tt.Client.init(.{ .backend = .stub }, null);
+    defer client.deinit();
+    var general = try client.call("{\"operation\":\"usage\"}", null);
+    const result = (try general.next(null)).?;
+    const kept = try testing.allocator.dupe(u8, result);
+    defer testing.allocator.free(kept);
+    try testing.expect(try general.next(null) == null);
+    general.deinit();
+    general.deinit();
+    try testing.expect(std.mem.indexOf(u8, kept, "\"attempts\"") != null);
+    var unread = try client.call("{\"operation\":\"describe\"}", null);
+    unread.deinit();
+    const messages = [_][]const u8{ "first", "second", "third" };
+    var rows = try client.decideAll(testing.allocator, asks, &messages, null);
+    _ = try rows.next(null);
+    rows.deinit();
+    var closed = try tt.Client.init(.{ .backend = .stub }, null);
+    closed.deinit();
+    var diag: tt.Diagnostic = .{};
+    try testing.expectError(error.Usage, closed.call("{\"operation\":\"describe\"}", &diag));
+    try testing.expectEqualStrings("usage.closed", diag.code().?);
 }

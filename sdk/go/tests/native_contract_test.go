@@ -18,6 +18,21 @@ import (
 	thinkthen "github.com/botassembly/thinkthen/sdk/go/thinkthen"
 )
 
+// goBinds reads every library function Go looks up when it loads the library
+// from the thin-layer rules, the one list of them.
+func goBinds(t *testing.T) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(os.Getenv("THINKTHEN_CASES"), "..", "scripts", "thin-layers", "go.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var rules struct{ Native map[string]string }
+	if err := json.Unmarshal(raw, &rules); err != nil || len(rules.Native) == 0 {
+		t.Fatalf("no bound functions in the Go thin-layer rules: %v", err)
+	}
+	return rules.Native
+}
+
 func TestNativeABIManifest(t *testing.T) {
 	if os.Getenv("THINKTHEN_NATIVE_CHILD") == "1" {
 		client, err := thinkthen.New(thinkthen.Config{Backend: thinkthen.Stub})
@@ -26,7 +41,7 @@ func TestNativeABIManifest(t *testing.T) {
 				client.Close()
 				t.Fatal("incompatible engine accepted")
 			}
-			if !errors.Is(err, thinkthen.CodeUsageABI) {
+			if !errors.Is(err, thinkthen.Code("usage.abi")) {
 				t.Fatal("loader lost ABI error")
 			}
 			if err := os.Unsetenv("THINKTHEN_LIBRARY"); err != nil {
@@ -44,7 +59,7 @@ func TestNativeABIManifest(t *testing.T) {
 		}
 		defer client.Close()
 		_, err = client.Decide(context.Background(), thinkthen.DecideQuestion{Question: "Ready?"}, any(nil))
-		if !errors.Is(err, thinkthen.CodeRecordMissing) {
+		if !errors.Is(err, thinkthen.Code("record.missing")) {
 			t.Fatal("accepted engine did not forward the scalar failure")
 		}
 		return
@@ -56,8 +71,8 @@ func TestNativeABIManifest(t *testing.T) {
 	}
 	var manifest struct {
 		Cases []struct {
-			Name, Library string
-			Accept        bool
+			Name, Library, Missing string
+			Accept                 bool
 		}
 	}
 	if err = json.Unmarshal(raw, &manifest); err != nil {
@@ -66,8 +81,13 @@ func TestNativeABIManifest(t *testing.T) {
 	if len(manifest.Cases) == 0 {
 		t.Fatal("native fixture manifest is empty")
 	}
+	binds := goBinds(t)
 	for _, sample := range manifest.Cases {
 		t.Run(sample.Name, func(t *testing.T) {
+			// Go binds only the general functions, so a library missing another one loads.
+			if _, bound := binds[sample.Missing]; sample.Missing != "" && !bound {
+				t.Skipf("Go does not bind %s", sample.Missing)
+			}
 			command := exec.Command(os.Args[0], "-test.run=^TestNativeABIManifest$")
 			command.Env = append(os.Environ(), "THINKTHEN_NATIVE_CHILD=1", "THINKTHEN_NATIVE_ACCEPT="+map[bool]string{true: "true", false: "false"}[sample.Accept], "THINKTHEN_LIBRARY="+sample.Library)
 			if output, err := command.CombinedOutput(); err != nil {
@@ -84,7 +104,7 @@ func TestNativeLoadFailure(t *testing.T) {
 		if _, ok := err.(*thinkthen.Error); !ok {
 			t.Fatalf("loader error is not *thinkthen.Error: %T", err)
 		}
-		if err == nil || !errors.Is(err, thinkthen.CodeLocalIO) || errors.Is(err, thinkthen.CodeUsageABI) || !strings.Contains(err.Error(), path) {
+		if err == nil || !errors.Is(err, thinkthen.ErrSetup) || err.(*thinkthen.Error).Code() != "local.io" || !strings.Contains(err.Error(), path) {
 			t.Fatalf("wrong load diagnostic: %v", err)
 		}
 		if strings.Count(err.Error(), "cannot load native engine") != 1 || (runtime.GOOS == "windows" && !strings.Contains(err.Error(), "system error")) {
@@ -336,7 +356,7 @@ func TestNativeTemporaryCache(t *testing.T) {
 func TestNativeRelativeOverride(t *testing.T) {
 	if os.Getenv("THINKTHEN_RELATIVE_CHILD") == "1" {
 		_, err := thinkthen.New(thinkthen.Config{Backend: thinkthen.Stub})
-		if !errors.Is(err, thinkthen.CodeLocalIO) || !strings.Contains(err.Error(), "must be an absolute path") {
+		if !errors.Is(err, thinkthen.ErrSetup) || !strings.Contains(err.Error(), "must be an absolute path") {
 			t.Fatalf("relative override accepted or misreported: %v", err)
 		}
 		return

@@ -1,6 +1,7 @@
 // @ts-check
 import { inspect } from "node:util";
-import { ThinkThenError } from "./bridge.js";
+import { FailedError, hostValue, loadNative, nativeError, rawJSON } from "./bridge.js";
+export { FailedError } from "./bridge.js";
 /** @typedef {import('./index.d.ts').Judgment} Judgment */
 /** Either form of missing answer, without treating uncertainty as an error. */
 export class NoAnswerError extends Error {
@@ -33,50 +34,40 @@ function firstFailure(row) {
   }
   return undefined;
 }
-export class FailedError extends ThinkThenError {
-  /** @param {readonly Extract<Judgment, {status:'failed'}>[]} rows */
-  constructor(rows) {
-    const row = rows[0];
-    if (!row) throw new TypeError("FailedError requires at least one failed row or form entry.");
-    super(row.error);
-    this.row = row;
-    this.rows = Object.freeze([...rows]);
-  }
+/** A row's text, printed by the core from the row's JSON as the core wrote it, before any renaming.
+ * @param {unknown} wire @returns {string} */
+function rowText(wire) {
+  try { return loadNative().rowText(JSON.stringify(wire, (_key, /** @type {unknown} */ item) => typeof item === "bigint" ? rawJSON(item.toString()) : item)); }
+  catch (error) { throw nativeError(error); }
 }
-/** @param {string} value @returns {string} */
-function leaf(value) { return value.replace(/[\r\n\t]/g, " "); }
-/** @param {unknown} value @returns {string} */
-function printed(value) {
-  if (value === null || value === undefined) return "";
-  if (Array.isArray(value)) return value.map(printed).join("\t");
-  if (typeof value === "string" || typeof value === "boolean" || typeof value === "number" || typeof value === "bigint") return leaf(String(value));
-  if (typeof value !== "object") return "";
-  if ("relation" in value && "source" in value && "target" in value) {
-    const relation = /** @type {import('./index.d.ts').Relation} */(value);
-    return `${leaf(relation.source.text)} --${leaf(relation.relation)}--> ${leaf(relation.target.text)}`;
-  }
-  if ("kind" in value && "text" in value) {
-    const name = /** @type {import('./index.d.ts').RecognizedName} */(value);
-    return `${leaf(name.kind)}: ${leaf(name.text)} (${String(name.start)}..${String(name.end)})`;
-  }
-  if ("text" in value && typeof value.text === "string") return leaf(value.text);
-  return Object.entries(value).map(([name, entry]) => `${leaf(name)}=${printed(entry)}`).join("\t");
-}
-/** Project a native host row and its canonical saved representation once.
- * @param {import('./index.d.ts').AnyRow} value @param {string} canonical
- * @param {import('./index.d.ts').RecordInput} item @returns {import('./index.d.ts').AnyRow}
+/** What a stream keeps of each record it sent: the caller's own value, and
+ * whether its id was a bigint, read once when the record was written. */
+/** @typedef {{item: import('./index.d.ts').RecordInput, exactId: boolean}} Original */
+/** A row as the core wrote it, as the caller's row type: spans in UTF-16 for
+ * reading, and the saved form, with character spans, for toJSON.
+ * @param {unknown} raw @param {Original | undefined} original
+ * @param {unknown} [parentSource] a form entry shares its form's source object
+ * @returns {import('./index.d.ts').AnyRow}
  */
-export function result(value, canonical, item) {
-  const decoded = /** @type {unknown} */(JSON.parse(canonical));
-  const wire = /** @type {Record<string, unknown>} */(decoded);
-  const {answer: raw, ...fields} = /** @type {Record<string, unknown>} */(/** @type {unknown} */(value));
-  /** @type {unknown} */ const answer = value.function === "annotate" && raw && typeof raw === "object"
-    ? Object.freeze(Object.fromEntries(Object.entries(/** @type {Record<string, unknown>} */(raw)).map(([name, child]) => [name,
-      result(/** @type {import("./index.d.ts").AnyRow} */({position:value.position, ...(value.id === undefined ? {} : {id:value.id}), source:value.source, .../** @type {object} */(child)}), JSON.stringify(/** @type {Record<string, unknown>} */(wire.answer)[name]), item)]))) : raw;
-  const text = value.status === "failed" ? `failed: ${value.error.code}: ${leaf(value.error.message)}`
-    : value.status === "unsure" ? "unsure" : value.function === "annotate" && answer && typeof answer === "object"
-      ? orderedEntries(answer).map(([name, child]) => `${leaf(name)}=${inspect(child)}`).join("\t")
-      : value.function === "recognize" ? printed(wire.answer) : printed(answer);
+export function result(raw, original, parentSource) {
+  const {saved, ...read} = /** @type {Record<string, unknown>} */(raw);
+  const wire = /** @type {Record<string, unknown>} */(saved ?? read);
+  if (original?.exactId && (typeof read.id === "number" || typeof read.id === "bigint")) read.id = BigInt(read.id);
+  const item = original?.item;
+  const value = /** @type {import('./index.d.ts').AnyRow} */(hostValue(read));
+  /** @type {unknown} */ const answer = value.function === "annotate" && read.answer && typeof read.answer === "object"
+    ? Object.freeze(Object.fromEntries(Object.entries(/** @type {Record<string, Record<string, unknown>>} */(read.answer)).map(([name, child]) => {
+      const entry = {...child};
+      delete entry.saved;
+      const entrySaved = {.../** @type {Record<string, Record<string, unknown>>} */(wire.answer)[name] ?? entry};
+      delete entrySaved.saved;
+      return [name, result({position: read.position, ...(read.id === undefined ? {} : {id: read.id}), ...entry, saved: entrySaved}, original, value.source)];
+    }))) : value.answer;
+  /** @type {string | undefined} */ let text;
+  const printed = () => text ??= rowText(wire);
+  const fields = {.../** @type {Record<string, unknown>} */(/** @type {unknown} */(value))};
+  delete fields.answer;
+  if (parentSource !== undefined) fields.source = parentSource;
   /** @type {Record<string, unknown>} */ const projected = {
     ...fields, item, answered: value.status === "answered", unsure: value.status === "unsure", failed: value.status === "failed",
     probability: "probability" in value ? value.probability : undefined,
@@ -93,18 +84,17 @@ export function result(value, canonical, item) {
       if (failure) throw new FailedError([failure]);
       return projected;
     },
-    toString() { return text; },
-    [inspect.custom]() { return text; },
+    toString() { return printed(); },
+    [inspect.custom]() { return printed(); },
     /** @param {string} hint */
     [Symbol.toPrimitive](hint) {
-      if (hint === "string") return text;
+      if (hint === "string") return printed();
       throw new TypeError("read result.answer before comparing or converting a result");
     },
     toJSON() {
-      const decoded = /** @type {unknown} */(JSON.parse(canonical));
-      const saved = /** @type {Record<string, unknown>} */(decoded);
-      if ("id" in saved && typeof value.id === "bigint") saved.id = /** @type {typeof JSON & {rawJSON(text: string): object}} */(JSON).rawJSON(value.id.toString());
-      return saved;
+      const copy = structuredClone(wire);
+      if (typeof copy.id === "bigint") copy.id = rawJSON(copy.id.toString());
+      return copy;
     },
   };
   Object.defineProperty(projected, "answer", {enumerable: false});
@@ -123,24 +113,19 @@ export function resultPromise(pending) {
   }
   return pending;
 }
-/** @template T @param {import('./index.d.ts').RowStream<import('./index.d.ts').AnyRow & {readonly item: T}>} source @returns {import('./index.d.ts').RowStream<T>} */
+/** The record of each row a kept-only filter gives, in input order.
+ * @template T @param {import('./index.d.ts').RowStream<import('./index.d.ts').AnyRow & {readonly item: T}>} source @returns {import('./index.d.ts').RowStream<T>}
+ */
 export function keptRecords(source) {
-  async function* kept() {
-    /** @type {Extract<import('./index.d.ts').AnyRow, {status:'failed'}>[]} */ const failures = [];
-    try {
-      for await (const row of source) {
-        if (row.status === "failed") failures.push(row);
-        else if (row.answer === true) yield row.item;
-      }
-      if (failures.length) throw new FailedError(failures);
-    } finally { await source.return(); }
-  }
-  const iterator = kept();
-  return {
-    [Symbol.asyncIterator]() { return this; },
-    next: () => iterator.next(),
-    async return() { try { return await iterator.return(); } finally { await source.return(); } },
-    async [Symbol.asyncDispose]() { await this.return(); },
-    async toArray() { const result = []; for await (const item of iterator) result.push(item); return result; },
+  const items = {
+    [Symbol.asyncIterator]() { return items; },
+    async next() {
+      const step = await source.next();
+      return step.done ? step : {done: false, value: step.value.item};
+    },
+    return: async () => { await source.return(); return /** @type {IteratorReturnResult<undefined>} */({done: true, value: undefined}); },
+    async [Symbol.asyncDispose]() { await source.return(); },
+    async toArray() { return (await source.toArray()).map(row => row.item); },
   };
+  return /** @type {import('./index.d.ts').RowStream<T>} */(/** @type {unknown} */(items));
 }

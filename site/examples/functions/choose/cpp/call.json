@@ -1,5 +1,0 @@
-{
-  "anchor": "    const auto topic = client.choose(asks_topic, \"Please refund my order.\");",
-  "before": 0,
-  "after": 2
-}

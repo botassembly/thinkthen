@@ -30,10 +30,12 @@ def digest(path):
     return hashlib.sha256(Path(path).read_bytes()).hexdigest()
 
 
-def verify(root, jars, resources, native_platform, native_input):
-    """Require consumer JAR bytes and embedded native bytes from this build."""
+def verify(root, jars, resources, native_platform, native_input, names=('java', 'kotlin')):
+    """Require consumer JAR bytes and embedded native bytes from this build, for each package named."""
     root, resources = Path(root), Path(resources)
     for name, folder in [('java', 'sdk/java/library'), ('kotlin', 'sdk/kotlin')]:
+        if name not in names:
+            continue
         built, = (root / folder / 'target').glob(f'thinkthen-{name}-*.jar')
         selected, = [Path(p) for p in jars if Path(p).name == built.name]
         from package_inventory import check_build_payload

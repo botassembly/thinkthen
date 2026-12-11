@@ -1,7 +1,8 @@
-//! Typed questions and three-state results for Zig.
+//! Typed questions and three-state results for Zig, over the library's general call.
 const std = @import("std");
 const c = @import("c");
 const native = @import("native.zig");
+const g = @import("general.zig");
 const d = @import("diagnostic.zig");
 const t = @import("types.zig");
 const q = @import("questions.zig");
@@ -12,7 +13,6 @@ const Allocator = std.mem.Allocator;
 pub const Error = d.Error;
 pub const NoAnswer = d.AnswerError;
 pub const Diagnostic = d.Diagnostic;
-pub const ErrorCode = d.ErrorCode;
 pub const Failure = d.Failure;
 pub const Row = result.Row;
 pub const Backend = t.Backend;
@@ -24,6 +24,7 @@ pub const Settings = t.Settings;
 pub const Record = t.Record;
 pub const Function = t.Function;
 pub const Call = calls.Call;
+pub const General = g.General;
 pub const QuestionType = q.QuestionType;
 pub const EntryQuestion = q.EntryQuestion;
 pub const NamedQuestion = q.NamedQuestion;
@@ -52,27 +53,26 @@ pub const LabelDetail = r.LabelDetail;
 pub const LevelDetail = r.LevelDetail;
 pub const RecognizeDetail = r.RecognizeDetail;
 pub const RelationDetail = r.RelationDetail;
+/// Stops every call of each client opened with it, from any thread.
 pub const Cancel = struct {
-    handle: ?*c.thinkthen_cancel,
+    watch: ?*g.Watch,
     pub fn init(diag: ?*Diagnostic) Error!Cancel {
         d.clear(diag);
-        try d.ready(diag);
-        var handle: ?*c.thinkthen_cancel = null;
-        var err = d.emptyError();
-        try d.check(native.function("thinkthen_cancel_new")(&handle, &err), &err, diag);
-        return .{ .handle = handle };
+        return .{ .watch = try g.Watch.create() };
     }
+    /// Stop every call of each client opened with this token, now and later.
     pub fn cancel(self: *const Cancel) void {
-        native.function("thinkthen_cancel_request")(self.handle);
+        if (self.watch) |watch| watch.cancel();
     }
+    /// Drop this hold on the token. Clients and calls keep their own.
     pub fn deinit(self: *Cancel) void {
-        native.function("thinkthen_cancel_free")(self.handle);
-        self.handle = null;
+        if (self.watch) |watch| watch.release();
+        self.watch = null;
     }
 };
 /// Reported provider tokens; null means overflow, unknown attempts remain separate.
 pub const TokenUsage = struct {
-    reported: ?u64,
+    reported: ?u64 = null,
     unknown_attempts: u64,
 };
 /// A copied cumulative snapshot; active work may still incur more usage.
@@ -89,6 +89,8 @@ pub const Usage = struct {
 };
 pub const Client = struct {
     handle: ?*c.thinkthen_client,
+    watch: ?*g.Watch = null,
+    /// Open a client. Settings left null keep the library's defaults and environment.
     pub fn init(settings: Settings, diag: ?*Diagnostic) (d.FailureError || error{OutOfMemory})!Client {
         d.clear(diag);
         try d.ready(diag);
@@ -96,40 +98,45 @@ pub const Client = struct {
         var buffer: [1024]u8 = undefined;
         var fallback: std.heap.BufferFirstAllocator = .init(&buffer, std.heap.page_allocator);
         const a = fallback.allocator();
-        // The engine admits the environment's backend name, so an unknown name fails as usage.backend.
-        const backend: ?[]const u8 = if (settings.backend) |value| @tagName(value) else if (std.c.getenv("THINKTHEN_BACKEND")) |name| std.mem.span(name) else null;
-        const encoded = try std.json.Stringify.valueAlloc(a, .{ .backend = backend, .model = settings.model, .url = settings.url, .batch = settings.batch, .max_requests = settings.max_requests, .retry = settings.retry }, .{ .emit_null_optional_fields = false });
-        defer a.free(encoded);
-        var builder: ?*c.thinkthen_settings = null;
-        var err = d.emptyError();
-        try d.check(native.function("thinkthen_settings_from_json")(@ptrCast(encoded.ptr), encoded.len, &builder, &err), &err, diag);
-        defer native.function("thinkthen_settings_free")(builder);
-        if (settings.api_key) |key| {
-            const bytes: [*]const u8 = @ptrCast(key.pointer);
-            try d.check(native.function("thinkthen_settings_set_api_key")(builder, bytes, key.length, &err), &err, diag);
+        const key: ?[]const u8 = if (settings.api_key) |value| @as([*]const u8, @ptrCast(value.pointer))[0..value.length] else null;
+        const options = .{ .language = "zig", .offsets = "utf8", .settings = .{ .backend = settings.backend, .model = settings.model, .url = settings.url, .api_key = key, .batch = settings.batch, .max_requests = settings.max_requests, .retry = settings.retry } };
+        const encoded = try std.json.Stringify.valueAlloc(a, options, .{ .emit_null_optional_fields = false });
+        defer {
+            std.crypto.secureZero(u8, encoded);
+            a.free(encoded);
         }
-        if (settings.cancel) |stop| try d.check(native.function("thinkthen_settings_set_cancel")(builder, stop.handle, &err), &err, diag);
         var handle: ?*c.thinkthen_client = null;
-        try d.check(native.function("thinkthen_client_open")(builder, &handle, &err), &err, diag);
-        return .{ .handle = handle };
+        var err: c.thinkthen_buffer = .{};
+        if (native.function("thinkthen_general_client_open")(encoded.ptr, encoded.len, &handle, &err) != c.THINKTHEN_OK) return d.raise(&err, diag);
+        return .{ .handle = handle, .watch = if (settings.cancel) |stop| if (stop.watch) |watch| watch.retain() else null else null };
+    }
+    /// Run any operation from its request JSON, such as `{"operation":"describe"}`,
+    /// and read each result as JSON with `next`. Records go in the request.
+    pub fn call(self: *const Client, request: []const u8, diag: ?*Diagnostic) Error!General {
+        d.clear(diag);
+        if (self.handle == null) return d.layer("usage.closed", diag);
+        return .{ .stream = try g.Stream.open(self.handle, self.watch, request, diag) };
     }
     pub fn usage(self: *const Client, diag: ?*Diagnostic) Error!Usage {
-        d.clear(diag);
-        var out: c.thinkthen_usage = .{ .struct_size = @sizeOf(c.thinkthen_usage) };
-        var err = d.emptyError();
-        try d.check(native.function("thinkthen_client_usage_values")(self.handle, &out, &err), &err, diag);
-        return .{ .attempts = out.attempts, .responses = out.responses, .status_retries = out.status_retries, .connection_retries = out.connection_retries, .request_body_bytes = out.request_body_bytes, .active_attempts = out.active_attempts, .active_calls = out.active_calls, .input_tokens = .{ .reported = if (out.input_tokens.reported_known) out.input_tokens.reported else null, .unknown_attempts = out.input_tokens.unknown_attempts }, .output_tokens = .{ .reported = if (out.output_tokens.reported_known) out.output_tokens.reported else null, .unknown_attempts = out.output_tokens.unknown_attempts } };
+        var general = try self.call("{\"operation\":\"usage\"}", diag);
+        defer general.deinit();
+        const bytes = try general.next(diag) orelse return d.incompatible(diag);
+        var buffer: [4096]u8 = undefined;
+        var fixed: std.heap.FixedBufferAllocator = .init(&buffer);
+        return std.json.parseFromSliceLeaky(Usage, fixed.allocator(), bytes, .{ .ignore_unknown_fields = true }) catch return d.incompatible(diag);
     }
     pub fn deinit(self: *Client) void {
         if (self.handle) |handle| native.function("thinkthen_client_free")(handle);
+        if (self.watch) |watch| watch.release();
         self.handle = null;
+        self.watch = null;
     }
     fn one(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
         const T = calls.singleType(@TypeOf(record));
         const item: T = record;
-        var call = try calls.open(self.handle, arena, question, &[_]T{item}, diag);
-        defer call.deinit();
-        const row = (try call.nextInto(arena, diag)) orelse return error.Internal;
+        var stream = try calls.open(self.handle, self.watch, arena, question, &[_]T{item}, diag);
+        defer stream.deinit();
+        const row = (try stream.nextInto(arena, diag)) orelse return error.Internal;
         if (row.status == .failed) {
             if (diag) |target| {
                 target.set(row.failure.?);
@@ -173,42 +180,42 @@ pub const Client = struct {
     }
     pub fn decideAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .decide) @compileError("decideAll requires a decide question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn chooseAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .choose) @compileError("chooseAll requires a choose question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn tagAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .tag) @compileError("tagAll requires a tag question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn scoreAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .score) @compileError("scoreAll requires a score question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn findAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .find) @compileError("findAll requires a find question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn recognizeAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .recognize) @compileError("recognizeAll requires a recognize question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn relateAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .relate) @compileError("relateAll requires a relate question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn annotateAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .annotate) @compileError("annotateAll requires a annotate question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn filter(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .filter) @compileError("filter requires a filter question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
     pub fn rank(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
         if (@TypeOf(question).function != .rank) @compileError("rank requires a rank question");
-        return calls.open(self.handle, allocator, question, records, diag);
+        return calls.open(self.handle, self.watch, allocator, question, records, diag);
     }
 };

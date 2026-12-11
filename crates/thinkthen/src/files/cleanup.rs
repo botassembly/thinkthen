@@ -1,12 +1,16 @@
 //! Register operation-owned paths before they become visible to forced cleanup.
 
+#[cfg(feature = "command")]
 use crate::{Cancel, Error, ErrorKind};
 use std::collections::BTreeSet;
+#[cfg(feature = "command")]
 use std::fs::{self, File};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
-use tempfile::{NamedTempFile, PersistError};
+use tempfile::NamedTempFile;
+#[cfg(feature = "command")]
+use tempfile::PersistError;
 
 #[derive(Default)]
 struct Paths {
@@ -31,6 +35,7 @@ fn paths() -> MutexGuard<'static, Paths> {
 ///
 /// # Errors
 /// Returns the first removal error after attempting every owned path.
+#[cfg(feature = "command")]
 pub(crate) fn force_cleanup() -> Result<(), Error> {
     let mut paths = paths();
     paths.stopped = true;
@@ -50,10 +55,11 @@ pub(crate) fn force_cleanup() -> Result<(), Error> {
     })
 }
 
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct TemporaryPaths(Vec<PathBuf>);
 
 impl TemporaryPaths {
+    #[cfg(feature = "command")]
     pub(crate) fn remove_lock(&mut self, path: &Path) {
         let mut registry = paths();
         // Keep unregistering and unlinking together: a new cooperating writer
@@ -86,6 +92,7 @@ impl TemporaryPaths {
         Ok(file)
     }
 
+    #[cfg(feature = "command")]
     pub(crate) fn output(
         &mut self,
         parent: &Path,
@@ -109,6 +116,7 @@ impl TemporaryPaths {
         Ok(file)
     }
 
+    #[cfg(feature = "command")]
     fn backup(&mut self, file: NamedTempFile, path: &Path) -> io::Result<File> {
         let mut registry = paths();
         active(&registry)?;
@@ -118,6 +126,7 @@ impl TemporaryPaths {
         Ok(file)
     }
 
+    #[cfg(feature = "command")]
     pub(crate) fn lock(
         &mut self,
         path: &Path,
@@ -154,6 +163,7 @@ fn active(paths: &Paths) -> io::Result<()> {
 
 // A backup remains provisional through the last source and cancellation checks.
 // Ordinary failures retain it; cancellation also removes it from forced cleanup.
+#[cfg(feature = "command")]
 pub(crate) struct Backup {
     pub(crate) path: PathBuf,
     paths: TemporaryPaths,
@@ -161,6 +171,7 @@ pub(crate) struct Backup {
     provisional: bool,
 }
 
+#[cfg(feature = "command")]
 impl Backup {
     pub(crate) fn publish(file: NamedTempFile, path: PathBuf, cancel: &Cancel) -> io::Result<Self> {
         let mut paths = TemporaryPaths::default();
@@ -193,6 +204,7 @@ impl Backup {
     }
 }
 
+#[cfg(feature = "command")]
 impl Drop for Backup {
     fn drop(&mut self) {
         if self.provisional && self.cancel.is_cancelled() {

@@ -315,7 +315,7 @@ A line answers, no line answers, not sure, and failed:
 
 The field table describes this state. Actual captured responses are shown in the [JSON reference](https://thinkthen.dev/reference/json-output/).
 
-The answer is an object with `text`, `start` and `end`, or `null` when no line answers. `start` and `end` count characters from 0 in the text that was judged, and `end` is one past the last character. A library changes them to the unit its own strings use, and changes them back when it saves a row.
+The answer is an object with `text`, `start` and `end`, or `null` when no line answers. `start` and `end` count characters from 0 in the text that was judged, and `end` is one past the last character. A library changes them to the unit its own strings use, and changes them back when it saves a row. A library that opens its client with another unit gets such a row with `saved`, the same row in characters, and saves that; an annotation entry whose positions moved carries its own `saved`.
 
 `"answer": null` with `"status": "answered"` means ThinkThen looked and no line answers. It is the only `null` answer in the contract. A row with no `answer` key at all is not sure or failed. Keep the two apart when you decode.
 
@@ -536,9 +536,5 @@ Two groupings let a library sort rows by meaning:
 
 - There is no answer when `status` is not `"answered"`. That covers not sure and failed.
 - Something went wrong only when `status` is `"failed"`. Not sure is a result and not an error.
-
-## Upgrading from 0.1
-
-The [published 0.1.2 source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip) uses call envelopes with `value`, `facts` and `details`. The current row schema replaces that envelope with per-record `function`, `status` and an answer only when answered. Do not load an old call envelope as a current saved row; preserve its original inputs and regenerate rows through the current API. The `yes_means`/`no_means` request keys replace `true`/`false`.
 
 ---

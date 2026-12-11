@@ -130,7 +130,7 @@ public final class ConformanceCases {
         }
         for (var malformed : ConsumerCases.JSON.readTree(Files.readString(directory.resolve("malformed.json")))) {
             try { Toolbox.fromJson(malformed.asText()); throw new AssertionError("Accepted malformed saved toolbox"); }
-            catch (ThinkThenException error) { ConsumerCases.check(error.code() == ErrorCode.USAGE_QUESTION,"saved admission code"); }
+            catch (ThinkThenException error) { ConsumerCases.check(error.code().equals("usage.question"),"saved admission code"); }
         }
     }
     private static void admissionCases(Path directory) throws Exception {
@@ -163,7 +163,7 @@ public final class ConformanceCases {
             }
             try { Toolbox.fromJson(input.toString()); throw new AssertionError("Accepted admission case: " + name); }
             catch (ThinkThenException error) {
-                ConsumerCases.equal(error.code().wireName(), sample.get("code").asText(), "admission code: " + name);
+                ConsumerCases.equal(error.code(), sample.get("code").asText(), "admission code: " + name);
                 ConsumerCases.equal(error.getMessage(), expected, "admission message: " + name);
                 ConsumerCases.check(!error.getMessage().contains("secret-placeholder"), "admission leaked a secret: " + name);
             }
@@ -171,6 +171,57 @@ public final class ConformanceCases {
             count++;
         }
         ConsumerCases.check(count > 0, "No Java admission cases classified");
+    }
+    /** Saved words in the other order from the shared toolbox's billing, shipping. */
+    enum Reversed { shipping, billing }
+    /** Each case the core and a layer both refuse gives the core's code and words. */
+    private static void layerRefusalCases(Path directory) throws Exception {
+        var fixture = ConsumerCases.JSON.readTree(Files.readString(directory.resolve("public-contract/layer-refusals.json")));
+        var toolbox = Toolbox.fromDefinitions(fixture.get("toolbox").toString());
+        var questions = AnnotationQuestions.builder().put("topic",ChooseQuestion.of("Which topic?",List.of("billing","shipping"))).build();
+        Annotations answers;
+        try (var client = ThinkThen.builder().backend(Backend.STUB).build()) { answers = client.annotate(questions,"Bill me").answer(); }
+        int count = 0;
+        for (var sample : fixture.get("cases")) {
+            String name = sample.get("name").asText();
+            var select = sample.path("select");
+            String entry = sample.path("entry").asText();
+            Runnable refused = switch (sample.get("boundary").asText() + ":" + sample.path("site").asText() + select.path("function").asText()) {
+                case "toolbox:decide" -> () -> toolbox.decide(select.get("name").asText());
+                case "toolbox:choose" -> null;
+                case "layer:form_name", "layer:form_function" -> () -> answers.decide(entry);
+                case "layer:saved_domain" -> () -> answers.choose("topic",Reversed.class);
+                case "layer:answer_label", "layer:nonfinite_threshold" -> null;
+                case "saved:filter" -> () -> Toolbox.fromJson(saved(sample.get("toolbox"))).filter(select.get("name").asText());
+                default -> throw new AssertionError("Unclassified layer refusal: " + name);
+            };
+            if (refused == null) {
+                String reason = select.has("labels")
+                    ? "Java's toolbox selectors give string-domain questions; no selector takes an enum, so saved choices are never compared with one"
+                    : sample.path("site").asText().equals("nonfinite_threshold")
+                    ? "only Zig names this site, for a bar its JSON writer cannot carry"
+                    : "Java reads answer words through the question's own domain, which the library already checked, so no word can fall outside it";
+                System.out.println("Java layer refusal: " + name + ": not applicable: " + reason);
+                count++;
+                continue;
+            }
+            try { refused.run(); throw new AssertionError("Accepted layer refusal case: " + name); }
+            catch (ThinkThenException error) {
+                ConsumerCases.equal(error.code(), sample.get("code").asText(), "layer refusal code: " + name);
+                String message = sample.has("messages") ? sample.get("messages").get("java").asText() : sample.get("message").asText();
+                ConsumerCases.equal(error.getMessage(), message, "layer refusal message: " + name);
+            }
+            System.out.println("Java layer refusal: " + name);
+            count++;
+        }
+        ConsumerCases.equal(count, fixture.get("cases").size(), "every layer refusal case classified");
+    }
+    /** The saved entries form of named question definitions, as a saved toolbox holds them. */
+    private static String saved(JsonNode definitions) {
+        var saved = ConsumerCases.JSON.createObjectNode();
+        var entries = saved.putObject("entries");
+        definitions.properties().forEach(entry -> entries.putObject(entry.getKey()).set("question",entry.getValue()));
+        return saved.toString();
     }
     private static boolean ValuesEqual(String left, String right) throws Exception { return ConsumerCases.JSON.readTree(left).equals(ConsumerCases.JSON.readTree(right)); }
     // Feature: the asynchronous public facade preserves the shared named evidence case.
@@ -198,12 +249,66 @@ public final class ConformanceCases {
         }
     }
 
+    // Feature: a filter over records made one at a time frees each declined record once the call has
+    // settled it, so it holds only the records in flight and the failed ones.
+    static int sourceCases(Path directory,JsonNode manifest) throws Exception {
+        int count = 0;
+        for (var backend : manifest.get("backends")) for (var name : manifest.get("source_cases")) {
+            var file = directory.resolve(name.asText());
+            var sample = ConsumerCases.JSON.readTree(file.toFile());
+            var source = sample.get("source");
+            var expected = sample.get("expected");
+            var made = new java.util.ArrayList<java.lang.ref.WeakReference<String>>();
+            int[] peak = {0};
+            Stream<String> records = java.util.stream.IntStream.rangeClosed(1,source.get("count").intValue()).mapToObj(n -> {
+                peak[0] = Math.max(peak[0],alive(made));
+                String text = source.has("empty_every") && n % source.get("empty_every").intValue() == source.get("empty_from").intValue() ? new String()
+                    : source.get(n % 2 == 1 ? "odd" : "even").asText().replace("{n}",Integer.toString(n));
+                made.add(new java.lang.ref.WeakReference<>(text));
+                return text;
+            });
+            int kept = 0;
+            List<Long> failed = List.of();
+            try (var fixture = new BackendFixture(file.toString());
+                 var client = ThinkThen.builder().backend(Backend.valueOf(backend.asText().toUpperCase(java.util.Locale.ROOT))).url(URI.create(fixture.base())).apiKey("synthetic-key")
+                     .model(manifest.get("client").get("model").asText()).batch(sample.get("client").get("batch").intValue()).retry(RetryPolicy.builder().maxRetries(0).build()).build();
+                 var rows = client.filter(sample.get("request").get("question").get("question").asText(),records)) {
+                var iterator = rows.iterator();
+                while (iterator.hasNext()) {
+                    ConsumerCases.check(iterator.next().startsWith("keep"),"a declined record was kept");
+                    kept++;
+                    peak[0] = Math.max(peak[0],alive(made));
+                }
+            } catch (FailedException error) {
+                ConsumerCases.equal(error.code(),expected.path("error").asText(),"source case error");
+                failed = error.rows().stream().map(Row::position).toList();
+                for (var row : error.rows()) ConsumerCases.equal(row.item(),expected.get("failed_item").asText(),"failed row " + row.position() + " record");
+            }
+            var wanted = new java.util.ArrayList<Long>();
+            for (var at : expected.get("failed")) wanted.add(at.asLong());
+            ConsumerCases.equal(kept,expected.get("kept").intValue(),"source case kept records");
+            ConsumerCases.equal(failed,wanted,"source case failed positions");
+            ConsumerCases.check(peak[0] <= expected.get("max_held").intValue(),"source case held " + peak[0] + " records at once");
+            ConsumerCases.equal(alive(made),expected.get("held_after").intValue(),"source case records held after the call");
+            System.out.println("Java source case " + name.asText() + " on " + backend.asText() + ": at most " + peak[0] + " held");
+            count++;
+        }
+        return count;
+    }
+    /** How many of the records are still alive after a collection. */
+    private static int alive(List<java.lang.ref.WeakReference<String>> made) {
+        System.gc();
+        int alive = 0;
+        for (var record : made) if (record.get() != null) alive++;
+        return alive;
+    }
+
     public static void main(String[] args) throws Exception {
         if (args[0].equals("abi")) {
             boolean accept = Boolean.parseBoolean(args[1]);
             try (var client = ThinkThen.builder().backend(Backend.STUB).build()) {
                 ConsumerCases.check(accept,"Accepted incompatible ABI"); client.decide("Ready?","alpha");
-            } catch (ThinkThenException error) { ConsumerCases.check(!accept && error.code() == ErrorCode.USAGE_ABI,"ABI refusal"); }
+            } catch (ThinkThenException error) { ConsumerCases.check(!accept && error.code().equals("usage.abi"),"ABI refusal"); }
             return;
         }
         if (args.length == 2 && args[1].equals("--entry-forms")) {
@@ -218,6 +323,7 @@ public final class ConformanceCases {
             return;
         }
         admissionCases(Path.of(args[0]).getParent());
+        layerRefusalCases(Path.of(args[0]).getParent());
         Path directory = Path.of(args[0]); savedToolbox(directory.getParent().resolve("toolbox")); var manifest = ConsumerCases.JSON.readTree(directory.resolve("manifest.json").toFile()); int count=0; int notApplicable=0;
         for (var backend : manifest.get("backends")) for (var name : manifest.get("cases")) {
             var file = directory.resolve(name.asText()); var sample = ConsumerCases.JSON.readTree(file.toFile());
@@ -249,12 +355,12 @@ public final class ConformanceCases {
                     }
                 } catch (ThinkThenException error) {
                     ConsumerCases.check(values.isEmpty(), "Admission returned rows");
-                    var failure = (ObjectNode) error(error.code().wireName());
+                    var failure = (ObjectNode) error(error.code());
                     error.httpStatus().ifPresent(status -> failure.put("http_status",status));
                     actual = failure;
                 } catch (java.util.concurrent.CancellationException error) {
                     ConsumerCases.check(cancelled && values.isEmpty(), "Unexpected cancellation or cancelled rows");
-                    ConsumerCases.check(error.getCause() instanceof ThinkThenException cause && cause.code() == ErrorCode.LOCAL_CANCELLED, "Cancellation lost its engine code");
+                    ConsumerCases.check(error.getCause() instanceof ThinkThenException cause && cause.code().equals("local.cancelled"), "Cancellation lost its engine code");
                     actual = error("local.cancelled");
                 } finally { Thread.interrupted(); }
                 ConsumerCases.equal(ConsumerCases.JSON.readTree(ConsumerCases.JSON.writeValueAsBytes(actual)),expected(sample),"canonical "+backend.asText()+"/"+name.asText());
@@ -262,6 +368,7 @@ public final class ConformanceCases {
             }
         }
         asyncCase(directory,manifest);
+        count += sourceCases(directory,manifest);
         ConsumerCases.check(count>0,"No Java canonical cases");
         System.out.println("Java public typed API: "+count+" canonical backend cases passed; "+notApplicable+" not applicable");
     }

@@ -153,7 +153,14 @@ pub(crate) fn project(value: &mut AnyRow, text: &str, unit: OffsetUnit) {
 pub(crate) fn project_entry(value: &mut AnnotationEntry, text: &str, unit: OffsetUnit) {
     entry(value, &mut projection(text, unit));
 }
-#[cfg(feature = "native")]
+/// Whether any span of `value` counts differently in the caller's unit than in characters.
+pub(crate) fn moved(value: &mut AnyRow) -> bool {
+    let mut moved = false;
+    row(value, &mut |start, end| {
+        moved |= start.host != start.canonical || end.host != end.canonical;
+    });
+    moved
+}
 pub(crate) fn host(value: &mut AnyRow) -> Vec<(usize, usize)> {
     let mut canonical = Vec::new();
     row(value, &mut |start, end| {
@@ -162,34 +169,6 @@ pub(crate) fn host(value: &mut AnyRow) -> Vec<(usize, usize)> {
         end.canonical = end.host;
     });
     canonical
-}
-#[cfg(feature = "native")]
-pub(crate) fn host_entry(value: &mut AnnotationEntry) {
-    entry(value, &mut |start, end| {
-        start.canonical = start.host;
-        end.canonical = end.host;
-    });
-}
-#[cfg(feature = "native")]
-pub(crate) fn restore(
-    value: &mut AnyRow,
-    canonical: &[(usize, usize)],
-) -> Result<(), super::Error> {
-    let mut positions = canonical.iter();
-    let mut complete = true;
-    row(value, &mut |start, end| {
-        if let Some(&(a, b)) = positions.next() {
-            start.canonical = a;
-            end.canonical = b;
-        } else {
-            complete = false;
-        }
-    });
-    if complete && positions.next().is_none() {
-        Ok(())
-    } else {
-        Err(super::mismatch())
-    }
 }
 
 pub(crate) fn project_form(

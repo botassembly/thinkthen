@@ -10,15 +10,15 @@ internal class Domain<E : Any>(values: List<E>) {
     init {
         // This adapter supports language strings and enum constants, never mutable caller label objects.
         if (values.any { it !is String && it !is Enum<*> })
-            throw UsageException(ErrorCode.USAGE_ARGUMENT, "Choices must be strings or enum constants")
+            throw layerError("usage.argument")
     }
     val values: List<E> = immutableList(values)
     val words: List<String> = immutableList(values.map { it.toString() })
     fun read(word: String): E = values.getOrNull(words.indexOf(word))
-        ?: throw UsageException(ErrorCode.USAGE_ARGUMENT, "Unknown choice $word; expected $words")
+        ?: throw siteError("usage.question", "answer_label")
     fun word(value: E): String = words[values.indexOf(value)]
     companion object {
         fun <E : Any> enums(type: KClass<E>): Domain<E> = Domain(type.java.enumConstants?.toList()
-            ?: throw UsageException(ErrorCode.USAGE_ARGUMENT, "${type.simpleName} must be an enum"))
+            ?: throw layerError("usage.argument"))
     }
 }

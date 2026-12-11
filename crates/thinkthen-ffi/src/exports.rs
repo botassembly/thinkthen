@@ -14,9 +14,7 @@ use std::{
     sync::OnceLock,
 };
 use thinkthen::{
-    Code, Error, OffsetUnit, Request, Settings,
-    native::{self, Event},
-    records::Record,
+    Code, Error, OffsetUnit, OperationCall, Request, RowEvent as Event, layer, records::Record,
 };
 /// Success: the function did what it says, or wrote the next row.
 pub const THINKTHEN_OK: i32 = 0;
@@ -48,7 +46,7 @@ pub(crate) unsafe fn operation(
             HostError::clear(error, size);
         }
     }
-    match guarded(run).unwrap_or_else(|_| Err(native::internal_error())) {
+    match guarded(run).unwrap_or_else(|_| Err(layer::internal_error())) {
         Ok(status) => status,
         Err(failure) => {
             if let Some(size) = size {
@@ -61,19 +59,6 @@ pub(crate) unsafe fn operation(
         }
     }
 }
-/// Fill error with the shared usage.settings error, for a binding that cannot convert its own
-/// settings.
-///
-/// Returns -THINKTHEN_CODE_USAGE_SETTINGS.
-/// # Safety
-/// Any thread may call this. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a
-/// negative return it holds the code and message; passing it again frees what it held, so a
-/// reused error leaks nothing. Free it with thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_settings_conversion_error(error: *mut HostError) -> i32 {
-    /* SAFETY: the caller lends the sized error slot until return. */
-    unsafe { operation(error, || Err(native::settings_conversion_error())) }
-}
 /// Fill error with the shared usage.question error, for a binding that cannot convert its own
 /// question.
 ///
@@ -85,19 +70,7 @@ pub unsafe extern "C" fn thinkthen_settings_conversion_error(error: *mut HostErr
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn thinkthen_question_conversion_error(error: *mut HostError) -> i32 {
     /* SAFETY: the caller lends the sized error slot until return. */
-    unsafe { operation(error, || Err(native::question_conversion_error())) }
-}
-/// Fill error with the shared local.cancelled error, for a binding that stops a call itself.
-///
-/// Returns -THINKTHEN_CODE_LOCAL_CANCELLED.
-/// # Safety
-/// Any thread may call this. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a
-/// negative return it holds the code and message; passing it again frees what it held, so a
-/// reused error leaks nothing. Free it with thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_cancelled_error(error: *mut HostError) -> i32 {
-    /* SAFETY: the caller lends the sized error slot until return. */
-    unsafe { operation(error, || Err(native::cancelled_error())) }
+    unsafe { operation(error, || Err(layer::question_conversion_error())) }
 }
 /// Return the loaded library's binary interface version.
 ///
@@ -107,7 +80,16 @@ pub unsafe extern "C" fn thinkthen_cancelled_error(error: *mut HostError) -> i32
 pub extern "C" fn thinkthen_abi_version() -> u32 {
     thinkthen::ABI_VERSION
 }
-/// Return the loaded library's version, such as "0.2.0".
+/// Return 1 when a library with binary interface actual serves a caller built for required, and
+/// 0 when not.
+///
+/// The major versions must match, and actual's minor must be at least required's. Any thread
+/// may call this.
+#[unsafe(no_mangle)]
+pub extern "C" fn thinkthen_abi_compatible(required: u32, actual: u32) -> u8 {
+    u8::from(layer::check_version(required, actual).is_ok())
+}
+/// Return the loaded library's version, the X.Y.Z of its release.
 ///
 /// The string is NUL-terminated and lasts for the whole process; never free it. Compare it with
 /// THINKTHEN_VERSION. Any thread may call this.
@@ -130,6 +112,29 @@ pub extern "C" fn thinkthen_code_name(value: i32) -> *const c_char {
 #[unsafe(no_mangle)]
 pub extern "C" fn thinkthen_code_family(value: i32) -> *const c_char {
     code_metadata(value).map_or(ptr::null(), |(_, _, family)| family.as_ptr())
+}
+/// Return what a caller does about a code, its class: "usage", "setup", "backend", "record",
+/// "cancelled" or "internal", or NULL for an unknown code or 0.
+///
+/// value may be positive or negative. Every code has exactly one class. The string is
+/// NUL-terminated and lasts for the whole process; never free it. Any thread may call this.
+#[unsafe(no_mangle)]
+pub extern "C" fn thinkthen_code_class(value: i32) -> *const c_char {
+    let Some(code) = Code::ALL
+        .iter()
+        .find(|code| Some(code.abi()) == value.checked_abs())
+    else {
+        return ptr::null();
+    };
+    match code.class() {
+        thinkthen::Class::Usage => c"usage".as_ptr(),
+        thinkthen::Class::Setup => c"setup".as_ptr(),
+        thinkthen::Class::Backend => c"backend".as_ptr(),
+        thinkthen::Class::Record => c"record".as_ptr(),
+        thinkthen::Class::Cancelled => c"cancelled".as_ptr(),
+        thinkthen::Class::Internal => c"internal".as_ptr(),
+        _ => ptr::null(),
+    }
 }
 fn code_metadata(value: i32) -> Option<&'static (i32, std::ffi::CString, std::ffi::CString)> {
     let value = value.checked_abs()?;
@@ -178,146 +183,32 @@ pub unsafe extern "C" fn thinkthen_client_open(
             let stop = settings.as_ref().and_then(|settings| settings.1.clone());
             let settings = match settings.as_ref() {
                 Some(settings) => settings.0.clone(),
-                None => native::environment_settings(|name| std::env::var(name).ok())?,
+                None => layer::environment_settings(|name| std::env::var(name).ok())?,
             };
             let engine = crate::engine(settings)?;
             let engine = match stop {
                 Some(stop) => engine.cancel(stop),
                 None => engine,
             };
-            out.write(Box::into_raw(Box::new(ClientHandle(engine))));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Open a client on one backend with every other setting at its default.
-///
-/// This is the shortcut for thinkthen_settings_new, thinkthen_settings_set_backend,
-/// thinkthen_client_open and thinkthen_settings_free. The key comes from the backend's own
-/// environment variable, and the stub backend needs none. Returns THINKTHEN_OK with *out set,
-/// or a negative code with *out set to NULL: -THINKTHEN_CODE_USAGE_BACKEND for an unknown
-/// backend, or -THINKTHEN_CODE_USAGE_KEY_MISSING when the backend needs a key and none is set.
-/// The caller owns *out and frees it with thinkthen_client_free; an old handle in *out is not
-/// freed.
-/// # Safety
-/// Any thread may call this. out is writable. error is NULL or initialized with
-/// THINKTHEN_ERROR_INIT. On a negative return it holds the code and message; passing it again
-/// frees what it held, so a reused error leaks nothing. Free it with thinkthen_error_free after
-/// its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_client_open_backend(
-    backend: u32,
-    out: *mut *mut ClientHandle,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the caller lends an exclusive output slot. */
-    unsafe {
-        operation(error, || {
-            out.write(ptr::null_mut());
-            let backend = thinkthen::BackendName::from_abi(backend)
-                .ok_or_else(|| native::argument_error(Code::UsageBackend))?;
-            let engine = crate::engine(Settings::default().with_backend(backend))?;
-            out.write(Box::into_raw(Box::new(ClientHandle(engine))));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Open a client from settings JSON.
-///
-/// Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL: a usage code
-/// for settings that are not valid, -THINKTHEN_CODE_USAGE_KEY_MISSING when the backend needs a
-/// key and none is set, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. The caller
-/// owns *out and frees it with thinkthen_client_free; an old handle in *out is not freed.
-/// # Safety
-/// Any thread may call this. settings points to len readable bytes, or to a NUL-terminated
-/// string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable.
-/// error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the
-/// code and message; passing it again frees what it held, so a reused error leaks nothing. Free
-/// it with thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_client_open_json(
-    settings: *const u8,
-    len: usize,
-    out: *mut *mut ClientHandle,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: inputs are counted readable bytes and outputs are exclusive slots. */
-    unsafe {
-        operation(error, || {
-            out.write(ptr::null_mut());
-            let settings = Settings::from_json(text(settings, len)?)?;
-            let engine = crate::engine(settings)?;
-            out.write(Box::into_raw(Box::new(ClientHandle(engine))));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Copy cumulative client usage into an independently owned JSON buffer.
-///
-/// The snapshot remains valid after the client is freed. Active attempts are
-/// unresolved; this is client-wide accounting, not SQL statement accounting.
-/// Free the returned bytes with thinkthen_buffer_free.
-/// # Safety
-/// client is live, out is writable and empty, and error is NULL or initialized.
-/// No thread may free client until this function returns.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_client_usage(
-    client: *const ClientHandle,
-    out: *mut Buffer,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the caller lends a live client and exclusive output slots. */
-    unsafe {
-        operation(error, || {
-            out.write(Buffer::default());
-            let client = client
-                .as_ref()
-                .ok_or_else(|| native::argument_error(Code::UsageAbi))?;
-            let text =
-                serde_json::to_string(&client.0.usage()).map_err(|_| native::internal_error())?;
-            out.write(Buffer::new(text));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Wait for owned calls to settle and copy final cumulative client usage.
-///
-/// First stop admitting calls and cancel/free every owned unfinished call.
-/// Unlike thinkthen_client_usage, this waits for their engine workers to end.
-/// The returned JSON has the same independently owned format.
-/// # Safety
-/// client is live; no thread opens new calls or frees it during this function.
-/// out is writable and empty, and error is NULL or initialized.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_client_usage_settled(
-    client: *const ClientHandle,
-    out: *mut Buffer,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the caller lends a live client and exclusive output slots. */
-    unsafe {
-        operation(error, || {
-            out.write(Buffer::default());
-            let client = client
-                .as_ref()
-                .ok_or_else(|| native::argument_error(Code::UsageAbi))?;
-            let text = serde_json::to_string(&client.0.settled_usage())
-                .map_err(|_| native::internal_error())?;
-            out.write(Buffer::new(text));
+            out.write(Box::into_raw(Box::new(ClientHandle::c(engine))));
             Ok(THINKTHEN_OK)
         })
     }
 }
 /// Free a client.
 ///
-/// Free a client. NULL is ignored. Calls opened from it keep running on their own.
+/// Free a client. NULL is ignored. Calls opened from it and not yet freed keep running on
+/// their own. A general call freed while its thread still ran is waited for: this returns once
+/// that thread has ended, which for an audit is its end.
 /// # Safety
 /// Call this once, after every other use of client has returned.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn thinkthen_client_free(client: *mut ClientHandle) {
     if !client.is_null() {
         /* SAFETY: the caller transfers its unique allocation. */
-        drop(unsafe { Box::from_raw(client) });
+        let client = unsafe { Box::from_raw(client) };
+        client.0.join_dropped_calls();
+        drop(client);
     }
 }
 /// The request that asks question, under name when it is not NULL.
@@ -345,9 +236,10 @@ pub(crate) unsafe fn open(
         out.write(ptr::null_mut());
     }
     let offsets = OffsetUnit::from_abi(offsets)
-        .ok_or_else(|| native::argument_error(thinkthen::Code::UsageOffsets))?;
+        .ok_or_else(|| layer::argument_error(thinkthen::Code::UsageOffsets))?;
     /* SAFETY: the client remains live while the engine snapshot is retained. */
-    let call = native::Call::open(&unsafe { live(client) }?.0, request, offsets)?;
+    let client = unsafe { live(client) }?;
+    let call = OperationCall::ask(&client.0, request, None, client.1, offsets)?;
     /* SAFETY: an independent owned call is published into the empty slot. */
     unsafe {
         out.write(Box::into_raw(Box::new(CallHandle::new(call, request))));
@@ -386,39 +278,6 @@ pub unsafe extern "C" fn thinkthen_call_open_question(
         })
     }
 }
-/// Open a call from request JSON, for a host that speaks JSON; question files are never read.
-///
-/// Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL: a usage code
-/// for a request that is not valid, -THINKTHEN_CODE_USAGE_OFFSETS for an unknown offsets unit,
-/// or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. The caller owns *out and frees it
-/// with thinkthen_call_free; an old handle in *out is not freed.
-/// # Safety
-/// Any thread may call this. client is live. request points to len readable bytes, or to a NUL-
-/// terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is
-/// writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
-/// holds the code and message; passing it again frees what it held, so a reused error leaks
-/// nothing. Free it with thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_call_open_json(
-    client: *const ClientHandle,
-    request: *const u8,
-    len: usize,
-    offsets: u32,
-    out: *mut *mut CallHandle,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: counted input and outputs obey their documented extents. */
-    unsafe {
-        operation(error, || {
-            open(
-                client,
-                &Request::from_json(text(request, len)?)?,
-                offsets,
-                out,
-            )
-        })
-    }
-}
 /// Send one text record to a call.
 ///
 /// Send only after thinkthen_call_next returns THINKTHEN_NEEDS_INPUT. Returns THINKTHEN_OK, or
@@ -441,12 +300,10 @@ pub unsafe extern "C" fn thinkthen_call_send_text(
     /* SAFETY: one driver exclusively accesses the cell; cancel uses a separate token. */
     unsafe {
         operation(error, || {
-            let driver = driven(call)?;
-            driver.send(crate::finite::admit_record(
-                data,
-                len,
-                thinkthen::records::RecordKind::Text.abi(),
-            )?)?;
+            send(
+                call,
+                crate::finite::admit_record(data, len, thinkthen::records::RecordKind::Text.abi())?,
+            )?;
 
             Ok(THINKTHEN_OK)
         })
@@ -475,41 +332,7 @@ pub unsafe extern "C" fn thinkthen_call_send_json(
         operation(error, || {
             let record =
                 crate::finite::admit_record(data, len, thinkthen::records::RecordKind::Json.abi())?;
-            let driver = driven(call)?;
-            driver.send(record)?;
-
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-/// Send one UTF-16 text record, in the machine's byte order, to a call.
-///
-/// Send only after thinkthen_call_next returns THINKTHEN_NEEDS_INPUT. Returns THINKTHEN_OK, or
-/// -THINKTHEN_CODE_USAGE_ABI when the call is not waiting for input. Text with an unpaired
-/// surrogate is sent as a record that fails as record.invalid.
-/// # Safety
-/// One thread at a time drives call; thinkthen_call_cancel may run on any thread. data points
-/// to len readable, aligned uint16_t units; it may be NULL when len is 0. error is NULL or
-/// initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and message;
-/// passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_call_send_utf16(
-    call: *mut CallHandle,
-    data: *const u16,
-    len: usize,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the caller lends aligned counted units and an exclusive error slot. */
-    unsafe {
-        operation(error, || {
-            let units = if len == 0 {
-                &[]
-            } else {
-                std::slice::from_raw_parts(data, len)
-            };
-            let driver = driven(call)?;
-            driver.send(Record::from_utf16(units))?;
+            send(call, record)?;
 
             Ok(THINKTHEN_OK)
         })
@@ -533,8 +356,7 @@ pub unsafe extern "C" fn thinkthen_call_send_missing(
     /* SAFETY: only the driver accesses this call cell and output slot. */
     unsafe {
         operation(error, || {
-            let driver = driven(call)?;
-            driver.send(Record::missing())?;
+            send(call, Record::missing())?;
 
             Ok(THINKTHEN_OK)
         })
@@ -558,8 +380,7 @@ pub unsafe extern "C" fn thinkthen_call_send_invalid(
     /* SAFETY: only the driver accesses this call cell and output slot. */
     unsafe {
         operation(error, || {
-            let driver = driven(call)?;
-            driver.send(Record::invalid())?;
+            send(call, Record::invalid())?;
 
             Ok(THINKTHEN_OK)
         })
@@ -606,7 +427,7 @@ pub unsafe extern "C" fn thinkthen_call_next(
             let size = row_size(out)?;
             HostRow::clear(out);
             if live(call)?.filter && live(call)?.c_surface {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
             match next(call)? {
                 Next::Status(status) => Ok(status),
@@ -623,18 +444,23 @@ enum Next {
     Row(Box<thinkthen::AnyRow>),
 }
 // Only the sole driver borrows the call cell; cancellation owns a separate token.
-unsafe fn driven<'a>(call: *const CallHandle) -> Result<&'a mut native::Call, Error> {
+unsafe fn driven<'a>(call: *const CallHandle) -> Result<&'a mut OperationCall, Error> {
     /* SAFETY: only the sole driver accesses this cell of a live call. */
     unsafe { Ok(&mut *live(call)?.call.get()) }
 }
+// Send one record; its row carries it back.
+unsafe fn send(call: *mut CallHandle, record: Record) -> Result<(), Error> {
+    /* SAFETY: only the sole driver accesses the call. */
+    unsafe { driven(call)?.send(record) }
+}
 unsafe fn next(call: *mut CallHandle) -> Result<Next, Error> {
-    /* SAFETY: the sole driver owns the mutable call borrow until the event is copied. */
+    /* SAFETY: the sole driver owns the mutable call borrow until the row is moved out. */
     unsafe {
-        Ok(match driven(call)?.next_event()? {
+        Ok(match driven(call)?.next_row()? {
             Event::NeedsInput => Next::Status(THINKTHEN_NEEDS_INPUT),
             Event::Finished => Next::Status(THINKTHEN_END),
             Event::Row(row) => Next::Row(Box::new(row)),
-            _ => return Err(native::abi_error()),
+            _ => return Err(layer::abi_error()),
         })
     }
 }
@@ -680,42 +506,21 @@ pub unsafe extern "C" fn thinkthen_call_next_kept(
             let size = row_size(row)?;
             HostRow::clear(row);
             if !live(call)?.filter {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
-            if (*live(call)?.kept.get()).finished {
+            if (*live(call)?.kept.get()).finished() {
                 return Ok(THINKTHEN_END);
             }
             loop {
                 match next(call)? {
                     Next::Status(THINKTHEN_END) => {
-                        let state = &mut *live(call)?.kept.get();
-                        state.finished = true;
-                        return match &state.first {
-                            Some((first, position)) => Err(native::records_failed(
-                                first,
-                                state.failures,
-                                state.total,
-                                *position,
-                            )),
-                            None => Ok(THINKTHEN_END),
-                        };
+                        (*live(call)?.kept.get()).finish()?;
+                        return Ok(THINKTHEN_END);
                     }
                     Next::Status(status) => return Ok(status),
                     Next::Row(item) => {
-                        let state = &mut *live(call)?.kept.get();
-                        state.total = item.position();
-                        if let Some(failure) = item.failure() {
-                            state.failures = state.failures.saturating_add(1);
-                            if state.first.is_none() {
-                                state.first = Some((failure.clone(), item.position()));
-                            }
-                            state.failed.push_back(*item);
-                            continue;
-                        }
-                        if matches!(&*item, thinkthen::AnyRow::Filter(item)
-                            if matches!(item.outcome(), thinkthen::Outcome::Answered { answer: true, .. }))
-                        {
-                            publish(*item, size, row, live(call)?.domain.clone())?;
+                        if let Some(item) = (*live(call)?.kept.get()).accept(*item) {
+                            publish(item, size, row, live(call)?.domain.clone())?;
                             return Ok(THINKTHEN_OK);
                         }
                     }
@@ -746,9 +551,9 @@ pub unsafe extern "C" fn thinkthen_call_next_failed(
             HostRow::clear(row);
             let handle = live(call)?;
             if !handle.filter {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
-            match (&mut *handle.kept.get()).failed.pop_front() {
+            match (*handle.kept.get()).take_failed() {
                 Some(item) => {
                     publish(item, size, row, live(call)?.domain.clone())?;
                     Ok(THINKTHEN_OK)

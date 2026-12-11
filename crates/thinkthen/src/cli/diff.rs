@@ -57,7 +57,7 @@ pub(super) fn command() -> Command {
         .after_help("Prints one JSON report. Actual saved-run comparison supports decide/filter, choose and find. Threshold-only comparison supports decide/filter probabilities, never guesses missing winners and never calls a backend. Different question identities require --question-map. Without labels, correctness improvement is unavailable.")
 }
 pub(super) fn run(args: &ArgMatches, cancel: &Cancel) -> Result<u8, Error> {
-    super::audit::offline_options(args, &command())?;
+    super::audit::offline_options(args, &command(), super::audit::OFFLINE_INHERITED)?;
     let options = AuditOptions::default();
     let gold = if args.contains_id("key") {
         Some(super::audit::lines(

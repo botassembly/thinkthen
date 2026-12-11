@@ -1,21 +1,31 @@
 package dev.thinkthen.kotlin.internal
 
-import dev.thinkthen.internal.DriverException
+import dev.thinkthen.internal.GeneralClient
+import dev.thinkthen.internal.NativeError
 import dev.thinkthen.kotlin.*
 import kotlinx.coroutines.CancellationException
 
-/** Preserve shared codes/messages while assigning the host exception family. */
-internal inline fun <T> translateNative(setup: Boolean, operation: () -> T): T = try { operation() }
-catch (error: DriverException) {
-    val native = error.error()
-    val code = ErrorCode.fromWire(native.name())
-    val cause = when {
-        code == ErrorCode.USAGE_KEY_MISSING || code == ErrorCode.USAGE_ABI || (setup && code == ErrorCode.LOCAL_IO) ->
-            SetupException(code, native.message(), native.httpStatus(), error)
-        code.family == ErrorFamily.USAGE -> UsageException(code, native.message(), native.httpStatus(), error)
-        code == ErrorCode.LOCAL_CANCELLED -> ThinkThenException(code, native.message(), native.httpStatus(), error)
-        else -> InternalException(code, native.message(), native.httpStatus(), error)
+/** The language the library words hints for. */
+internal const val LANGUAGE: String = "kotlin"
+
+/** Turn the library's error into Kotlin's exception for its class; a cancelled call is coroutines' [CancellationException]. */
+internal fun NativeError.kotlin(): Exception {
+    val error = RowError(code(), message.orEmpty(), httpStatus())
+    return when (errorClass()) {
+        "usage" -> UsageException(error, this)
+        "setup" -> SetupException(error, this)
+        "backend" -> BackendException(error, this)
+        "record" -> FailedException(error, emptyList())
+        "cancelled" -> CancellationException(error.message, CancelledException(error, this))
+        else -> InternalException(error, this)
     }
-    if (code == ErrorCode.LOCAL_CANCELLED) throw CancellationException(native.message(), cause)
-    throw cause
 }
+
+/** Run a native operation and raise the library's errors as Kotlin's. */
+internal inline fun <T> translateNative(operation: () -> T): T = try { operation() } catch (error: NativeError) { throw error.kotlin() }
+
+/** The library's standard error for one the layer raises itself, such as usage.closed. */
+internal fun layerError(code: String, function: String? = null): Exception = GeneralClient.layerError(code, LANGUAGE, function).kotlin()
+
+/** The library's own error for a case it also refuses, at a site describe lists, with the form entry's name for a form site. */
+internal fun siteError(code: String, site: String, name: String? = null): Exception = GeneralClient.siteError(code, LANGUAGE, site, name).kotlin()

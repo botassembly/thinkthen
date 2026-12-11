@@ -211,8 +211,8 @@ def prepare_cross_build_tools():
 
 
 def prepare():
-    if not os.environ.get('PM_JOB'):
-        raise ValueError('run preparation through pm job')
+    if not os.environ.get('RELAY_JOB_ID'):
+        raise ValueError('run preparation through relay-job')
     if os.name == 'nt':
         native()
         return

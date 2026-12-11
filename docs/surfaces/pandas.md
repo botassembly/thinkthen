@@ -494,7 +494,7 @@ pandas output methods save pandas tables. They do not by themselves produce Thin
 
 ## Async
 
-The eager pandas accessors are synchronous. For the Python async client and stream conversion, see the [Python guide](python.md); it is a separate interface, not an async pandas accessor.
+The eager pandas accessors are synchronous. For the Python async client and stream conversion, see the [Python guide](https://thinkthen.dev/sdks/python/); it is a separate interface, not an async pandas accessor.
 
 ## Saved questions
 
@@ -561,16 +561,3 @@ Calling `stop.cancel()` from another thread cancels the operation and raises `tt
 `tt.Failed` is a `tt.ThinkThenError` and a `tt.NoAnswer`. It retains the failure's `code`, `http_status` and failed `rows`, with the accessor's full details frame attached as `outcomes`. Other call errors keep their classifications. Wire codes such as `record.empty` do not change. A missing table cell does not raise `tt.Unsure` on access: native pandas missing-value rules apply.
 
 With the default `errors="raise"`, the exception names only the first failed record or entry's code and message. It does not summarize every failure. Read `failure.outcomes` for all completed states and error columns.
-
-## Upgrading from 0.1
-
-The baseline is the Python guide's [published Python 0.1.2](https://pypi.org/project/thinkthen/0.1.2/).
-
-| Before | Now |
-| --- | --- |
-| `tt.decide(q, series).value` | Import `thinkthen.pandas`, then `series.thinkthen.decide(q)` |
-| Read a wrapped scalar result for a table call | Read native Series cells; request `details=True` for states |
-| `true=`, `false=`, `options=` | Question objects use `yes_means=`, `no_means=`, `choices=` |
-| Inspect `.facts` on an engine | Pass `client=tt.Client(...)` and read `client.usage` |
-
-Keep `thinkthen[pandas]`; there is no separate pandas package. Missing answers remain missing rather than turning into no. Explicitly route unsure rows, and check every consumed annotate entry.

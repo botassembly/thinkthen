@@ -216,7 +216,7 @@ fn adapter_selection_keeps_explicit_settings_and_rejects_missing_keys() {
         let error = Settings::default()
             .with_backend(BackendName::OpenAi)
             .url(server.base())
-            .engine(|_| value.map(str::to_owned))
+            .engine(move |_| value.map(str::to_owned))
             .unwrap_err();
         assert_eq!(error.code().as_str(), "usage.key-missing");
     }

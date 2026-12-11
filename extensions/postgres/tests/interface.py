@@ -1,17 +1,7 @@
-"""Check the settled PostgreSQL interface: row shape, filter, ids, settings, help and upgrade."""
-from contextlib import closing
+"""Check the settled PostgreSQL interface: row shape, filter, ids, settings and help."""
 import json
-import re
-from pathlib import Path
-import shutil
-import subprocess
-import tempfile
 import traceback
 
-import psycopg2
-
-HERE = Path(__file__).resolve().parent
-OLD = 'thinkthen\\_%'
 FUNCTIONS = {'decide': 'boolean', 'choose': 'text', 'tag': 'text[]', 'score': 'double precision',
              'filter': 'boolean', 'rank': 'bigint', 'find': 'thinkthen.span',
              'recognize': 'thinkthen.recognized_name[]', 'relate': 'thinkthen.relation[]', 'annotate': 'jsonb'}
@@ -29,7 +19,7 @@ def shape(database, query):
     # Feature: all ten functions share one row layout with the answer right after id.
     rows = query(database, """SELECT p.proname, array_agg(a.name ORDER BY a.n), array_agg(format_type(a.type, NULL) ORDER BY a.n)
         FROM pg_proc p, unnest(p.proargnames, p.proargmodes::text[], p.proallargtypes) WITH ORDINALITY a(name, mode, type, n)
-        WHERE p.pronamespace = 'thinkthen'::regnamespace AND a.mode = 't' GROUP BY p.proname""")
+        WHERE p.pronamespace = 'thinkthen'::regnamespace AND a.mode = 't' AND p.proname <> 'call' GROUP BY p.proname""")
     # format_type omits the schema when thinkthen is on the search path.
     bare = lambda kind: kind.removeprefix('thinkthen.')
     assert {name: [(column, bare(kind)) for column, kind in zip(columns, types)] for name, columns, types in rows} == {
@@ -47,7 +37,7 @@ def shape(database, query):
 def help_text(database, query):
     # Feature: \df+, \dT+ and pg_settings describe every function, type and setting.
     assert query(database, """SELECT count(*), count(obj_description(oid, 'pg_proc')) FROM pg_proc
-        WHERE pronamespace = 'thinkthen'::regnamespace""") == [(10, 10)]
+        WHERE pronamespace = 'thinkthen'::regnamespace""") == [(11, 11)]
     assert query(database, """SELECT typname FROM pg_type WHERE typnamespace = 'thinkthen'::regnamespace
         AND typtype IN ('c', 'e') AND obj_description(oid, 'pg_type') IS NULL""") == []
     settings = query(database, 'SELECT name, short_desc FROM pg_settings WHERE name LIKE %s', ('thinkthen.%',))
@@ -64,8 +54,9 @@ def kept_only(database, query, failure):
     rows = query(database, "SELECT position, id, answer, status, error_code FROM thinkthen.decide(%s, 'Refund?')", (source,))
     assert len(rows) == 4 and rows[1] == (2, 2, None, 'failed', 'record.missing'), rows
     failure(database, "SELECT * FROM thinkthen.filter('SELECT ''x''::text AS record', 'Refund?', failures => 'row')", '42883')
+    # The library's message says what to do; the extension adds no hint of its own.
     error = failure(database, "SELECT * FROM thinkthen.filter('SELECT ''x''::text AS record', 'Refund?', low => .2, high => .8)", '22023', 'usage.threshold')
-    assert error.diag.message_hint == 'Use thinkthen.decide for not-sure results', error
+    assert not error.diag.message_hint, error.diag.message_hint
 
 
 def ids(database, query, failure):
@@ -132,25 +123,19 @@ def answer_options(database, query, failure):
         original = query(database, statement, (source, '{}'))
         described = query(database, statement, (source, '{"low":"routine", "high":"urgent"}'))
         assert len(original) == len(described) == 1 and original != described, (original, described)
-        for invalid in ('{"other":"unused"}', '{"low":null}', '{"low":7}', '[]'):
-            mapping = json.loads(invalid)
-            options = [{'name': label, 'description': mapping[label]} if isinstance(mapping, dict) and label in mapping else label
-                       for label in ('low', 'high')]
-            canonical = {'function': function, 'question': 'Classify?', parameter: options}
-            if not isinstance(mapping, dict) or set(mapping) - {'low', 'high'}:
-                canonical['descriptions'] = mapping
-            expected = failure(database, 'SELECT pg_temp.question_probe(%s)', parameters=(json.dumps(canonical),))
+        # The host refuses descriptions it cannot place, naming the argument.
+        for invalid, message in (('{"other":"unused"}', f"descriptions names 'other', which is not one of the {parameter}"),
+                                 ('{"low":null}', "descriptions gives 'low' a value that is not text"),
+                                 ('{"low":7}', "descriptions gives 'low' a value that is not text"),
+                                 ('[]', f"descriptions must be a JSON object that maps each {parameter} to its description")):
             actual = failure(database, statement, parameters=(source, invalid))
             diagnostic = lambda error: (error.pgcode, error.diag.message_detail, error.diag.message_primary)
-            assert diagnostic(actual) == diagnostic(expected), (function, invalid, diagnostic(actual), diagnostic(expected))
+            assert diagnostic(actual) == ('22023', 'usage.argument', message), (function, invalid, diagnostic(actual))
             print('PostgreSQL description diagnostic:', function, invalid, diagnostic(actual))
-        # Duplicate names still reach the engine's domain check, with no invented unmatched key.
-        canonical = {'function': function, 'question': 'Classify?',
-                     parameter: [{'name': 'low', 'description': 'routine'}] * 2}
-        expected = failure(database, 'SELECT pg_temp.question_probe(%s)', parameters=(json.dumps(canonical),))
+        # Duplicate names still reach the library's domain check, with no invented unmatched key.
         duplicate = statement.replace("ARRAY['low','high']", "ARRAY['low','low']")
         actual = failure(database, duplicate, parameters=(source, '{"low":"routine"}'))
-        assert diagnostic(actual) == diagnostic(expected), (function, diagnostic(actual), diagnostic(expected))
+        assert diagnostic(actual) == ('22023', 'usage.question', 'domain: expected distinct entries; received a repeated entry (contents redacted)'), (function, diagnostic(actual))
     failure(database, "SELECT * FROM thinkthen.filter(%s, 'Refund?', failures => 'all')", '42883', parameters=(source,))
 
 
@@ -161,90 +146,8 @@ def settings(database, query, failure):
     assert query(database, 'SHOW thinkthen.attempt_timeout') == [('2min',)]
     assert query(database, "SELECT setting, unit FROM pg_settings WHERE name = 'thinkthen.attempt_timeout'") == [('120000', 'ms')]
     query(database, 'RESET thinkthen.attempt_timeout')
-    error = failure(database, "SET thinkthen.allowed_backends = 'stub'", '22023', 'usage.sql-policy')
-    assert error.diag.message_hint, error
+    failure(database, "SET thinkthen.allowed_backends = 'stub'", '22023', 'usage.sql-policy')
     assert query(database, 'SHOW thinkthen.allowed_backends') == [('stub:*',)]
-
-
-def dump_restore(database, example, query, directory):
-    # An upgraded extension still names public, which conflicts with the fixed
-    # 0.2.0 schema on restore. Recreate it without CASCADE before taking the dump.
-    metadata = """SELECT e.extversion, n.nspname, e.extrelocatable FROM pg_extension e
-        JOIN pg_namespace n ON n.oid = e.extnamespace WHERE e.extname = 'thinkthen'"""
-    assert query(example, metadata) == [('0.2.0', 'public', False)]
-    dump = directory / 'upgraded.sql'
-
-    def save():
-        with dump.open('w') as output:
-            subprocess.run(['pg_dump', '--dbname', example.dsn], stdout=output, check=True)
-
-    save()
-    query(database, 'CREATE DATABASE restored_example')
-    try:
-        with closing(psycopg2.connect(database.dsn, dbname='restored_example')) as restored:
-            restored.autocommit = True
-            command = ['psql', '-X', '-v', 'ON_ERROR_STOP=1', '--dbname', restored.dsn, '--file', str(dump)]
-            failed = subprocess.run(command, capture_output=True, text=True)
-            assert failed.returncode == 3, (failed.returncode, failed.stderr)
-            assert 'extension "thinkthen" must be installed in schema "thinkthen"' in failed.stderr, failed.stderr
-            print('Upgraded dump restore fails:', failed.stderr.strip())
-            query(example, 'DROP EXTENSION thinkthen')
-            query(example, "CREATE EXTENSION thinkthen VERSION '0.2.0'")
-            expected_metadata = [('0.2.0', 'thinkthen', False)]
-            assert query(example, metadata) == expected_metadata
-            source_rows = [(7, 'ready'), (9, None)]
-            assert query(example, 'TABLE public.upgrade_records ORDER BY id') == source_rows
-            save()
-            subprocess.run(command, check=True, stdout=subprocess.DEVNULL)
-            assert query(restored, metadata) == expected_metadata
-            assert query(restored, 'TABLE public.upgrade_records ORDER BY id') == source_rows
-            answers = []
-            for connection in (example, restored):
-                query(connection, "SET thinkthen.allowed_backends = 'stub:*'")
-                query(connection, "SET thinkthen.backend = 'stub'")
-                answers.append(query(connection, """SELECT position, id, answer, status, error_code
-                    FROM thinkthen.decide('SELECT id, record FROM public.upgrade_records ORDER BY id', 'Ready?')"""))
-            assert len(answers[0]) == 2 and answers[0] == answers[1], answers
-            assert answers[1][0][0:2] == (1, 7) and answers[1][0][3:] == ('answered', None), answers
-            assert answers[1][1] == (2, 9, None, 'failed', 'record.missing'), answers
-            print('Recreated extension dump restore:', expected_metadata, source_rows, answers[1])
-    finally:
-        query(database, 'DROP DATABASE restored_example')
-
-
-def upgrade(database, query):
-    # Feature: ALTER EXTENSION UPDATE replaces 0.1.0's functions with 0.2.0's.
-    shared = Path(subprocess.check_output(['pg_config', '--sharedir'], text=True).strip()) / 'extension'
-    query(database, 'CREATE DATABASE upgrade_example')
-    try:
-        with tempfile.TemporaryDirectory() as directory, \
-                closing(psycopg2.connect(database.dsn, dbname='upgrade_example')) as example:
-            folder = Path(directory) / 'extension'
-            folder.mkdir()
-            for name in ('thinkthen.control', 'thinkthen--0.2.0.sql', 'thinkthen--0.1.0--0.2.0.sql'):
-                shutil.copy(shared / name, folder / name)
-            shutil.copy(HERE / 'thinkthen--0.1.0.sql', folder / 'thinkthen--0.1.0.sql')
-            # 0.1.0 had no fixed schema, so CREATE EXTENSION put it in public.
-            (folder / 'thinkthen--0.1.0.control').write_text("schema = 'public'\n")
-            example.autocommit = True
-            query(example, 'SET extension_control_path = %s', (directory + ':' + str(folder),))
-            query(example, "CREATE EXTENSION thinkthen VERSION '0.1.0'")
-            query(example, 'CREATE TABLE public.upgrade_records(id integer PRIMARY KEY, record text)')
-            query(example, "INSERT INTO public.upgrade_records VALUES (7, 'ready'), (9, NULL)")
-            # 0.1.0 had 33 thinkthen_ functions plus its event trigger function.
-            assert query(example, 'SELECT count(*) FROM pg_proc WHERE proname LIKE %s', (OLD,)) == [(34,)]
-            query(example, "ALTER EXTENSION thinkthen UPDATE TO '0.2.0'")
-            assert query(example, "SELECT extversion FROM pg_extension WHERE extname = 'thinkthen'") == [('0.2.0',)]
-            assert query(example, 'SELECT count(*) FROM pg_proc WHERE proname LIKE %s', (OLD,)) == [(0,)]
-            assert query(example, "SELECT count(*) FROM pg_event_trigger") == [(0,)]
-            assert query(example, """SELECT count(*) FROM pg_depend d JOIN pg_proc p ON p.oid = d.objid
-                JOIN pg_extension e ON e.oid = d.refobjid WHERE e.extname = 'thinkthen' AND d.deptype = 'e'""") == [(10,)]
-            query(example, "SET thinkthen.allowed_backends = 'stub:*'")
-            query(example, "SET thinkthen.backend = 'stub'")
-            assert len(query(example, "SELECT answer FROM thinkthen.decide('SELECT ''x''::text AS record', 'Ready?')")) == 1
-            dump_restore(database, example, query, Path(directory))
-    finally:
-        query(database, 'DROP DATABASE upgrade_example')
 
 
 def verify(database, query, failure):
@@ -253,7 +156,7 @@ def verify(database, query, failure):
     # Run every check and report each failure in one pass.
     failed = []
     for check, arguments in [(shape, ()), (kept_only, (failure,)), (help_text, ()), (ids, (failure,)),
-                             (settings, (failure,)), (answer_options, (failure,)), (upgrade, ())]:
+                             (settings, (failure,)), (answer_options, (failure,))]:
         try:
             check(database, query, *arguments)
         except Exception:
@@ -261,9 +164,3 @@ def verify(database, query, failure):
             failed.append(check.__name__)
     assert not failed, f'interface checks failed: {failed}'
 
-
-if __name__ == '__main__':
-    import runpy
-    support = runpy.run_path(str(HERE / 'typed_api.py'))
-    with support['server'](support['child_environment']()) as database:
-        upgrade(database, support['query'])

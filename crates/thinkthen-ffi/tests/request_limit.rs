@@ -10,15 +10,17 @@ pub mod loopback;
 fn sql_rejects_even_zero_and_never_inherits_the_command_allowance() {
     for value in ["0", "1", "null"] {
         let error =
-            thinkthen::native::sql_settings(&format!("{{\"max_requests\":{value}}}")).unwrap_err();
+            thinkthen::layer::sql_settings(&format!("{{\"max_requests\":{value}}}")).unwrap_err();
         assert_eq!(error.code(), thinkthen::Code::UsageSettings);
         assert!(error.message().contains("max_requests"));
     }
-    let engine = thinkthen::native::sql_engine_unrestricted("{\"backend\":\"stub\"}", |name| {
-        assert_ne!(name, "THINKTHEN_MAX_REQUESTS");
-        None
-    })
-    .unwrap();
+    let engine = thinkthen::layer::sql_settings("{\"backend\":\"stub\"}")
+        .unwrap()
+        .engine(|name| {
+            assert_ne!(name, "THINKTHEN_MAX_REQUESTS");
+            None
+        })
+        .unwrap();
     assert_eq!(engine.resolved_settings().request_limit(), None);
 }
 

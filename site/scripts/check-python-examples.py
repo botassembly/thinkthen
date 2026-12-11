@@ -1,5 +1,6 @@
 """Keep ordinary Python examples on the module functions, without clients."""
 import ast
+import json
 from pathlib import Path
 import re
 import sys
@@ -35,11 +36,12 @@ def sections(markdown):
 
 
 def check(root):
-    page = root / 'site/src/content/docs/sdks/python.mdx'
+    # The Python page shows these examples after the guide's headings it names.
+    page = json.loads((root / 'site/src/data/guides.json').read_text())['sdks/python']
     settings_ids = set()
-    for heading, body in sections(page.read_text()):
-        if heading in {'When to make a client', 'Settings', 'Usage', 'Async'}:
-            settings_ids.update(re.findall(r'<Example\s+id="([^"]+)"\s*/>', body))
+    for line, text in page.get('after', []):
+        if line and line.removeprefix('## ') in {'When to make a client', 'Settings', 'Usage', 'Async'}:
+            settings_ids.update(re.findall(r'<Example\s+id="([^"]+)"\s*/>', text))
     errors = []
     examples = root / 'site/examples'
     for source in sorted(examples.rglob('show.py')):
@@ -49,13 +51,13 @@ def check(root):
         errors.extend(f'{source.relative_to(root)}:{line}: use a module function; '
                       'clients belong only in the client-settings section'
                       for line in client_calls(source.read_text()))
-    readme = root / 'sdk/python/README.md'
-    for heading, body in sections(readme.read_text()):
+    guide = root / 'docs/surfaces/python.md'
+    for heading, body in sections(guide.read_text()):
         if heading in {'When to make a client', 'Settings', 'Usage', 'Async'}:
             continue
         for block in re.findall(r'(?ms)^```python\s*\n(.*?)^```\s*$', body):
             if client_calls(block):
-                errors.append('sdk/python/README.md: use module functions outside '
+                errors.append('docs/surfaces/python.md: use module functions outside '
                               'the client-settings section')
     return errors
 

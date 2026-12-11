@@ -18,9 +18,9 @@
   "expected": {
     "error": "usage.settings"
   },
+  "expected_class": "usage",
   "requests": 0,
   "not_applicable": {
-    "postgres": "The public PostgreSQL integer GUC has maximum 3 and rejects 11 with native SQLSTATE 22023 before engine JSON settings admission; the native boundary still proves refusal and zero requests.",
-    "bash": "The command grammar and environment expose no retry settings; library admission checks the retry bound."
+    "postgres": "The public PostgreSQL integer GUC has maximum 3 and rejects 11 with native SQLSTATE 22023 before engine JSON settings admission; the native boundary still proves refusal and zero requests."
   }
 }

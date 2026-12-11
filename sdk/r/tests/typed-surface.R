@@ -1,23 +1,13 @@
 source(file.path(dirname(sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE))), "support.R"))
 stub <- tt_client(backend = "stub")
 
-# Feature: required lists, named options and numeric threshold translation.
+# Feature: required lists and named options.
 q <- tt_choose_question("Which team?", c("billing", "shipping"), threshold = .8)
 stopifnot(inherits(q, "tt_choose_question"), inherits(q, "tt_question"))
 condition(tt_choose(details = TRUE, "text", "Which team?", client = stub), "thinkthen_usage_error")
 condition(tt_choose(details = TRUE, "text", q, c("other", "team"), client = stub), "thinkthen_usage_error")
 condition(tt_choose(details = TRUE, "text", q, NULL, client = stub), "thinkthen_usage_error")
 condition(tt_decide(details = TRUE, "text", q, client = stub), "thinkthen_usage_error")
-for (bad in list("0.2:0.8", c(.8, .2), c(.1, .2, .3))) {
-  condition(tt_decide(details = TRUE, "text", "Ready?", threshold = bad, client = stub),
-            "thinkthen_usage_error", "usage.threshold")
-}
-for (call in list(
-  function() tt_tag(details = TRUE, "text", "Tags?", "tag", threshold = c(.2, .8), client = stub),
-  function() tt_find(details = TRUE, "text", "Which?", threshold = c(.2, .8), client = stub),
-  function() tt_recognize(details = TRUE, "text", "person", threshold = c(.2, .8), client = stub))) {
-  condition(call(), "thinkthen_usage_error", "usage.threshold")
-}
 for (call in list(
   function() tt_choose(details = TRUE, "text", "Which?", character(), client = stub),
   function() tt_tag(details = TRUE, "text", "Which?", character(), client = stub),
@@ -40,17 +30,17 @@ stopifnot(inherits(retry, "tt_retry"))
 fixture <- jsonlite::fromJSON(file.path(dirname(dirname(dirname(dirname(
   sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)))))),
   "conformance", "public-contract", "usage-admission.json"), simplifyVector = FALSE)
-# Each shared case reaches an exported boundary. Question constructors and rules
-# use the public request envelope, which adds request. to the canonical path.
+# Each shared case reaches an exported boundary. Retry settings are checked when a
+# client opens with them.
 for (case in fixture) {
   stopifnot(identical(case$kind, "admission"))
   route <- switch(case$boundary,
     question = "projection: exported question or rule constructor in request envelope",
     toolbox = "direct: saved toolbox JSON",
-    settings = "projection: exported retry constructor validates settings",
+    settings = "projection: a client opened with exported retry settings",
     stop(paste("unclassified admission boundary", case$boundary)))
   input <- case$input
-  expected <- if (case$boundary == "question") paste0("request.", case$message) else case$message
+  expected <- case$message
   invoke <- switch(case$boundary,
     question = switch(input[["function"]],
       score = function() tt_score_question(input$question, unlist(input$levels)),
@@ -61,12 +51,46 @@ for (case in fixture) {
       },
       stop(paste("unclassified admission function", input[["function"]]))),
     toolbox = function() tt_toolbox_from_json(jsonlite::toJSON(input, auto_unbox = TRUE, null = "null")),
-    settings = function() do.call(tt_retry, input$retry),
+    settings = function() tt_client(backend = "stub", retry = do.call(tt_retry, input$retry)),
     stop(paste("unclassified admission boundary", case$boundary)))
   error <- condition(invoke(), "thinkthen_usage_error", case$code)
+  if (!identical(conditionMessage(error), expected)) stop("got: ", conditionMessage(error), "\nwanted: ", expected)
   stopifnot(identical(conditionMessage(error), expected),
             !grepl("secret-placeholder", conditionMessage(error), fixed = TRUE))
   cat("public admission: ", case$name, " (", route, ")\n", sep = "")
+}
+# Feature: a refusal the core also makes gives the core's code and words.
+refusals <- jsonlite::fromJSON(file.path(dirname(dirname(dirname(dirname(
+  sub("^--file=", "", grep("^--file=", commandArgs(), value = TRUE)))))),
+  "conformance", "public-contract", "layer-refusals.json"), simplifyVector = FALSE)
+refusal_box <- tt_toolbox_from_json(jsonlite::toJSON(
+  list(entries = lapply(refusals$toolbox, function(definition) list(question = definition))),
+  auto_unbox = TRUE, null = "null"))
+for (case in refusals$cases) {
+  select <- case$select
+  if (identical(case$boundary, "saved")) {
+    # R's own saved read, which the library refuses in R's words.
+    saved <- jsonlite::toJSON(list(entries = lapply(case$toolbox, function(definition) list(question = definition))),
+      auto_unbox = TRUE, null = "null")
+    error <- condition(tt_question(tt_toolbox_from_json(saved), select$name), "thinkthen_usage_error", case$code)
+    if (!identical(conditionMessage(error), case$messages$r)) stop("got: ", conditionMessage(error), "\nwanted: ", case$messages$r)
+    cat("layer refusal: ", case$name, "\n", sep = "")
+    next
+  }
+  reason <- if (!identical(case$boundary, "toolbox")) {
+    "R rows are plain lists and data frames; it reads no form entry and no enum, so it never makes this refusal"
+  } else if (!is.null(select$labels)) {
+    "R has no enum type, so tt_question names no labels"
+  } else if (!identical(case$code, "usage.name")) {
+    "tt_question selects by name alone and gives the question of whatever function it holds"
+  }
+  if (!is.null(reason)) {
+    cat("not applicable: ", case$name, ": ", reason, "\n", sep = "")
+    next
+  }
+  error <- condition(tt_question(refusal_box, select$name), "thinkthen_usage_error", case$code)
+  if (!identical(conditionMessage(error), case$message)) stop("got: ", conditionMessage(error), "\nwanted: ", case$message)
+  cat("layer refusal: ", case$name, "\n", sep = "")
 }
 tags_case <- Filter(function(case) identical(case$name, "R tags in a serialized question"), fixture)[[1]]
 for (call in list(
@@ -75,24 +99,26 @@ for (call in list(
   function() tt_tag_question("Topics?", labels = "billing", tags = NULL),
   function() tt_tag(details = TRUE, "text", tt_tag_question("Topics?", "billing"), tags = "shipping", client = stub))) {
   error <- condition(call(), "thinkthen_usage_error", tags_case$code)
-  stopifnot(identical(conditionMessage(error), paste0("request.", tags_case$message)))
+  if (!identical(conditionMessage(error), tags_case$message)) stop("got: ", conditionMessage(error))
+  stopifnot(identical(conditionMessage(error), tags_case$message))
 }
 for (call in list(
   function() tt_tag_question("Topics?"),
   function() tt_tag(details = TRUE, "text", "Topics?", client = stub))) {
   error <- condition(call(), "thinkthen_usage_error", "usage.question")
+  if (!startsWith(conditionMessage(error), "question.labels")) stop("got: ", conditionMessage(error))
   stopifnot(identical(conditionMessage(error),
-    "request.question.labels: expected one field value; received absent field"))
+    "question.labels: expected one field value; received absent field"))
 }
 for (call in list(
   function() tt_tag_question("Topics?", labels = c(1L, 2L)),
   function() tt_tag(details = TRUE, "text", "Topics?", labels = c(1L, 2L), client = stub))) {
   error <- condition(call(), "thinkthen_usage_error", "usage.question")
-  stopifnot(grepl("request.question.labels[0]:", conditionMessage(error), fixed = TRUE))
+  stopifnot(grepl("question.labels[0]:", conditionMessage(error), fixed = TRUE))
 }
 for (call in list(
   function() tt_client(backend = "stub", retri = NULL),
-  function() tt_retry(max_retry = 0L),
+  function() tt_client(backend = "stub", retry = tt_retry(max_retry = 0L)),
   function() tt_rule("person", "person", "knows", read = "/body"))) {
   error <- condition(call(), "thinkthen_usage_error")
   stopifnot(grepl(": expected ", conditionMessage(error), fixed = TRUE),

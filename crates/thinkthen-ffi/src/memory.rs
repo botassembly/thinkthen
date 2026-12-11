@@ -9,8 +9,8 @@ use std::{
     ptr,
 };
 use thinkthen::{
-    Cancel, Engine, Error, Settings,
-    native::{self, QuestionBuilder, ToolboxBuilder},
+    Cancel, Engine, Error, OperationCall, Settings,
+    layer::{self, QuestionBuilder, ToolboxBuilder},
 };
 /// Bytes the library allocated for the caller. Free them with thinkthen_buffer_free, or with
 /// the free function of the error or row that holds the buffer.
@@ -169,34 +169,54 @@ impl HostRow {
 /// An open client. Any thread may use it, and calls opened from it outlive it. Free it with
 /// thinkthen_client_free.
 #[derive(Debug)]
-pub struct ClientHandle(pub(crate) Engine);
-#[derive(Debug, Default)]
-pub(crate) struct KeptState {
-    pub(crate) failed: std::collections::VecDeque<thinkthen::AnyRow>,
-    pub(crate) first: Option<(Error, u64)>,
-    pub(crate) failures: usize,
-    pub(crate) total: u64,
-    pub(crate) finished: bool,
+pub struct ClientHandle(
+    pub(crate) Engine,
+    pub(crate) thinkthen::Language,
+    pub(crate) thinkthen::OffsetUnit,
+    pub(crate) thinkthen::Allowed,
+);
+impl ClientHandle {
+    /// A client for C, whose general calls count text positions in UTF-8 bytes and may run
+    /// every operation.
+    pub(crate) fn c(engine: Engine) -> Self {
+        Self(
+            engine,
+            thinkthen::Language::C,
+            thinkthen::OffsetUnit::Utf8,
+            thinkthen::Allowed::default(),
+        )
+    }
+    /// A client a database opened for its users' statements: its general calls run within
+    /// [`thinkthen::Allowed::serving`], so they touch no file, start no program and ask only
+    /// this backend.
+    pub(crate) fn sql(engine: Engine) -> Self {
+        Self(
+            engine,
+            thinkthen::Language::C,
+            thinkthen::OffsetUnit::Utf8,
+            thinkthen::Allowed::serving(),
+        )
+    }
 }
 /// An open call. One thread drives it at a time; thinkthen_call_cancel may run on any thread.
 /// Free it with thinkthen_call_free.
 #[derive(Debug)]
 pub struct CallHandle {
-    pub(crate) call: UnsafeCell<native::Call>,
+    pub(crate) call: UnsafeCell<OperationCall>,
     pub(crate) cancel: Cancel,
     pub(crate) filter: bool,
     pub(crate) c_surface: bool,
     pub(crate) domain: std::sync::Arc<crate::row::Domain>,
-    pub(crate) kept: UnsafeCell<KeptState>,
+    pub(crate) kept: UnsafeCell<thinkthen::KeptRows>,
 }
 impl CallHandle {
-    pub(crate) fn new(call: native::Call, request: &thinkthen::Request) -> Self {
+    pub(crate) fn new(call: OperationCall, request: &thinkthen::Request) -> Self {
         let cancel = call.cancellation();
         Self {
             call: UnsafeCell::new(call),
             cancel,
             filter: request.question().function() == thinkthen::FunctionName::Filter,
-            kept: UnsafeCell::new(KeptState::default()),
+            kept: UnsafeCell::new(thinkthen::KeptRows::default()),
             c_surface: false,
             domain: std::sync::Arc::new(crate::row::Domain::from_question(request.question())),
         }
@@ -230,12 +250,12 @@ pub struct ToolboxHandle(pub(crate) ToolboxBuilder);
 /// Borrow a caller's handle, or fail with the ABI error when it is NULL.
 pub(crate) unsafe fn live<'a, T>(handle: *const T) -> Result<&'a T, Error> {
     /* SAFETY: the caller lends a live handle or NULL until the export returns. */
-    unsafe { handle.as_ref() }.ok_or_else(native::abi_error)
+    unsafe { handle.as_ref() }.ok_or_else(layer::abi_error)
 }
 /// Borrow a handle the caller's one driving thread lends exclusively, as `live` does.
 pub(crate) unsafe fn live_mut<'a, T>(handle: *mut T) -> Result<&'a mut T, Error> {
     /* SAFETY: the caller lends a live handle or NULL until the export returns. */
-    unsafe { handle.as_mut() }.ok_or_else(native::abi_error)
+    unsafe { handle.as_mut() }.ok_or_else(layer::abi_error)
 }
 /// Borrow counted input bytes only until the export returns.
 /// THINKTHEN_NUL_TERMINATED (SIZE_MAX) as the length reads up to the first NUL.
@@ -252,18 +272,18 @@ pub(crate) unsafe fn bytes<'a>(data: *const u8, len: usize) -> &'a [u8] {
 }
 pub(crate) unsafe fn text<'a>(data: *const u8, len: usize) -> Result<&'a str, Error> {
     /* SAFETY: this call borrows the same counted input. */
-    std::str::from_utf8(unsafe { bytes(data, len) }).map_err(|_| native::abi_error())
+    std::str::from_utf8(unsafe { bytes(data, len) }).map_err(|_| layer::abi_error())
 }
 pub(crate) unsafe fn row_size(out: *mut HostRow) -> Result<u32, Error> {
     if out.is_null() {
-        return Err(native::abi_error());
+        return Err(layer::abi_error());
     }
     /* SAFETY: a non-NULL output permits reading its first size field. */
     let size = unsafe { out.cast::<u32>().read_unaligned() };
     if size == 0 {
-        Err(native::uninitialized_row_error())
+        Err(layer::uninitialized_row_error())
     } else if size < HostRow::PREFIX_SIZE {
-        Err(native::abi_error())
+        Err(layer::abi_error())
     } else {
         Ok(size)
     }

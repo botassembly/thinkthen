@@ -1,6 +1,7 @@
 //! One admitted operation owns its snapshot, stream and publication.
 
 use crate::access::AccessList;
+use crate::analysis::capture::RunOutput;
 use crate::contract_driver::driver::{Driver, Event};
 use crate::files::admission::{check_cancel, copy};
 use crate::files::{
@@ -29,11 +30,18 @@ impl FileJob {
         request: &Request,
         client: &Engine,
         cancel: &Cancel,
+        run_output: Option<RunOutput>,
     ) -> Result<FileReceipt, FileError> {
         let mut journal = None;
         let completed_output = SavedPath::new(None);
-        let result =
-            self.execute_retained(request, client, cancel, &mut journal, &completed_output);
+        let result = self.execute_retained(
+            request,
+            client,
+            cancel,
+            &mut journal,
+            &completed_output,
+            run_output,
+        );
         if let Some(mut journal) = journal {
             let complete = result
                 .as_ref()
@@ -75,8 +83,9 @@ impl FileJob {
         cancel: &Cancel,
         journal: &mut Option<super::recovery::Journal>,
         completed_output: &SavedPath<Option<PathBuf>>,
+        run_output: Option<RunOutput>,
     ) -> Result<FileReceipt, FileError> {
-        if !request.records().is_empty() {
+        if request.has_initial_records() {
             return Err(invalid(
                 Code::UsageTable,
                 "a file operation's request must not contain initial records",
@@ -308,6 +317,9 @@ impl FileJob {
             request,
             OffsetUnit::CodePoints,
         )?;
+        call.capture_run(run_output, client, request, || {
+            format!("cli-table/v1:{:?}", self.columns)
+        })?;
         let mut failures: Vec<(usize, Error)> = Vec::new();
         let mut rows = 0_u64;
         let mut unsure = 0_u64;
@@ -370,6 +382,7 @@ impl FileJob {
                 Event::Finished => break,
             }
         }
+        call.save_run(cancel)?;
         check_cancel(cancel)?;
         let mut receipt = FileReceipt {
             output: None,

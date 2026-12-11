@@ -9,16 +9,17 @@ import "C"
 
 import (
 	"encoding/json"
-	"math"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"unsafe"
 )
 
 var loadMutex sync.Mutex
 var nativeLoaded bool
+
+// classes maps each code the loaded library knows to its class, from describe.
+var classes map[Code]string
 
 func loadNative() error {
 	loadMutex.Lock()
@@ -28,184 +29,220 @@ func loadNative() error {
 	}
 	path := filepath.FromSlash(os.Getenv(C.THINKTHEN_LIBRARY_VARIABLE))
 	if path != "" && !filepath.IsAbs(path) {
-		return &Error{code: CodeLocalIO, message: C.THINKTHEN_LIBRARY_PATH_MESSAGE}
+		return loadError(C.THINKTHEN_LIBRARY_PATH_MESSAGE, nil)
 	}
-	if path == "" && installedABI() != 0 {
-		if message := C.tt_load(nil); message != nil {
-			return &Error{code: CodeUsageABI, message: C.GoString(message)}
+	var name *C.char
+	if path != "" || installedABI() == 0 {
+		if path == "" {
+			var err error
+			if path, err = cachedLibrary(); err != nil {
+				return loadError(err.Error(), err)
+			}
 		}
-		nativeLoaded = true
-		return nil
+		name = C.CString(path)
+		defer C.free(unsafe.Pointer(name))
 	}
-	if path == "" {
-		var err error
-		path, err = cachedLibrary()
-		if err != nil {
-			return &Error{code: CodeLocalIO, message: err.Error(), cause: err}
+	// The header Go builds against names the interface it needs.
+	if message := C.tt_load(name, C.THINKTHEN_ABI_VERSION); message != nil {
+		if C.tt_load_failed() != 0 {
+			return loadError("cannot load native engine "+path+": "+C.GoString(message), nil)
 		}
+		return &Error{code: C.THINKTHEN_ABI_ERROR_CODE, class: "setup", message: C.GoString(message)}
 	}
-	name := C.CString(path)
-	defer C.free(unsafe.Pointer(name))
-	if message := C.tt_load(name); message != nil {
-		err := &Error{code: Code(C.tt_load_code()), message: C.GoString(message)}
-		if C.tt_load_code() == C.THINKTHEN_CODE_LOCAL_IO {
-			err.message = "cannot load native engine " + path + ": " + err.message
-		}
+	described, err := describe()
+	if err != nil {
 		return err
 	}
+	classes = described
 	nativeLoaded = true
 	return nil
 }
 
-func bytesPointer(value []byte) *C.char {
-	return (*C.char)(unsafe.Pointer(unsafe.SliceData(value)))
-}
-func copyBuffer(value C.thinkthen_buffer) []byte {
-	return append([]byte(nil), unsafe.Slice((*byte)(unsafe.Pointer(value.data)), int(value.len))...)
-}
-func takeError(value *C.thinkthen_error) error {
-	defer C.tt_error_free(value)
-	name := C.tt_code_name(value.code)
-	if name == nil {
-		return abiError()
-	}
-	code, known := codeForName(C.GoString(name))
-	if !known || code != Code(value.code) {
-		return abiError()
-	}
-	message := string(copyBuffer(value.message))
-	if code == CodeUsageThreshold && strings.Contains(message, "filter") {
-		message += "; use client.DecideAll"
-	}
-	return &Error{code: code, message: message, httpStatus: int(value.http_status)}
+// loadError reports a library that could not be opened; the core is not loaded to word it.
+func loadError(message string, cause error) error {
+	return &Error{code: "local.io", class: "setup", message: message, cause: cause}
 }
 
-type nativeClient struct{ ptr *C.thinkthen_client }
-type nativeCall struct{ ptr *C.thinkthen_call }
-
-func (c nativeClient) usage() (Usage, error) {
-	var buffer C.thinkthen_buffer
-	e := C.thinkthen_error{struct_size: C.uint32_t(C.sizeof_thinkthen_error)}
-	if C.tt_client_usage(c.ptr, &buffer, &e) != C.THINKTHEN_OK {
-		return Usage{}, takeError(&e)
+// report runs an operation that gives one result, and returns that result.
+func report(client *nativeClient, request []byte) (json.RawMessage, error) {
+	call, err := openCall(client, request)
+	if err != nil {
+		return nil, err
 	}
-	defer C.tt_buffer_free(&buffer)
-	var usage Usage
-	if err := json.Unmarshal(copyBuffer(buffer), &usage); err != nil {
-		return Usage{}, abiError()
-	}
-	return usage, nil
-}
-func (c nativeClient) free() { C.tt_client_free(c.ptr) }
-func (c nativeCall) send(record wireRecord) error {
-	e := C.thinkthen_error{struct_size: C.uint32_t(C.sizeof_thinkthen_error)}
-	var status C.int32_t
-	if record.invalid {
-		status = C.tt_call_send_invalid(c.ptr, &e)
-	} else if record.missing {
-		status = C.tt_call_send_missing(c.ptr, &e)
-	} else if record.text {
-		status = C.tt_call_send_text(c.ptr, bytesPointer(record.data), C.size_t(len(record.data)), &e)
-	} else {
-		status = C.tt_call_send_json(c.ptr, bytesPointer(record.data), C.size_t(len(record.data)), &e)
-	}
-	if status != C.THINKTHEN_OK {
-		return takeError(&e)
-	}
-	return nil
-}
-func (c nativeCall) end()    { C.tt_call_end_input(c.ptr) }
-func (c nativeCall) cancel() { C.tt_call_cancel(c.ptr) }
-func (c nativeCall) free()   { C.tt_call_free(c.ptr) }
-func (c nativeCall) next() (wireRow, bool, bool, error) {
-	row := C.thinkthen_row{struct_size: C.uint32_t(C.sizeof_thinkthen_row)}
-	e := C.thinkthen_error{struct_size: C.uint32_t(C.sizeof_thinkthen_error)}
-	statusCode := C.tt_call_next(c.ptr, &row, &e)
-	if statusCode < 0 {
-		return wireRow{}, false, false, takeError(&e)
-	}
-	switch statusCode {
-	case C.THINKTHEN_NEEDS_INPUT:
-		return wireRow{}, false, true, nil
-	case C.THINKTHEN_END:
-		return wireRow{}, false, false, nil
-	case C.THINKTHEN_OK:
-		defer C.tt_row_free(&row)
-		status := ""
-		switch row.status {
-		case C.THINKTHEN_STATUS_ANSWERED:
-			status = "answered"
-		case C.THINKTHEN_STATUS_UNSURE:
-			status = "unsure"
-		case C.THINKTHEN_STATUS_FAILED:
-			status = "failed"
-		default:
-			return wireRow{}, false, false, &Error{code: CodeUsageABI, message: C.THINKTHEN_ABI_ERROR_MESSAGE}
-		}
-		switch row.function {
-		case C.THINKTHEN_FUNCTION_DECIDE, C.THINKTHEN_FUNCTION_CHOOSE, C.THINKTHEN_FUNCTION_TAG, C.THINKTHEN_FUNCTION_SCORE, C.THINKTHEN_FUNCTION_FILTER, C.THINKTHEN_FUNCTION_RANK, C.THINKTHEN_FUNCTION_FIND, C.THINKTHEN_FUNCTION_RECOGNIZE, C.THINKTHEN_FUNCTION_RELATE, C.THINKTHEN_FUNCTION_ANNOTATE:
-		default:
-			return wireRow{}, false, false, &Error{code: CodeUsageABI, message: C.THINKTHEN_ABI_ERROR_MESSAGE}
-		}
-		if uint64(row.position) > uint64(^uint(0)>>1) {
-			return wireRow{}, false, false, abiError()
-		}
-		var projection C.thinkthen_buffer
-		if err := nativeResult(C.tt_row_host_json(&row, &projection, &e), &e); err != nil {
-			return wireRow{}, false, false, err
-		}
-		var fields map[string]json.RawMessage
-		decodeError := json.Unmarshal(copyBuffer(projection), &fields)
-		C.tt_buffer_free(&projection)
-		if decodeError != nil {
-			return wireRow{}, false, false, abiError()
-		}
-		result := wireRow{id: fields["id"], answer: fields["answer"], detail: fields["detail"], source: fields["source"], status: status, position: uint64(row.position), function: uint32(row.function)}
-		var canonical C.thinkthen_buffer
-		if err := nativeResult(C.tt_row_to_json(&row, &canonical, &e), &e); err != nil {
-			return wireRow{}, false, false, err
-		}
-		result.canonical = copyBuffer(canonical)
-		C.tt_buffer_free(&canonical)
-		if !math.IsNaN(float64(row.probability)) {
-			p := float64(row.probability)
-			result.probability = &p
-		}
-		if row.error_code != 0 {
-			var failureFields struct {
-				Code       string `json:"code"`
-				Message    string `json:"message"`
-				HTTPStatus int    `json:"http_status"`
-			}
-			if err := json.Unmarshal(fields["error"], &failureFields); err != nil {
-				return wireRow{}, false, false, abiError()
-			}
-			name := C.tt_code_name(row.error_code)
-			if name == nil || C.GoString(name) != failureFields.Code {
-				return wireRow{}, false, false, &Error{code: CodeUsageABI, message: C.THINKTHEN_ABI_ERROR_MESSAGE}
-			}
-			code, known := codeForName(failureFields.Code)
-			if !known || code != Code(row.error_code) {
-				return wireRow{}, false, false, abiError()
-			}
-			result.failure = &Error{code: code, message: failureFields.Message, httpStatus: failureFields.HTTPStatus, noAnswer: true}
-		}
-		return result, true, false, nil
-	default:
-		return wireRow{}, false, false, &Error{code: CodeUsageABI, message: C.THINKTHEN_ABI_ERROR_MESSAGE}
-	}
+	defer call.free()
+	result, _, err := call.next()
+	return result, err
 }
 
-// conversionError asks the engine to own the host encoding failure.
-func conversionError(settings bool) error {
+func describe() (map[Code]string, error) {
+	result, err := report(nil, []byte(`{"operation":"describe"}`))
+	var description struct {
+		Codes []struct{ Code, Class string }
+	}
+	if err == nil {
+		err = json.Unmarshal(result, &description)
+	}
+	if err != nil {
+		return nil, err
+	}
+	known := make(map[Code]string, len(description.Codes))
+	for _, code := range description.Codes {
+		known[Code(code.Code)] = code.Class
+	}
+	return known, nil
+}
+
+func pointer(value []byte) *C.char { return (*C.char)(unsafe.Pointer(unsafe.SliceData(value))) }
+
+// take copies and frees a buffer the library allocated.
+func take(buffer *C.thinkthen_buffer) []byte {
+	defer C.tt_buffer_free(buffer)
+	return C.GoBytes(unsafe.Pointer(buffer.data), C.int(buffer.len))
+}
+
+// failure turns the library's error JSON into an *Error.
+func failure(buffer *C.thinkthen_buffer) error {
+	var wire errorWire
+	if err := json.Unmarshal(take(buffer), &wire); err != nil {
+		return err
+	}
+	return wire.error()
+}
+
+// layerError asks the library for the standard error a layer raises itself.
+func layerError(code string, function Function) error {
 	if err := loadNative(); err != nil {
 		return err
 	}
-	e := C.thinkthen_error{struct_size: C.uint32_t(C.sizeof_thinkthen_error)}
-	if settings {
-		C.tt_settings_conversion_error(&e)
-	} else {
-		C.tt_question_conversion_error(&e)
+	request, _ := json.Marshal(map[string]string{"code": code, "language": "go", "function": string(function)})
+	if function == "" {
+		request, _ = json.Marshal(map[string]string{"code": code, "language": "go"})
 	}
-	return takeError(&e)
+	var e C.thinkthen_buffer
+	C.tt_error(pointer(request), C.size_t(len(request)), &e)
+	return failure(&e)
+}
+
+// siteError asks the library for its own refusal of a case it also refuses:
+// site is one schemas/layer-sites.json lists, and name the form entry's name,
+// empty for a site that names none.
+func siteError(code, site, name string) error {
+	if err := loadNative(); err != nil {
+		return err
+	}
+	fields := map[string]string{"code": code, "language": "go", "site": site}
+	if name != "" {
+		fields["name"] = name
+	}
+	request, _ := json.Marshal(fields)
+	var e C.thinkthen_buffer
+	C.tt_error(pointer(request), C.size_t(len(request)), &e)
+	return failure(&e)
+}
+
+type nativeClient struct{ ptr *C.thinkthen_client }
+
+func openClient(options []byte) (nativeClient, error) {
+	if err := loadNative(); err != nil {
+		return nativeClient{}, err
+	}
+	var ptr *C.thinkthen_client
+	var e C.thinkthen_buffer
+	if C.tt_client_open(pointer(options), C.size_t(len(options)), &ptr, &e) != C.THINKTHEN_OK {
+		return nativeClient{}, failure(&e)
+	}
+	return nativeClient{ptr}, nil
+}
+
+func (c nativeClient) free() { C.tt_client_free(c.ptr) }
+
+type nativeCall struct{ ptr *C.thinkthen_general }
+
+func openCall(client *nativeClient, request []byte) (nativeCall, error) {
+	var owner *C.thinkthen_client
+	if client != nil {
+		owner = client.ptr
+	}
+	var ptr *C.thinkthen_general
+	var e C.thinkthen_buffer
+	if C.tt_open(owner, pointer(request), C.size_t(len(request)), &ptr, &e) != C.THINKTHEN_OK {
+		return nativeCall{}, failure(&e)
+	}
+	return nativeCall{ptr}, nil
+}
+
+// next returns one result, or nil with needsInput, or nil at the end.
+func (c nativeCall) next() (result json.RawMessage, needsInput bool, err error) {
+	var r, e C.thinkthen_buffer
+	switch status := C.tt_next(c.ptr, &r, &e); {
+	case status == C.THINKTHEN_OK:
+		return take(&r), false, nil
+	case status == C.THINKTHEN_NEEDS_INPUT:
+		return nil, true, nil
+	case status == C.THINKTHEN_END:
+		return nil, false, nil
+	default:
+		return nil, false, failure(&e)
+	}
+}
+
+func (c nativeCall) send(record []byte) error {
+	var e C.thinkthen_buffer
+	if C.tt_send(c.ptr, pointer(record), C.size_t(len(record)), &e) != C.THINKTHEN_OK {
+		return failure(&e)
+	}
+	return nil
+}
+
+// settled counts the records, from the first, that no longer need holding.
+func (c nativeCall) settled() uint64 { return uint64(C.tt_settled(c.ptr)) }
+func (c nativeCall) end()            { C.tt_end_input(c.ptr) }
+func (c nativeCall) cancel()         { C.tt_cancel(c.ptr) }
+func (c nativeCall) free()           { C.tt_free(c.ptr) }
+
+// rowText is the core's text for a row or an annotate entry, from its JSON.
+func rowText(row json.RawMessage) string {
+	if len(row) == 0 || loadNative() != nil {
+		return ""
+	}
+	var out, e C.thinkthen_buffer
+	C.tt_row_string(pointer(row), C.size_t(len(row)), &out, &e)
+	C.tt_buffer_free(&e)
+	return string(take(&out))
+}
+
+func (c nativeClient) usage() (Usage, error) {
+	result, err := report(&c, []byte(`{"operation":"usage"}`))
+	var usage Usage
+	if err == nil {
+		err = json.Unmarshal(result, &usage)
+	}
+	return usage, err
+}
+
+// savedToolbox is what the toolbox operation gives: each question as the
+// library admitted it, and the JSON text that saves them all.
+type savedToolbox struct {
+	Questions map[string]json.RawMessage
+	Saved     string
+}
+
+// toolboxOperation reads a toolbox from its saved text, or writes named questions, through the library.
+func toolboxOperation(request map[string]any) (savedToolbox, error) {
+	if err := loadNative(); err != nil {
+		return savedToolbox{}, err
+	}
+	// Naming Go lets the library word a refusal's hint with Go's functions.
+	request["operation"] = "toolbox"
+	request["language"] = "go"
+	data, err := json.Marshal(request)
+	if err != nil {
+		return savedToolbox{}, layerError("usage.question", "")
+	}
+	result, err := report(nil, data)
+	var saved savedToolbox
+	if err == nil {
+		err = json.Unmarshal(result, &saved)
+	}
+	return saved, err
 }

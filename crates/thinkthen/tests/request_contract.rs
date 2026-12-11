@@ -41,16 +41,17 @@ fn cancelling_before_the_first_record_stops_empty_and_nonempty_calls() {
 #[test]
 fn settings_resolve_credentials_once_and_literal_questions_do_not_read_paths() {
     let server = Loopback::noul(0.9).unwrap();
-    let reads = std::cell::RefCell::new(Vec::new());
+    let reads = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = std::sync::Arc::clone(&reads);
     let engine = Settings::default()
         .url(server.base())
         .batch(Batch::try_from(1_u64).unwrap())
-        .engine(|name| {
-            reads.borrow_mut().push(name.to_owned());
+        .engine(move |name| {
+            log.lock().unwrap().push(name.to_owned());
             (name == "THINKTHEN_API_KEY").then(|| KEY.to_owned())
         })
         .unwrap();
-    let admitted = reads.borrow().clone();
+    let admitted = reads.lock().unwrap().clone();
     assert_eq!(admitted, ["THINKTHEN_BACKEND", "THINKTHEN_API_KEY"]);
     let question = Decide::new("literal.json").unwrap();
     assert!(
@@ -60,7 +61,7 @@ fn settings_resolve_credentials_once_and_literal_questions_do_not_read_paths() {
             .into_answer()
             .unwrap()
     );
-    assert_eq!(*reads.borrow(), admitted);
+    assert_eq!(*reads.lock().unwrap(), admitted);
     assert_eq!(server.count(), 1);
 }
 #[test]
@@ -119,21 +120,83 @@ fn routes_preserve_identity_and_default_ids_do_not_become_evidence() {
 fn published_schema_data_matches_the_canonical_types() {
     let directory = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schemas");
     for (name, schema) in [
-        ("client", schemars::schema_for!(Settings)),
-        ("request", schemars::schema_for!(Request)),
-        ("row", schemars::schema_for!(thinkthen::AnyRow)),
+        ("client", schemars::schema_for!(Settings).to_value()),
+        ("request", schemars::schema_for!(Request).to_value()),
+        // A saved filter row may keep `kept`, which the typed row leaves out.
+        ("row", thinkthen::saved_row_schema()),
     ] {
         let published: Value = serde_json::from_slice(
             &std::fs::read(directory.join(format!("{name}.schema.json"))).unwrap(),
         )
         .unwrap();
-        assert_eq!(
-            published,
-            serde_json::to_value(schema).unwrap(),
-            "regenerate canonical schemas"
-        );
+        assert_eq!(published, schema, "regenerate canonical schemas");
         jsonschema::validator_for(&published).unwrap();
     }
+}
+
+#[test]
+fn retry_seconds_are_read_as_written() {
+    let resolved = |retry: &str| {
+        let settings = Settings::from_json(&format!(r#"{{"backend":"stub","retry":{retry}}}"#))?;
+        let engine = settings.engine(|_| None)?;
+        Ok::<_, thinkthen::Error>(
+            serde_json::to_value(engine.resolved_settings()).unwrap()["retry"].clone(),
+        )
+    };
+    // 2.01 * 1000.0 is 2009.999... in floating point; the caller wrote 2.01.
+    assert_eq!(
+        resolved(r#"{"initial_backoff_seconds":2.01,"attempt_timeout_seconds":0.3}"#).unwrap(),
+        json!({"max_retries":3,"initial_backoff_ms":2010,"attempt_timeout_ms":300})
+    );
+    assert_eq!(
+        resolved(r#"{"initial_backoff_seconds":0,"attempt_timeout_seconds":7}"#).unwrap()["attempt_timeout_ms"],
+        json!(7000)
+    );
+    for (retry, message) in [
+        (
+            r#"{"initial_backoff_seconds":0.0001}"#,
+            "settings.retry.initial_backoff_seconds: expected seconds that come to whole milliseconds; received a fractional millisecond duration",
+        ),
+        (
+            r#"{"attempt_timeout_seconds":-1}"#,
+            "settings.retry.attempt_timeout_seconds: expected seconds that come to whole milliseconds; received a negative duration",
+        ),
+        (
+            r#"{"attempt_timeout_seconds":18446744073709551616}"#,
+            "settings.retry.attempt_timeout_seconds: expected seconds that come to whole milliseconds; received an oversized duration",
+        ),
+        (
+            r#"{"attempt_timeout_seconds":0}"#,
+            "settings.retry.attempt_timeout_seconds: expected a positive duration; received zero",
+        ),
+        (
+            r#"{"initial_backoff_ms":1,"initial_backoff_seconds":1}"#,
+            "settings.retry.initial_backoff: expected one of `initial_backoff_ms` and `initial_backoff_seconds`; received both",
+        ),
+        (
+            r#"{"initial_backoff_seconds":true}"#,
+            "settings.retry.initial_backoff_seconds: expected f64; received boolean `true`",
+        ),
+    ] {
+        let error = resolved(retry).unwrap_err();
+        assert_eq!(error.code(), thinkthen::Code::UsageSettings, "{retry}");
+        assert_eq!(error.message(), message, "{retry}");
+    }
+    // A count below zero, and milliseconds that are fractional or negative.
+    for retry in [
+        r#"{"max_retries":-1}"#,
+        r#"{"initial_backoff_ms":0.000001}"#,
+        r#"{"attempt_timeout_ms":-1}"#,
+    ] {
+        let error = resolved(retry).unwrap_err();
+        assert_eq!(error.code(), thinkthen::Code::UsageSettings, "{retry}");
+    }
+    // An integer too large for any number type, as a caller's big integer arrives.
+    let huge = format!(r#"{{"attempt_timeout_seconds":1{}}}"#, "0".repeat(400));
+    assert_eq!(
+        resolved(&huge).unwrap_err().code(),
+        thinkthen::Code::UsageSettings
+    );
 }
 
 #[test]

@@ -4,13 +4,13 @@ description: Choose the model service that answers your questions, Jev on System
 goal: A developer picks the model service that fits what they have, sets its key and model, checks which model answered, and points ThinkThen at their own server if they run one.
 reader: A developer setting up ThinkThen, or moving it to OpenAI or to their own server
 kind: how-to
-verified: 2026-11-03
+verified: 2026-12-04
 ---
 import Example from '../../components/Example.astro';
 
-By default, ThinkThen sends each question and its text to a model service, which answers it and bills your account. You choose the service, the model and the key with options on each command or with `THINKTHEN_` environment variables.
+By default, ThinkThen sends each question and its text to a model service, which answers it and bills your account. You can choose the service and model in a local file, in environment variables, or in options on each command. The selected service reads its key from the environment.
 
-ThinkThen keeps no answer cache, so each run asks the service again. File operations keep recovery artifacts for completed answers. [Where your text goes](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/service.md#file-recovery) explains their defaults, contents and cleanup.
+ThinkThen keeps no answer cache, so each run asks the service again. File operations keep recovery artifacts for completed answers. [Where your text goes](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/service.md#file-recovery) explains their defaults, contents and cleanup.
 
 | What you have | What to set |
 |---|---|
@@ -18,11 +18,11 @@ ThinkThen keeps no answer cache, so each run asks the service again. File operat
 | An OpenAI account | `OPENAI_API_KEY` and `THINKTHEN_BACKEND=openai` |
 | A gateway or a model server of your own | `THINKTHEN_URL` for System One or `OPENAI_BASE_URL` for OpenAI, plus the model and key it expects |
 
-An option on the command line wins over its variable. `--backend openai` on one command, for example, uses OpenAI for that command only.
+A command option or an explicit SDK setting takes precedence over the environment. Environment variables take precedence over the file. `--backend openai` on one command, for example, uses OpenAI for that command only.
 
 ## Jev on System One, the default
 
-ThinkThen asks Jev, model `jev-1.13.0`, through TypeSafe's System One service at `https://api.typesafe.ai/v1`. You need a TypeSafe account, and each call counts against it.
+ThinkThen asks Jev, model `jev-1.14.0`, through TypeSafe's System One service at `https://api.typesafe.ai/v1`. You need a TypeSafe account, and each call counts against it.
 
 1. Sign in to the [TypeSafe console](https://console.typesafe.ai/).
 2. Create a key on its [keys page](https://console.typesafe.ai/keys).
@@ -38,7 +38,50 @@ To check which service and model answered, ask for the details with `--json` and
 
 <Example id="start/which-model" />
 
-There is no config file.
+The captured example shows the Jev version that answered when it was recorded.
+
+## Save named backends locally
+
+Create `$XDG_CONFIG_HOME/thinkthen/config.json`. If `XDG_CONFIG_HOME` is unset, empty or relative, use `~/.config/thinkthen/config.json`.
+
+```json
+{
+  "backend": "review",
+  "backends": {
+    "review": {
+      "format": "systemone",
+      "address": "https://review.example.com/v1",
+      "model": "jev-1.14.0",
+      "key_variable": "REVIEW_API_KEY",
+      "price_per_call": 0.002
+    },
+    "triage": {
+      "format": "openai",
+      "address": "https://triage.example.com/v1",
+      "model": "gpt-6-luna",
+      "key_variable": "TRIAGE_API_KEY",
+      "price_per_token": 0.00001
+    },
+    "systemone": {
+      "price_per_input_token": 0.0000001
+    }
+  }
+}
+```
+
+`backend` is the optional default name. `backends` adds names or changes the built-in `systemone` and `openai` definitions. A new name supplies its wire format, base address, model and the name of its key variable. A built-in name takes each of those it leaves out from the built-in definition, so `systemone` above changes only its price. Set the key itself in that environment variable.
+
+Prices are optional, in US dollars, and are metadata. Give one `price_per_call`, one `price_per_token` that counts input and output tokens alike, or `price_per_input_token` and `price_per_output_token`. A service that bills only input tokens needs only `price_per_input_token`; output tokens then cost nothing.
+
+`retry` sets how a client that sets no retry policy of its own resends a request the service answered with status 429, 500, 502, 503, 504 or 529. `{"retry": {"max_retries": 0}}` sends each request once. `max_retries` runs from 0 to 10 and defaults to 3. `initial_backoff_ms`, 500 by default, is the first wait, and each later wait doubles. `attempt_timeout_ms`, 120000 by default, limits one send and its reply. An SDK's explicit retry setting takes precedence over the file's. SQL queries can't raise `max_retries` above 3 in their own settings, but the file can.
+
+If ThinkThen can't read the file, or if the file's top level holds anything but `backend`, `backends` and `retry`, for example the `schema` field of a file from an older release, ThinkThen ignores the whole file and goes on with the built-in backends. The command prints one warning that names the file; SDKs stay silent. A file in this shape with a wrong value still stops with `usage.settings`. A `systemone` definition may also set `"images": true` when its server and model accept images, or `false` when they don't. Without it, only Jev 1.13.0, 1.14.0, `jev-latest` and `jev-preview` accept images, and any other model stops with `record.invalid` before a request is sent.
+
+A `systemone` definition may also set `request_input_tokens`, the input tokens the service bills for each request beyond what it sends; the built-in value is 260, measured on Jev 1.14. When several questions ask about the same text, as side questions do, ThinkThen uses it to choose for each message whether to quote the text in every question or send it once in a request of its own, whichever costs fewer tokens. Raise it to keep quoting, or set 0 when a service bills only what it receives.
+
+Use `--backend triage` for one command or `THINKTHEN_BACKEND=triage` to select it for commands and SDK clients that leave the backend unset. SDKs that take a backend name as a string can also pass `triage` directly. Answer lines keep reporting the wire format in `source.backend` and the effective model in `source.model`.
+
+For a configured route, `THINKTHEN_MODEL` overrides the file's model. A custom name always sends to the address in the file, so its key goes nowhere else. Replacing a built-in route with the same format keeps its built-in address variables listed below.
 
 ## OpenAI
 
@@ -87,15 +130,15 @@ The `source` in `--json` names the backend and model, so the check above shows t
 | Option | Variable | Default |
 |---|---|---|
 | `--backend NAME` | `THINKTHEN_BACKEND` | `systemone` |
-| `--model MODEL` | `THINKTHEN_MODEL` | `jev-1.13.0`, or `gpt-6-luna` for `openai` |
+| `--model MODEL` | `THINKTHEN_MODEL` | `jev-1.14.0`, or `gpt-6-luna` for `openai` |
 | `--url URL` | `THINKTHEN_URL` (System One), `OPENAI_BASE_URL` (OpenAI) | The backend's own address |
 | none | `THINKTHEN_API_KEY` | The System One key |
 | none | `OPENAI_API_KEY` | The OpenAI key |
 | none | `THINKTHEN_CA_FILE` | Your system's certificates only |
 
-`THINKTHEN_MODEL` applies only to commands. In an SDK, set the model on your client; without an explicit model setting, it uses the chosen backend's default model.
+For built-in routes without a file definition, `THINKTHEN_MODEL` applies to commands. In an SDK, set the model on your client to override a built-in model.
 
-Command keys come only from these variables. Keep them in your shell or a secret manager, never in a script or a toolbox file. For a live backend call, a missing or blank key stops ThinkThen with `usage.key-missing` and exit code 2 before it sends anything. [Troubleshooting](/reference/troubleshooting/) lists that error and the others.
+Command keys come from the selected backend's key variable. Keep them in your shell or a secret manager, never in a script or a toolbox file. For a live backend call, a missing or blank key stops ThinkThen with `usage.key-missing` and exit code 2 before it sends anything. [Troubleshooting](/reference/troubleshooting/) lists that error and the others.
 
 A bar you tuned on one model belongs to that model. If you change the model, check your bars again on your own messages.
 

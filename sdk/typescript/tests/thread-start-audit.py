@@ -38,10 +38,9 @@ with tempfile.TemporaryDirectory(prefix='thinkthen-thread-audit-') as folder:
         print(f'audit mode={mode}: {lines}')
         results.append((sum(line.startswith('start\t') for line in lines), lines.count('named')))
     baseline, stream = results
-    assert baseline[1] == 0, results
-    assert stream[1] == 1, results
-    # The engine owns one driver, four answer workers and one packer;
-    # the addon adds exactly one bridge for the entire stream.
-    assert stream[0] - baseline[0] == 7, results
+    # The add-on starts no thread: its reads borrow Node's own pool, which both runs start.
+    assert baseline[1] == 0 and stream[1] == 0, results
+    # The engine owns one driver, four answer workers and one packer.
+    assert stream[0] - baseline[0] == 6, results
     print(f'1000 rows: actual pthread starts baseline={baseline[0]}, stream={stream[0]}; '
-          'one addon bridge plus six shared engine threads')
+          'six shared engine threads and none of the add-on\'s own')

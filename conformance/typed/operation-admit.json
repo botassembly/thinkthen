@@ -1,0 +1,18 @@
+{
+  "name": "operation-admit",
+  "request": {
+    "operation": "admit",
+    "request": {
+      "operation": "ask",
+      "question": {
+        "function": "decide",
+        "question": "Ready?"
+      }
+    }
+  },
+  "expected": [
+    {
+      "operation": "ask"
+    }
+  ]
+}

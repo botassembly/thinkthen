@@ -1,6 +1,5 @@
 //! Process-wide ownership of declared child groups, including forced exit.
 
-use crate::{Error, ErrorKind};
 use command_group::{CommandGroup, GroupChild};
 use std::io;
 use std::process::{ChildStdin, ChildStdout, Command, ExitStatus};
@@ -22,7 +21,8 @@ static GROUPS: Mutex<Groups> = Mutex::new(Groups {
 ///
 /// # Errors
 /// Returns the first wait error after attempting every owned group.
-pub(crate) fn force_cleanup() -> Result<(), Error> {
+#[cfg(feature = "command")]
+pub(crate) fn force_cleanup() -> Result<(), crate::Error> {
     let mut groups = lock(&GROUPS);
     groups.stopped = true;
     let mut failure = None;
@@ -32,8 +32,8 @@ pub(crate) fn force_cleanup() -> Result<(), Error> {
         }
     }
     failure.map_or(Ok(()), |error| {
-        Err(Error::new(
-            ErrorKind::Io,
+        Err(crate::Error::new(
+            crate::ErrorKind::Io,
             format!("the declared command could not be waited for: {error}"),
         ))
     })

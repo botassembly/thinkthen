@@ -11,7 +11,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import product from '../product.config.mjs';
-import site from '../src/data/site.json' with { type: 'json' };
+import site from '../src/lib/site.mjs';
 import { binaryInfo } from '../src/lib/binary.mjs';
 import { jsonValues } from '../src/lib/json-values.mjs';
 import { captureBackend } from './capture-backend.mjs';
@@ -173,7 +173,7 @@ if (capture || replay) {
 // ---- The version the site states must be the version of the program it runs -------------
 const info = binaryInfo(env);
 if (info.version !== site.version) {
-  console.error(`src/data/site.json version is ${site.version}, but ${product.binary} ${product.versionArgs.join(' ')} prints ${info.version}: build the program from this commit or update site.json`);
+  console.error(`Cargo.toml version is ${site.version}, but ${product.binary} ${product.versionArgs.join(' ')} prints ${info.version}: build the program from this commit`);
   process.exit(1);
 }
 

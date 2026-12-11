@@ -14,25 +14,32 @@ isolated_ruby_environment do
   require_relative "input_interruption"
   require_relative "traversal_lifetime"
   require_relative "exit_lifetime"
-  require_relative "allocator"
   require_relative "toolbox_json"
   require_relative "contracts"
   require_relative "abi"
   require_relative "ideal"
   require_relative "readme"
+  require_relative "threads"
   loaded = $LOADED_FEATURES.find { |path| path.end_with?("/lib/thinkthen.rb") }
   raise "source checkout was loaded" unless loaded && File.realpath(loaded).start_with?(File.realpath(ENV.fetch("GEM_HOME")) + "/")
 
+  ruby_stream_threads
+  ruby_waiting_reads
+  ruby_closing_busy_call
+  ruby_held_records_batch
+  ruby_error_classes
   ruby_ideal_forms
   ruby_ideal_formats
   ruby_ideal_refusals
-  ruby_ideal_filter_retention
   ruby_usage
   ruby_interface
+  ruby_general_call
   ruby_rank_originals
   ruby_packaging
   shared_cases
+  source_cases
   admission_cases
+  layer_refusal_cases
   shared_options
   ruby_saved_calls
   ruby_toolbox_json
@@ -45,19 +52,14 @@ isolated_ruby_environment do
   ruby_close_during_input
   ruby_killed_readers
   ruby_exit_with_open_stream
-  ruby_killed_helper
   ruby_single_admission
   ruby_fork_ownership
   ruby_enumeration
   ruby_suspended_traversal
-  ruby_native_allocator
   ruby_input_ownership
   ruby_input_interruptions
   ruby_held_calls
-  ruby_reader_lifetime
   ruby_completion_interruption
-  ruby_repeated_interruption
-  ruby_repeated_interruption(proc { |worker| worker.kill })
   ruby_scheduler_cancellation
   ruby_execution_names
   ruby_conversion_contract

@@ -56,7 +56,6 @@ impl FromStr for Pointer {
 }
 
 impl Pointer {
-    #[cfg(feature = "native")]
     pub(crate) fn is_root(&self) -> bool {
         self.tokens.is_empty()
     }
@@ -154,14 +153,25 @@ pub(crate) struct Record {
     pub(crate) id: Option<Id>,
     pub(crate) field: Result<String, Error>,
     structured: Option<Box<RawValue>>,
+    pub(crate) image: Option<super::image::Image>,
 }
 
 impl Record {
+    pub(crate) fn image(image: super::image::Image) -> Self {
+        Self {
+            id: None,
+            field: Ok(image.reference().to_owned()),
+            structured: None,
+            image: Some(image),
+        }
+    }
+
     pub(crate) fn failed(error: Error) -> Self {
         Self {
             id: None,
             field: Err(error),
             structured: None,
+            image: None,
         }
     }
 
@@ -172,12 +182,14 @@ impl Record {
             id: None,
             field: Ok(text.into()),
             structured: None,
+            image: None,
         }
     }
 
     /// A record read from the JSON `line`. Its `id` member, unless missing or
     /// null, becomes the row's id, and `on` names its field. A string is judged as its text and
-    /// any other value as its JSON spelling.
+    /// any other value as its JSON spelling. A field selects a member of an object; a string
+    /// holds none, so it ignores `on` and is judged as its text, as a text record is.
     ///
     /// A line that is not JSON fails with `record.json`, and a pointer that finds
     /// nothing fails with `record.missing`. Either fails only this record's row.
@@ -188,7 +200,13 @@ impl Record {
                 id: None,
                 field: Err(Error::new(ErrorKind::Record, "the record is not JSON")),
                 structured: None,
+                image: None,
             };
+        };
+        let on = if record.get().starts_with('"') {
+            &ROOT_POINTER
+        } else {
+            on
         };
         let selected = select(record, on);
         let field = selected
@@ -213,6 +231,7 @@ impl Record {
                 .map(|id| Id(IdKind::Given(id.to_owned()))),
             field,
             structured,
+            image: None,
         }
     }
 
@@ -222,6 +241,10 @@ impl Record {
         let Ok(raw) = serde_json::from_str::<&RawValue>(line) else {
             return record;
         };
+        // A string holds no members, so it is judged as its text.
+        if raw.get().starts_with('"') {
+            return record;
+        }
         let mut fields = BTreeMap::new();
         for pointer in pointers {
             let selected = Self::json(line, pointer);

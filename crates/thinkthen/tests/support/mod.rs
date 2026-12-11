@@ -47,6 +47,39 @@ pub(crate) fn isolated(program: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 
+/// Check one result against the output schema `describe` lists for `operation`.
+#[allow(
+    dead_code,
+    reason = "Only the operation tests check their results against describe."
+)]
+pub(crate) fn assert_described(operation: &str, result: &serde_json::Value) {
+    let mut call = thinkthen::call(
+        r#"{"operation": "describe"}"#,
+        || panic!("describe needs no client"),
+        thinkthen::Language::Rust,
+        thinkthen::OffsetUnit::Utf8,
+    )
+    .unwrap();
+    let Ok(thinkthen::Step::Result(description)) = call.next_step() else {
+        panic!("describe gives one report");
+    };
+    let described = description["operations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|described| described["name"] == operation)
+        .unwrap();
+    let validator = jsonschema::validator_for(&described["output"]).unwrap();
+    let errors: Vec<String> = validator
+        .iter_errors(result)
+        .map(|error| error.to_string())
+        .collect();
+    assert!(
+        errors.is_empty(),
+        "{operation} result fails its schema: {errors:?}\n{result}"
+    );
+}
+
 /// The error code the command reported on standard error, or "" when none.
 #[allow(
     dead_code,

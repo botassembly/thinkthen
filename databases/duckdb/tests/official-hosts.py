@@ -67,6 +67,10 @@ query = "SELECT position,status,error_code::VARCHAR AS error_code FROM thinkthen
 output = subprocess.check_output([str(cli), '-unsigned', '-json', '-init', '/dev/null', ':memory:', prefix + query], env=env, text=True)
 actual = json.loads(output)
 assert len(actual) == 1 and actual[0]['status'] == 'failed' and actual[0]['error_code'] == 'record.missing', actual
+# The extension gives nested columns their types with DuckDB's own JSON functions.
+json_query = "SELECT json_transform('{\"a\":[1,2]}', '{\"a\":[\"INTEGER\"]}').a[2] AS transformed, ('{\"a\":[1,2]}'::JSON::STRUCT(a INTEGER[])).a[2] AS converted"
+output = subprocess.check_output([str(cli), '-unsigned', '-json', '-init', '/dev/null', ':memory:', prefix + json_query], env=env, text=True)
+assert json.loads(output) == [{'transformed': 2, 'converted': 2}], output
 statements = (root / 'databases/duckdb/examples/all-ten.sql').read_text().splitlines()
 counts = (1, 1, 1, 1, 0, 2, 1, 1, 1, 1)
 for statement, count in zip(statements, counts, strict=True):
@@ -85,12 +89,13 @@ with duckdb.connect(config={'allow_unsigned_extensions': 'true'}) as connection:
     connection.execute(sys.argv[1])
     rows = connection.execute(sys.argv[2]).fetchall()
     assert len(rows) == 1 and rows[0][1] == 'failed' and rows[0][2] == 'record.missing', rows
+    assert connection.execute(sys.argv[4]).fetchall() == [(2, 2)]
     for statement,count in zip(json.loads(sys.argv[3]),(1,1,1,1,0,2,1,1,1,1),strict=True):
         cursor = connection.execute(statement)
         status = [column[0] for column in cursor.description].index('status')
         rows = cursor.fetchall()
         assert len(rows) == count and all(row[status] != 'failed' for row in rows), rows
 """
-    subprocess.run([str(python), '-I', '-c', script, prefix, query, json.dumps(statements)], env=env, cwd=temporary, check=True)
+    subprocess.run([str(python), '-I', '-c', script, prefix, query, json.dumps(statements), json_query], env=env, cwd=temporary, check=True)
     print('Official CLI and Python execute all ten functions and retain local NULL failures')
 print('Official DuckDB command and Python load the packaged canonical ABI')

@@ -6,18 +6,26 @@ root=$PWD
 if [ "${1:-}" = --development ]; then shift; exec sh sdk/ruby/tests/development.sh "$@"; fi
 : "${THINKTHEN_NATIVE_FIXTURES:?prepare native ABI fixtures before running ruby-gate}"
 dev_gems=${THINKTHEN_RUBY_DEV_GEMS:-$HOME/.local/share/thinkthen-build-tools/ruby/dev}
+scratch=$(mktemp -d)
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$scratch"; exit "$gate_status"' EXIT
+trap 'exit 1' HUP INT TERM
+step types
 sdk/ruby/tests/type-gate --dev-gems "$dev_gems"
 for source in sdk/ruby/lib/thinkthen.rb sdk/ruby/lib/thinkthen/*.rb sdk/ruby/tests/*.rb sdk/ruby/thinkthen.gemspec; do
     ruby -wc "$source"
 done
-scratch=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$scratch"; exit "$gate_status"' EXIT
-trap 'exit 1' HUP INT TERM
+step package
 # Package before isolating HOME: native-prepare reads the prepared shared cache.
 scripts/ruby-package "$scratch/packages"
 for package in "$scratch/packages"/*.gem; do
     python3 scripts/package_inventory.py ruby "$package"
 done
+step loopback
 cargo build --offline --locked -p loopback --bin loopback
 build_target=${CARGO_TARGET_DIR:-$root/target}
 case "$build_target" in /*) ;; *) build_target="$root/$build_target" ;; esac
@@ -33,20 +41,21 @@ export HOME="$scratch/home" TMPDIR="$scratch/tmp" GEM_HOME="$scratch/gems" GEM_P
 unset THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BASE_URL THINKTHEN_BATCH THINKTHEN_LIBRARY RUBYLIB RUBYOPT BUNDLE_GEMFILE
 export THINKTHEN_RUBY_COVERAGE="$build_target/ruby-coverage.json"
 export THINKTHEN_LOOPBACK="$build_target/debug/loopback" THINKTHEN_CASES="$root/conformance" THINKTHEN_STUB_CASES="$root/construction/stub.json"
+step install
 gem install --local --no-document "$dependency" "$scratch/packages"/*"-$platform.gem"
 cd "$scratch"
+step loading
 python3 "$root/scripts/sdk-readme-examples" ruby
 engine=$(find "$GEM_HOME"/gems/thinkthen-*/lib/thinkthen -name '*thinkthen_ffi.*' -print)
 python3 "$root/scripts/loader-failure-check" "$engine" -- ruby -e 'require "thinkthen"; ThinkThen::Client.open(backend: :stub) {}'
 python3 "$root/scripts/native-lookup-check" "$engine" -- ruby -e 'require "thinkthen"; ThinkThen::Client.open(backend: :stub) {}'
-python3 "$root/sdk/ruby/tests/abi_fixtures.py" --engine "$engine" --fixtures "$THINKTHEN_NATIVE_FIXTURES/manifest.json" --output "$scratch/fixtures"
-export THINKTHEN_NATIVE_FIXTURES="$scratch/fixtures"
 if [ -n "${LLVM_PROFILE_FILE:-}" ]; then
     # Keep the actual installed image discoverable after the temporary gem home
     # is removed. cargo-llvm-cov recognizes the workspace crate's library name.
     mkdir -p "$build_target/ruby-installed"
     cp "$GEM_HOME"/gems/thinkthen-*/lib/thinkthen/libthinkthen_ffi.* "$build_target/ruby-installed/"
 fi
+step tests
 ruby -w "$root/sdk/ruby/tests/run.rb"
 if [ -n "${THINKTHEN_RUBY_ARTIFACT_DIR:-}" ]; then
     mkdir -p "$THINKTHEN_RUBY_ARTIFACT_DIR"

@@ -1,8 +1,8 @@
 # frozen_string_literal: true
 
 module ThinkThen
-  # The owner pins a call across every FFI operation. Only cancellation may
-  # enter concurrently; close waits for an active host operation before free.
+  # The owner pins a call across every foreign call. Only cancel may enter
+  # alongside a driver; close cancels, waits for the driver to leave, then frees.
   class CallOwner
     def initialize(pointer)
       @pid = Process.pid
@@ -15,13 +15,14 @@ module ThinkThen
 
     def use
       check_process
-      @mutex.synchronize do
-        raise UsageError.new("call is closed", code: :"usage.closed") if @closing || !@pointer
+      pointer = @mutex.synchronize do
+        raise Native.layer_error("usage.closed") if @closing || !@pointer
         raise ThreadError, "call already has an active driver" if @active
         @active = true
+        @pointer
       end
       begin
-        yield @pointer
+        yield pointer
       ensure
         @mutex.synchronize do
           @active = false
@@ -32,36 +33,35 @@ module ThinkThen
 
     def cancel
       check_process
-      @mutex.synchronize { Native.thinkthen_call_cancel(@pointer) if @pointer }
+      @mutex.synchronize { Native.thinkthen_general_cancel(@pointer) if @pointer }
       nil
     end
 
+    # Freeing returns at once, so a fiber with a scheduler frees on its own thread.
     def close
       check_process
       Thread.handle_interrupt(Object => :never) do
-        @mutex.synchronize do
-          return if !@pointer
+        pointer = @mutex.synchronize do
+          next nil unless @pointer
           @closing = true
-          Native.thinkthen_call_cancel(@pointer)
+          Native.thinkthen_general_cancel(@pointer)
           @idle.wait(@mutex) while @active
-          return unless @pointer
-          @pointer.free
-          @pointer = nil
+          taken, @pointer = @pointer, nil
+          taken
         end
+        pointer&.free
       end
       nil
+    end
+
+    def closed?
+      @mutex.synchronize { !@pointer }
     end
 
     private
 
     def check_process
       raise IOError, "call belongs to another process; create a client after fork" unless @pid == Process.pid
-    end
-
-    public
-
-    def closed?
-      @mutex.synchronize { !@pointer }
     end
   end
   private_constant :CallOwner

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -73,7 +74,7 @@ def test_failed_reply_message_is_unchanged(tmp_path: Path, status: int) -> None:
             retry=tt.RetryPolicy(max_retries=0),
         ) as client:
             if status < 500:
-                with pytest.raises(tt.SetupError) as raised:
+                with pytest.raises(tt.BackendError) as raised:
                     client.decide("Ready?", "evidence")
                 assert raised.value.code == "backend.status"
                 message = str(raised.value)
@@ -96,39 +97,34 @@ def test_failed_reply_message_is_unchanged(tmp_path: Path, status: int) -> None:
 
 
 @pytest.mark.usefixtures("isolated_environment")
-@pytest.mark.parametrize("provider", ["systemone", "openai"])
-@pytest.mark.parametrize("explicit_backend", [False, True])
-@pytest.mark.parametrize("explicit_url", [False, True])
-def test_client_keeps_environment_addresses_with_their_provider(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-    provider: tt.BackendInput,
-    explicit_backend: bool,
-    explicit_url: bool,
+def test_client_settings_keep_the_configured_name(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    system_path = tmp_path / "system"
-    openai_path = tmp_path / "openai"
-    system_path.mkdir()
-    openai_path.mkdir()
-    with (
-        backend(system_path, [{"probability": 0.9}]) as system,
-        backend(openai_path, [{"probability": 0.9}]) as openai,
-    ):
-        server, other = (
-            (system, openai) if provider == "systemone" else (openai, system)
+    config = Path(os.environ["XDG_CONFIG_HOME"]) / "thinkthen"
+    config.mkdir()
+    with backend(tmp_path, [{"probability": 0.9}]) as server:
+        (config / "config.json").write_text(
+            json.dumps(
+                {
+                    "backends": {
+                        "review": {
+                            "format": "systemone",
+                            "address": server.url,
+                            "model": "file-model",
+                            "key_variable": "REVIEW_API_KEY",
+                        }
+                    }
+                }
+            ),
+            encoding="utf-8",
         )
-        monkeypatch.setenv(
-            "THINKTHEN_BACKEND", "unknown" if explicit_backend else provider
-        )
-        monkeypatch.setenv("THINKTHEN_API_KEY", "synthetic-system")
-        monkeypatch.setenv("OPENAI_API_KEY", "synthetic-openai")
-        monkeypatch.setenv("THINKTHEN_URL", other.url if explicit_url else system.url)
-        monkeypatch.setenv("OPENAI_BASE_URL", other.url if explicit_url else openai.url)
-        with tt.Client(
-            backend=provider if explicit_backend else None,
-            url=server.url if explicit_url else None,
-        ) as client:
+        monkeypatch.setenv("THINKTHEN_BACKEND", "unknown")
+        monkeypatch.setenv("THINKTHEN_MODEL", "env-model")
+        monkeypatch.setenv("REVIEW_API_KEY", "synthetic-review")
+        with tt.Client(backend="review") as client:
+            assert client.settings.backend == "review"
+            assert client.settings.model == "env-model"
             row = client.decide("Ready?", "The build passed.")
-        assert other.count() == 0
+        assert row.source.backend is tt.Backend.SYSTEMONE
+        assert row.answer is True
         assert server.count() == 1
-        assert row.status == "answered" and row.answer is True

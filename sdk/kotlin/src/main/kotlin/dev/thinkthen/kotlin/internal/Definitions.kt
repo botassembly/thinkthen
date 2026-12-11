@@ -61,6 +61,9 @@ internal fun Question<*, *>.definition(): JsonObject = buildJsonObject {
         is FindQuestion -> threshold; is RecognizeQuestion -> threshold; is RelateQuestion -> threshold
         else -> null
     }
+    val bounds = when (threshold) { is Threshold.Cut -> listOf(threshold.value); is Threshold.Band -> listOf(threshold.low, threshold.high); null -> emptyList() }
+    // JSON has no infinity or NaN, so the library never sees such a threshold to refuse it.
+    if (bounds.any { !it.isFinite() }) throw siteError("usage.threshold", "nonfinite_threshold")
     when (threshold) {
         is Threshold.Cut -> put("threshold", JsonPrimitive(threshold.value))
         is Threshold.Band -> put("threshold", buildJsonObject { put("low", threshold.low); put("high", threshold.high) })
@@ -74,8 +77,10 @@ internal fun Question<*, *>.definition(): JsonObject = buildJsonObject {
     field?.let { put("field", it.value) }
 }
 
-internal fun Question<*, *>.request(): ByteArray = buildJsonObject {
-    put("question", definition()); name?.let { put("name", it) }
+internal fun Question<*, *>.request(keptAndFailed: Boolean = false): ByteArray = buildJsonObject {
+    put("operation", "ask"); put("question", definition()); name?.let { put("name", it) }
+    // A filter gives its kept and failed rows, then one error naming any failed records.
+    if (keptAndFailed) put("kept_and_failed", true)
 }.toString().toByteArray(Charsets.UTF_8)
 
 /** Makes a typed question from an admitted definition. */
@@ -112,9 +117,9 @@ internal fun decodeQuestion(value: JsonObject): EntryQuestion<*, *> {
 internal fun <A, D> decoder(question: Question<A, D>): Decoder<A, D> = when (question) {
     is DecideQuestion -> Decoder.DECIDE; is ChooseQuestion<*> -> Decoder.CHOOSE.mapped(question.domain::read) { kotlinx.serialization.json.JsonPrimitive((question.domain as Domain<Any>).word(it)) }; is TagQuestion<*> -> Decoder.TAG.mapped({ words -> immutableList(words.map(question.domain::read)) }) { values -> kotlinx.serialization.json.JsonArray(values.map { kotlinx.serialization.json.JsonPrimitive((question.domain as Domain<Any>).word(it)) }) }; is ScoreQuestion -> Decoder.SCORE
     is FilterQuestion -> Decoder.FILTER; is RankQuestion -> Decoder.RANK; is FindQuestion -> Decoder.FIND; is RecognizeQuestion -> Decoder.RECOGNIZE
-    is RelateQuestion -> Decoder.RELATE; is AnnotateQuestion -> Decoder.ANNOTATE
+    is RelateQuestion -> Decoder.RELATE
+    is AnnotateQuestion -> Decoder.ANNOTATE.withDomains(question.questions.entries.mapNotNull { (name, entry) ->
+        when (entry) { is ChooseQuestion<*> -> name to entry.domain.words; is TagQuestion<*> -> name to entry.domain.words; else -> null }
+    }.toMap())
 } as Decoder<A, D>
 
-/** Refuses a selector name that names no question of that function. */
-internal fun missing(function: String, kind: String, name: String, names: Set<String>): Nothing =
-    throw dev.thinkthen.kotlin.UsageException(dev.thinkthen.kotlin.ErrorCode.USAGE_ARGUMENT, "No $function $kind named $name; available names: $names")

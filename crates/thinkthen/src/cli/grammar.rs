@@ -18,7 +18,7 @@ fn switch(name: &'static str, help: &'static str) -> Arg {
 pub(super) fn command() -> Command {
     let mut command = Command::new("thinkthen")
         .about("Ask typed questions about records. Text answers or streaming JSON Lines.")
-        .version(crate::VERSION)
+        .version(env!("THINKTHEN_BUILD_VERSION"))
         .after_help(environment_help())
         .subcommand_required(true)
         .arg_required_else_help(false);
@@ -91,11 +91,28 @@ pub(super) fn command() -> Command {
             command = command.subcommand(data_command(&name));
         }
     }
+    let globals = command
+        .get_arguments()
+        .filter(|arg| arg.is_global_set())
+        .cloned()
+        .collect::<Vec<_>>();
     command
         .subcommand(data_command("run"))
         .subcommand(super::audit::command())
+        .subcommand(only_inherited(
+            super::call::command(),
+            super::call::INHERITED,
+            &globals,
+        ))
         .subcommand(super::diff::command())
+        .subcommand(only_inherited(
+            super::experiment::command(),
+            super::experiment::INHERITED,
+            &globals,
+        ))
         .subcommand(super::recover::command())
+        .subcommand(super::review::command())
+        .subcommand(super::route::command())
         .subcommand(
             Command::new("completions")
                 .about("Generate shell completions without a backend")
@@ -112,6 +129,17 @@ pub(super) fn command() -> Command {
                 .hide(true)
                 .about("Generate the package manual"),
         )
+}
+
+/// Keep inherited options a command refuses out of its help. Each stays
+/// parseable, hidden, so the command can refuse it with its own message.
+fn only_inherited(mut command: Command, accepted: &[&str], globals: &[Arg]) -> Command {
+    for arg in globals {
+        if !accepted.contains(&arg.get_id().as_str()) {
+            command = command.arg(arg.clone().global(false).hide(true));
+        }
+    }
+    command
 }
 
 fn data_command(name: &str) -> Command {
@@ -134,6 +162,18 @@ fn data_command(name: &str) -> Command {
     } else {
         command = command.about("Run a saved question or pipeline from a toolbox");
     }
+    command = command
+        .arg(option(
+            "save-run",
+            "Write an audit manifest for this function run to a new file",
+        ))
+        .arg(
+            option(
+                "question-meaning",
+                "Essential ask shared across wordings when saving a run",
+            )
+            .requires("save-run"),
+        );
     if name != "run" {
         command = command
             .arg(option(
@@ -147,9 +187,14 @@ fn data_command(name: &str) -> Command {
             );
     }
     if !matches!(name, "recognize" | "relate") {
+        let question = Arg::new("question");
+        let question = if matches!(name, "decide" | "choose") {
+            question.required_unless_present("rule")
+        } else {
+            question.required(true)
+        };
         command = command.arg(
-            Arg::new("question")
-                .required(true)
+            question
                 .help(if matches!(name, "annotate" | "run") {
                     "Toolbox path or saved entry name"
                 } else {
@@ -250,6 +295,32 @@ fn data_command(name: &str) -> Command {
                 option("no-means", "Meaning of a false answer [THINKTHEN_NO_MEANS]")
                     .value_name("TEXT"),
             );
+    }
+    if matches!(name, "decide" | "choose") {
+        let (help, conflicts): (_, &[&str]) = if name == "decide" {
+            (
+                "Combine a fitted side-question rule's questions into each decision; then QUESTION is the first FILE",
+                &[
+                    "threshold",
+                    "low",
+                    "high",
+                    "yes-means",
+                    "no-means",
+                    "save-run",
+                    "into",
+                ],
+            )
+        } else {
+            (
+                "Combine a fitted side-question rule's questions into each choice; then QUESTION is the first FILE",
+                &["threshold", "choice", "describe", "save-run", "into"],
+            )
+        };
+        command = command.arg(
+            option("rule", help)
+                .value_name("RULE.json")
+                .conflicts_with_all(conflicts),
+        );
     }
     if matches!(name, "choose" | "tag" | "score" | "rank") {
         command = command.arg(

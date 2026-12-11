@@ -28,7 +28,7 @@ private suspend fun stressConsume(client: ThinkThen, sample: JsonObject, call: I
             }
             is Row.Failed -> {
                 failed++
-                check(codeName(row.error.code) == scenario.required("code").jsonPrimitive.content)
+                check(row.error.code == scenario.required("code").jsonPrimitive.content)
             }
             is Row.Unsure -> error("Stress answer became unsure")
         }

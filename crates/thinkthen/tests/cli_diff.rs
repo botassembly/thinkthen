@@ -146,3 +146,50 @@ fn unsure_choose_find_threshold_replay_refuses_without_network() {
     }
     assert_eq!(trap.count(), 0);
 }
+
+/// A threshold-only diff derives the row the engine gives for the same
+/// probability under the new cut or band.
+#[test]
+fn a_derived_threshold_row_matches_the_engines_answer() {
+    use std::io::Write;
+    let directory = tempfile::tempdir().unwrap();
+    let paths = inputs(directory.path());
+    let mut row: Value =
+        serde_json::from_str(&std::fs::read_to_string(&paths[1]).unwrap()).unwrap();
+    row["answer"] = json!(true);
+    row["probability"] = json!(0.6);
+    std::fs::write(&paths[1], row.to_string()).unwrap();
+    let server = loopback::Loopback::noul(0.6).unwrap();
+    let thresholds: [&[&str]; 2] = [&["--threshold", "0.8"], &["--low", "0.2", "--high", "0.8"]];
+    for threshold in thresholds {
+        let diff = support::command()
+            .arg("diff")
+            .arg(&paths[1])
+            .arg("--manifest")
+            .arg(&paths[0])
+            .args(threshold)
+            .output()
+            .unwrap();
+        assert_eq!(diff.status.code(), Some(0), "{diff:?}");
+        let report: Value = serde_json::from_slice(&diff.stdout).unwrap();
+        let derived = &report["cases"][0]["right"];
+        let mut decide = support::command()
+            .args(["decide", "Is it ready?", "--json"])
+            .args(threshold)
+            .env("THINKTHEN_BASE_URL", server.base())
+            .env("THINKTHEN_API_KEY", loopback::KEY)
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        decide.stdin.take().unwrap().write_all(b"ready").unwrap();
+        let asked = decide.wait_with_output().unwrap();
+        let asked: Value = serde_json::from_slice(&asked.stdout).unwrap();
+        assert_eq!(
+            (&derived["status"], derived.get("answer")),
+            (&asked["status"], asked.get("answer")),
+            "{threshold:?}: {derived} {asked}"
+        );
+    }
+    assert_eq!(server.count(), 2);
+}

@@ -1,0 +1,297 @@
+#!/usr/bin/env python3
+"""Check that scripts/gate-paths picks checks from a branch's changed paths.
+
+Each case builds a throwaway repository holding the real rule and script, with a
+main branch at refs/remotes/origin/main, commits a change and reads the choice.
+"""
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+
+SCRIPTS = Path(__file__).resolve().parent
+
+
+def git(repo, *args):
+    subprocess.run(['git', '-C', str(repo), '-c', 'user.name=gate', '-c', 'user.email=gate@example.invalid',
+                    '-c', 'commit.gpgsign=false', *args], check=True, capture_output=True)
+
+
+def commit(repo, *paths):
+    for path in paths:
+        target = repo / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(target.read_text() + 'changed\n' if target.exists() else 'new\n')
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', 'change')
+
+
+def repository(scratch):
+    repo = Path(tempfile.mkdtemp(dir=scratch))
+    (repo / 'scripts').mkdir()
+    for name in ('gate-paths', 'gate-paths.json'):
+        shutil.copy2(SCRIPTS / name, repo / 'scripts' / name)
+    # pm runs the gate, so scripts/gate-paths has a caller as it does in the repository.
+    (repo / 'sdlc').mkdir()
+    (repo / 'sdlc/pm.json').write_text('{"ticketsGate": "scripts/gate-paths"}\n')
+    # The page that names hand tools; without it the caller check is skipped.
+    (repo / 'AGENTS.md').write_text('Agent instructions.\n')
+    git(repo, 'init', '-q', '-b', 'main')
+    commit(repo, 'crates/thinkthen/src/lib.rs', 'sdk/go/thinkthen/client.go', 'sdk/python/thinkthen/__init__.py')
+    git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    git(repo, 'checkout', '-q', '-b', 'ticket/0000-case')
+    return repo
+
+
+def choose(repo, *args):
+    result = subprocess.run([sys.executable, str(repo / 'scripts/gate-paths'), *args], capture_output=True, text=True)
+    return result.returncode, result.stdout.split(), result.stderr
+
+
+def case(scratch, name, changes, expected_status, expected_checks, message=None):
+    repo = repository(scratch)
+    commit(repo, *changes)
+    status, checks, stderr = choose(repo)
+    problems = []
+    if status != expected_status:
+        problems.append(f'exit {status}, expected {expected_status}')
+    if checks != expected_checks:
+        problems.append(f'checks {checks}, expected {expected_checks}')
+    if message and message not in stderr:
+        problems.append(f'stderr lacks {message!r}: {stderr.strip()}')
+    print(('FAIL ' if problems else 'ok   ') + name + (': ' + '; '.join(problems) if problems else ''))
+    return not problems
+
+
+def claimed(scratch, files):
+    """Run --claimed in a fresh repository holding these files."""
+    repo = repository(scratch)
+    for path, body in files.items():
+        (repo / path).parent.mkdir(parents=True, exist_ok=True)
+        (repo / path).write_text(body)
+    git(repo, 'add', '-A')
+    git(repo, 'commit', '-q', '-m', 'files')
+    status, _, stderr = choose(repo, '--claimed')
+    return status, stderr
+
+
+def main():
+    results = []
+    with tempfile.TemporaryDirectory() as scratch:
+        results.append(case(scratch, 'a Go change runs Go and nothing else', ['sdk/go/thinkthen/client.go'], 0, ['go']))
+        results.append(case(scratch, 'a core change runs the Rust set, not Python or Go',
+                            ['crates/thinkthen/src/lib.rs'], 0, ['rust']))
+        results.append(case(scratch, 'a Python change runs Python', ['sdk/python/thinkthen/__init__.py'], 0, ['python']))
+        results.append(case(scratch, "Rust inside a layer adds Rust lint to that layer's check",
+                            ['sdk/typescript/native/src/lib.rs'], 0, ['rust-lint', 'typescript']))
+        results.append(case(scratch, 'Kotlin runs the one Java and Kotlin check', ['sdk/kotlin/x.kt'], 0, ['jvm']))
+        results.append(case(scratch, "a schema every database's build reads runs those databases' checks",
+                            ['schemas/client.schema.json'], 0, ['rust', 'sqlite', 'postgres', 'duckdb']))
+        results.append(case(scratch, 'a schema no database reads runs only the Rust set',
+                            ['schemas/error.schema.json'], 0, ['rust']))
+        results.append(case(scratch, "the contract runs the site check, which compares the error-code lists with it",
+                            ['schemas/contract.json'], 0, ['rust', 'postgres', 'duckdb', 'site']))
+        results.append(case(scratch, "a change to the general call's contract runs Python's check",
+                            ['schemas/operations.json'], 0, ['rust', 'python']))
+        results.append(case(scratch, 'a plan-only change runs only the cheap checks', ['sdlc/tickets/0001-x.md'], 0, []))
+        results.append(case(scratch, 'a site page no Rust test reads runs only the site check, which compiles no Rust',
+                            ['site/src/content/docs/quickstart.mdx'], 0, ['site']))
+        results.append(case(scratch, "a guide runs its language's check and the site check, which writes its page",
+                            ['docs/surfaces/go.md'], 0, ['go', 'site']))
+        results.append(case(scratch, "Python's check script runs only Python's check, not the checks that share its Ruff",
+                            ['scripts/python-gate'], 0, ['python']))
+        results.append(case(scratch, "a script only the site's hand-run job runs skips the site check",
+                            ['scripts/zig-package'], 0, ['zig']))
+        results.append(case(scratch, 'a path no rule claims fails', ['sdk/go/a.go', 'newtop/thing.txt'], 1, [],
+                            'newtop/thing.txt'))
+        results.append(case(scratch, 'a script the rule does not know fails', ['scripts/brand-new-check'], 1, [],
+                            'add them to a rule'))
+        # On main itself, the change is the last commit.
+        repo = repository(scratch)
+        commit(repo, 'sdk/swift/Sources/x.swift')
+        git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        status, checks, _ = choose(repo)
+        ok = status == 0 and checks == ['swift']
+        print(('ok   ' if ok else 'FAIL ') + f'on main, the last commit decides (exit {status}, {checks})')
+        results.append(ok)
+        # A deleted script keeps the checks its rule named, though the change drops its name.
+        repo = repository(scratch)
+        commit(repo, 'scripts/readme-example')
+        git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        rule = repo / 'scripts/gate-paths.json'
+        rule.write_text(rule.read_text().replace('"scripts/readme-example"', ''))
+        git(repo, 'rm', '-q', 'scripts/readme-example')
+        git(repo, 'commit', '-q', '-am', 'delete')
+        status, checks, stderr = choose(repo)
+        ok = status == 0 and checks == ['go', 'c-sdk', 'gate-rule']
+        print(('ok   ' if ok else 'FAIL ') + f'a deleted script runs its old rule\'s checks (exit {status}, {checks})')
+        results.append(ok)
+        # A deleted script whose rule named no checks, and whose name leaves the rule, is still claimed.
+        repo = repository(scratch)
+        commit(repo, 'scripts/unreached')
+        git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        rule = repo / 'scripts/gate-paths.json'
+        rule.write_text(rule.read_text().replace(', "scripts/unreached"', ''))
+        git(repo, 'rm', '-q', 'scripts/unreached')
+        git(repo, 'commit', '-q', '-am', 'delete')
+        status, checks, _ = choose(repo)
+        ok = status == 0 and checks == ['gate-rule']
+        print(('ok   ' if ok else 'FAIL ') + f'a deleted script whose rule named no checks stays claimed (exit {status}, {checks})')
+        results.append(ok)
+        # A change that narrows a deleted script's rule still runs the checks it dropped.
+        repo = repository(scratch)
+        commit(repo, 'scripts/readme-example')
+        git(repo, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+        rule = repo / 'scripts/gate-paths.json'
+        rule.write_text(rule.read_text().replace('"paths": ["scripts/readme-example"], "checks": ["c-sdk", "go"]',
+                                                 '"paths": ["scripts/readme-example"], "checks": ["go"]'))
+        git(repo, 'rm', '-q', 'scripts/readme-example')
+        git(repo, 'commit', '-q', '-am', 'narrow and delete')
+        status, checks, _ = choose(repo)
+        ok = status == 0 and checks == ['go', 'c-sdk', 'gate-rule']
+        print(('ok   ' if ok else 'FAIL ') + f'a deleted script keeps the checks its narrowed rule dropped (exit {status}, {checks})')
+        results.append(ok)
+        # Without a base the change cannot be found, so the gate fails.
+        repo = repository(scratch)
+        commit(repo, 'sdk/go/a.go')
+        git(repo, 'update-ref', '-d', 'refs/remotes/origin/main')
+        status, checks, stderr = choose(repo)
+        ok = status == 1 and checks == [] and 'cannot tell what changed' in stderr
+        print(('ok   ' if ok else 'FAIL ') + f'without main the gate fails (exit {status})')
+        results.append(ok)
+        # The rule's own check: a tracked file no rule claims fails.
+        status, _, stderr = choose(repo, '--claimed')
+        ok = status == 0
+        commit(repo, 'mystery/file')
+        status, _, stderr = choose(repo, '--claimed')
+        ok = ok and status == 1 and 'mystery/file' in stderr
+        print(('ok   ' if ok else 'FAIL ') + 'every tracked file must be claimed')
+        results.append(ok)
+        # A helper a check imports or sources must carry that check, or a change to it skips the check.
+        for name, user, text, helper, check in (
+                ('imports', 'scripts/go-probe', 'from release_probe import x\n', 'scripts/release_probe.py', 'go'),
+                ('sources', 'scripts/ruby-probe', '. scripts/release-probe-env\n', 'scripts/release-probe-env', 'ruby'),
+                ('runs', 'sdk/zig/run.sh', 'python3 scripts/release-probe-run --check\n', 'scripts/release-probe-run', 'zig')):
+            repo = repository(scratch)
+            for path, body in ((user, text), (helper, 'x = 1\n')):
+                (repo / path).parent.mkdir(parents=True, exist_ok=True)
+                (repo / path).write_text(body)
+            git(repo, 'add', '-A')
+            git(repo, 'commit', '-q', '-m', 'helper')
+            status, _, stderr = choose(repo, '--claimed')
+            ok = status == 1 and f'{helper} is used by {user}; its rule must also name {check}' in stderr
+            print(('ok   ' if ok else 'FAIL ') + f'a helper a {check} file {name} must carry the {check} check')
+            results.append(ok)
+        # A script nothing calls fails, naming it: the path rule and plans name scripts but call none,
+        # and a script only an uncalled script names has no caller either. A document naming it marks
+        # a hand tool.
+        repo = repository(scratch)
+        for path, body in (('scripts/release-orphan', 'python3 scripts/release_orphan_helper.py\n'),
+                           ('scripts/release_orphan_helper.py', 'x = 1\n'),
+                           ('sdlc/tickets/0001-x.md', 'Run scripts/release-orphan by hand.\n')):
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(body)
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', 'orphan')
+        status, _, stderr = choose(repo, '--claimed')
+        ok = status == 1 and 'scripts/release-orphan\n' in stderr + '\n' and 'scripts/release_orphan_helper.py' in stderr
+        print(('ok   ' if ok else 'FAIL ') + f'a script nothing calls fails, with the helpers only it calls (exit {status})')
+        results.append(ok)
+        # Text that names a script without calling it leaves it uncalled.
+        for path, body in (('sdk/go/run.sh', 'true  # scripts/release-orphan\n'),
+                           ('sdk/go/run.py', '"""Like scripts/release-orphan."""\n'),
+                           ('.gitignore', 'scripts/release-orphan\n'),
+                           ('README.md', '<!-- run scripts/release-orphan -->\n'),
+                           ('README.md', 'Ticket 0001 deleted scripts/release-orphan.\n'),
+                           ('.github/README.md', 'See https://example.invalid/scripts/release-orphan\n'),
+                           ('README.md', 'Run site/scripts/release-orphan.\n')):
+            (repo / path).parent.mkdir(parents=True, exist_ok=True)
+            (repo / path).write_text(body)
+            git(repo, 'add', '-A')
+            git(repo, 'commit', '-q', '-m', 'mention')
+            status, _, stderr = choose(repo, '--claimed')
+            ok = status == 1 and 'scripts/release-orphan\n' in stderr + '\n'
+            print(('ok   ' if ok else 'FAIL ') + f'{body.strip()!r} in {path} is not a call (exit {status})')
+            results.append(ok)
+            git(repo, 'rm', '-q', path)
+            git(repo, 'commit', '-q', '-m', 'unmention')
+        (repo / 'README.md').write_text('Run `scripts/release-orphan` before a release.\n')
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', 'document')
+        status, _, stderr = choose(repo, '--claimed')
+        ok = status == 0
+        print(('ok   ' if ok else 'FAIL ') + f'a hand tool a document names passes (exit {status}) {stderr.strip()}')
+        results.append(ok)
+        # A string after the top of a file, and a document that says a script went away, call nothing.
+        for path, body in (('sdk/go/run.py', 'import os\n\n"""Like scripts/release-orphan."""\n'),
+                           ('README.md', 'Ticket 0001 dropped scripts/release-orphan.\n'),
+                           ('README.md', 'Ticket 0001 retired scripts/release-orphan.\n')):
+            status, stderr = claimed(scratch, {'scripts/release-orphan': 'x = 1\n', path: body})
+            ok = status == 1 and 'scripts/release-orphan\n' in stderr + '\n'
+            print(('ok   ' if ok else 'FAIL ') + f'{body.strip()!r} in {path} is not a call (exit {status})')
+            results.append(ok)
+        # Real calls the caller check must see: a one-word sibling beside a script, a code line that
+        # also says removed, a call after ' #' inside a string, and a document heading.
+        document = {'README.md': 'Run `scripts/release-orphan` before a release.\n'}
+        for name, files in (
+                ('a one-word sibling run beside the script', {**document, 'scripts/notices': 'x = 1\n',
+                                                              'scripts/release-orphan': '"$(dirname "$0")/notices" --check\n'}),
+                ("a one-word script by Python's path parts", {**document, 'scripts/words': 'x = 1\n',
+                                                               'scripts/release-orphan': "run(ROOT / 'scripts' / 'words')\n"}),
+                ('a code line that also says removed', {'scripts/release-orphan': 'x = 1\n',
+                                                        '.github/workflows/x.yml': 'run: scripts/release-orphan && echo removed\n'}),
+                ('a triple-quoted argument on its own line', {'scripts/release-orphan': 'x = 1\n',
+                                                              'sdk/go/run.py': "run(['sh', '-c',\n    '''scripts/release-orphan'''])\n"}),
+                ("a call after ' #' in a string", {'scripts/release-orphan': 'x = 1\n',
+                                                   '.github/workflows/x.yml': "run: sh -c 'echo step #1; scripts/release-orphan'\n"}),
+                ('a document heading', {'scripts/release-orphan': 'x = 1\n',
+                                        'README.md': '## scripts/release-orphan\n\nRun it before a release.\n'})):
+            status, stderr = claimed(scratch, files)
+            ok = status == 0
+            print(('ok   ' if ok else 'FAIL ') + f'{name} is a call (exit {status}) {stderr.strip()}')
+            results.append(ok)
+        # The public copy holds neither AGENTS.md, the page that names hand tools, nor sdlc/, so a
+        # hand tool has no caller there and the caller check is skipped.
+        repo = repository(scratch)
+        (repo / 'scripts/release-orphan').write_text('x = 1\n')
+        (repo / 'AGENTS.md').write_text('Run `scripts/release-orphan` by hand.\n')
+        git(repo, 'add', '-A')
+        git(repo, 'commit', '-q', '-m', 'hand tool')
+        status, _, stderr = choose(repo, '--claimed')
+        ok = status == 0
+        git(repo, 'rm', '-q', '-r', 'AGENTS.md', 'sdlc')
+        git(repo, 'commit', '-q', '-m', 'public copy')
+        status, _, stderr = choose(repo, '--claimed')
+        ok = ok and status == 0
+        print(('ok   ' if ok else 'FAIL ') + f'the public copy, without AGENTS.md and sdlc/, reports no uncalled script (exit {status}) {stderr.strip()}')
+        results.append(ok)
+        # A hand-run job script imposes no checks on the scripts it runs; each needs a document naming it.
+        job = 'site/scripts/source-job.sh'
+        status, stderr = claimed(scratch, {job: 'scripts/release-orphan\n', 'scripts/release-orphan': 'x = 1\n'})
+        ok = status == 1 and f'no document names the hand-run job {job}' in stderr
+        print(('ok   ' if ok else 'FAIL ') + f'a hand-run job no document names fails (exit {status})')
+        results.append(ok)
+        status, stderr = claimed(scratch, {job: 'scripts/release-orphan\n', 'scripts/release-orphan': 'x = 1\n',
+                                           'README.md': f'Start `{job}` by hand in a job.\n'})
+        ok = status == 0
+        print(('ok   ' if ok else 'FAIL ') + f'a hand-run job imposes no checks on what it runs (exit {status}) {stderr.strip()}')
+        results.append(ok)
+        # The Linux release jobs come from the check table; a new check placed nowhere fails.
+        repo = repository(scratch)
+        status, checks, _ = choose(repo, '--linux-release', 'databases')
+        ok = status == 0 and checks == ['sqlite', 'postgres', 'duckdb']
+        print(('ok   ' if ok else 'FAIL ') + f'the databases job runs the three databases (exit {status}, {checks})')
+        results.append(ok)
+        rule = repo / 'scripts/gate-paths.json'
+        rule.write_text(rule.read_text().replace('"checks": {', '"checks": {\n    "cobol": "COBOL\'s check",', 1))
+        status, checks, stderr = choose(repo, '--linux-release', 'rust')
+        ok = status == 1 and checks == [] and 'places no Linux job or hosted for: cobol' in stderr
+        print(('ok   ' if ok else 'FAIL ') + f'a check no Linux job or hosted list places fails (exit {status})')
+        results.append(ok)
+    if not all(results):
+        raise SystemExit(1)
+
+
+if __name__ == '__main__':
+    main()

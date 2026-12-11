@@ -38,10 +38,6 @@ def ruby_conversion_contract
     source = Enumerator.new { |out| out << "record"; raise TypeError, "caller enumeration error" }
     error = raises(TypeError) { client.decide_each("Ready?", source).to_a }
     equal("caller enumeration error", error.message, "caller iterator failure keeps its identity")
-    [Float::NAN, Float::INFINITY, -Float::INFINITY].each do |threshold|
-      error = raises(ThinkThen::UsageError) { client.decide("Ready?", "record", threshold: threshold) }
-      equal(:"usage.threshold", error.code, "nonfinite numeric threshold uses engine admission")
-    end
     raises(ThinkThen::UsageError) { client.rank("Urgency?", ["record"], levels: %w[low high], top: 1.5) }
     token = ThinkThen::Cancel.new
     token.cancel
@@ -77,7 +73,6 @@ def ruby_packaging
   end
   equal(spec.homepage + "/blob/v#{ThinkThen::VERSION}/sdk/ruby/API.md", spec.metadata.fetch("documentation_uri"), "documentation matches the installed tag")
   signatures = Dir[File.join(spec.full_gem_path, "sig", "*.rbs")]
-  assert(signatures.any? { |path| File.basename(path) == "error_codes.rbs" }, "generated code types ship in the gem")
   assert(signatures.any? { |path| File.basename(path) == "thinkthen.rbs" }, "public RBS ships in the gem")
 end
 

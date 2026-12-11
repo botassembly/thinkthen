@@ -23,18 +23,10 @@ def stage(libraries, destination, notices):
     shutil.copy2(ROOT / 'crates/thinkthen-ffi/include/thinkthen.h', go / 'thinkthen.h')
     shutil.copy2(ROOT / 'LICENSE', go / 'LICENSE')
     swift = destination / 'sdk/swift'
-    shutil.copytree(ROOT / 'sdk/swift', swift, ignore=shutil.ignore_patterns('Native', '.build', 'tests', 'generate-codes.py'))
+    shutil.copytree(ROOT / 'sdk/swift', swift, ignore=shutil.ignore_patterns('Native', '.build', 'tests'))
     (swift / 'README.md').write_bytes(released_readme('swift'))
     (swift / 'VERSION').write_text(version() + '\n')
     shutil.copy2(ROOT / 'LICENSE', swift / 'LICENSE')
-    (swift / 'Sources/CThinkThen/include').mkdir(parents=True, exist_ok=True)
-    shutil.copy2(ROOT / 'crates/thinkthen-ffi/include/thinkthen.h',
-                 swift / 'Sources/CThinkThen/include/thinkthen.h')
-    import subprocess
-    import sys
-    subprocess.run([sys.executable, str(ROOT / 'sdk/swift/generate-codes.py'),
-                    str(ROOT / 'schemas/contract.json'),
-                    str(swift / 'Sources/ThinkThen/ErrorCode.swift')], check=True)
     stage_go_libraries(libraries, go)
     for target, library in libraries.items():
         asset = swift / 'Sources/ThinkThen/Native' / RIDS[target] / library.name

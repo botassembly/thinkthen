@@ -20,6 +20,7 @@ from ._questions import (
     RankQuestion,
     RecognizeQuestion,
     RelateQuestion,
+    Rule,
     ScoreQuestion,
     TagQuestion,
 )
@@ -75,7 +76,7 @@ async def aclose_default_client() -> None:
 
 @overload
 async def decide(
-    question: DecideQuestion,
+    question: DecideQuestion | Rule,
     record: Record,
     *,
     name: str | None = None,
@@ -101,7 +102,7 @@ async def decide(*args: Any, client: AsyncClient | None = None, **kwargs: Any) -
 
 @overload
 def decide_stream(
-    question: DecideQuestion,
+    question: DecideQuestion | Rule,
     records: Iterable[Record] | AsyncIterable[Record],
     *,
     name: str | None = None,
@@ -154,7 +155,7 @@ def filter(*args: Any, client: AsyncClient | None = None, **kwargs: Any) -> Any:
 
 @overload
 async def choose(
-    question: ChooseQuestion[_Label],
+    question: ChooseQuestion[_Label] | Rule,
     record: Record,
     *,
     name: str | None = None,
@@ -193,7 +194,7 @@ async def choose(*args: Any, client: AsyncClient | None = None, **kwargs: Any) -
 
 @overload
 def choose_stream(
-    question: ChooseQuestion[_Label],
+    question: ChooseQuestion[_Label] | Rule,
     records: Iterable[Record] | AsyncIterable[Record],
     *,
     name: str | None = None,

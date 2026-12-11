@@ -5,7 +5,7 @@ from __future__ import annotations
 import atexit
 import json
 import logging
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import AsyncIterable, Callable, Iterable, Mapping
 from dataclasses import fields
 from threading import Event, RLock
 from typing import Any, TypeVar, cast, overload
@@ -27,6 +27,7 @@ from ._questions import (
     RankQuestion,
     RecognizeQuestion,
     RelateQuestion,
+    Rule,
     ScoreQuestion,
     TagQuestion,
     _Question,
@@ -34,8 +35,20 @@ from ._questions import (
     choice_members,
     definition,
 )
-from ._runtime import Cancel, binding, encode, single_record, source
-from ._streams import KeptStream, RowStream
+from ._runtime import (
+    Cancel,
+    Held,
+    binding,
+    call,
+    encode,
+    held,
+    reject,
+    report,
+    request_text,
+    single_record,
+    source,
+)
+from ._streams import CallStream, KeptStream, RowStream
 from ._types import (
     AnnotateRow,
     Backend,
@@ -65,15 +78,19 @@ _log = logging.getLogger("thinkthen")
 _log.addHandler(logging.NullHandler())
 
 
-def _milliseconds(value: float) -> int:
-    try:
-        seconds = float(value)
-        exact = seconds == value
-    except Exception:  # noqa: BLE001 - host conversion must use the static engine error.
-        binding(_native.reject_settings_conversion)
-    if not exact:
-        binding(_native.reject_settings_conversion)
-    return binding(lambda: _native.seconds_to_millis(seconds))
+def arguments(
+    function: str, collection: bool, args: tuple[Any, ...], options: dict[str, Any]
+) -> tuple[Any, Any]:
+    """A call's question and its records, as given by position or by name."""
+    key = "records" if collection else "record"
+    if function in {"recognize", "relate"} and len(args) == 1:
+        return None, args[0]
+    question = (
+        args[0] if args else options.pop("question", options.pop("toolbox", None))
+    )
+    if len(args) < 2 and key not in options:
+        raise TypeError(f"{key} is required")
+    return question, args[1] if len(args) > 1 else options.pop(key)
 
 
 class Client:
@@ -90,8 +107,7 @@ class Client:
     ) -> None:
         """Open a client.
 
-        Without ``backend``, the client reads ``THINKTHEN_BACKEND`` as the
-        command does, and then uses System One.
+        Without ``backend``, the library chooses one as the command does.
         """
         values: dict[str, object] = {
             "url": url,
@@ -101,47 +117,42 @@ class Client:
             "max_requests": max_requests,
         }
         if backend is not None:
-            # Omitted, the shared settings read THINKTHEN_BACKEND as the command does.
             values["backend"] = backend
-        if isinstance(batch, bool):
-            binding(_native.reject_settings_conversion)
         if retry is not None:
             if not isinstance(retry, RetryPolicy):
-                binding(_native.reject_settings_conversion)
-            policy: dict[str, object] = {}
-            for field in fields(retry):
-                name, value = field.name, getattr(retry, field.name)
-                if value is None:
-                    continue
-                if name == "max_retries":
-                    # Retry counts are JSON values with one native admission
-                    # rule. Preserve invalid representable values for its exact
-                    # redacted diagnostic instead of replacing that contract.
-                    policy[name] = value
-                else:
-                    if isinstance(value, bool) or not isinstance(value, (int, float)):
-                        binding(_native.reject_settings_conversion)
-                    policy[name + "_ms"] = _milliseconds(value)
-            values["retry"] = policy
-        settings = encode(values, _native.reject_settings_conversion)
-        self._native: _native.NativeEngine | None = binding(
-            lambda: _native.NativeEngine(settings)
+                reject("usage.settings")
+            # The core reads seconds as the caller wrote them.
+            values["retry"] = {
+                field.name
+                if field.name == "max_retries"
+                else field.name + "_seconds": value
+                for field in fields(retry)
+                if (value := getattr(retry, field.name)) is not None
+            }
+        settings = encode(values, "usage.settings")
+        self._native: _native.NativeClient | None = binding(
+            lambda: _native.NativeClient(settings)
         )
         self._closed = Event()
         self._final_usage: Usage | None = None
         self._lock = RLock()
-        self._active: WeakSet[RowStream[Any]] = WeakSet()
+        self._active: WeakSet[RowStream[Any] | CallStream] = WeakSet()
+
+    def _engine(self) -> _native.NativeClient:
+        engine = self._native
+        if engine is None:
+            reject("usage.closed")
+        return engine
 
     @property
     def settings(self) -> ClientSettings:
         with self._lock:
-            engine = self._native
-            if engine is None:
-                binding(_native.reject_closed_client)
+            engine = self._engine()
             value = json.loads(binding(lambda: engine.settings))
         retry = value["retry"]
+        backend = value["backend"]
         return ClientSettings(
-            Backend(value["backend"]),
+            next((known for known in Backend if known.value == backend), backend),
             value["model"],
             value["url"],
             value["batch"],
@@ -159,10 +170,8 @@ class Client:
         with self._lock:
             if self._final_usage is not None:
                 return self._final_usage
-            engine = self._native
-            if engine is None:
-                binding(_native.reject_closed_client)
-            return Usage._from_json(binding(lambda: engine.usage))
+            engine = self._engine()
+            return Usage._from_json(report({"operation": "usage"}, engine))
 
     def __repr__(self) -> str:
         return f"Client(closed={self._native is None})"
@@ -183,7 +192,9 @@ class Client:
                 stream.cancel()
             for stream in active:
                 stream.close()
-            snapshot = Usage._from_json(binding(engine.usage_settled))
+            snapshot = Usage._from_json(
+                report({"operation": "usage", "settled": True}, engine)
+            )
             with self._lock:
                 self._final_usage = snapshot
         finally:
@@ -196,17 +207,39 @@ class Client:
     def __exit__(self, *exception: object) -> None:
         self.close()
 
+    def call(
+        self,
+        request: Mapping[str, object],
+        records: Iterable[Record] | None = None,
+    ) -> CallStream:
+        """Run any operation the core offers, from a request naming it.
+
+        Each result comes back as plain JSON values. ``records`` streams more
+        records after any the request carries.
+        """
+        # Results are plain JSON, so a record is dropped once the call settles it.
+        originals = Held()
+        inputs = None if records is None else source(records, originals)
+        with self._lock:
+            native = call(request, self._engine(), inputs)
+            originals.follow(native)
+            stream = CallStream(native)
+            self._active.add(stream)
+        return stream
+
     def _rows(
         self,
         function: str,
         question: object,
-        records: Iterable[Any],
+        records: Iterable[Any] | AsyncIterable[Any],
         convert: Callable[[object], object] | None = None,
         /,
         *,
         name: str | None = None,
         cancel: Cancel | None = None,
-        **options: object,
+        kept: bool = False,
+        asynchronous: bool = False,
+        **options: Any,
     ) -> RowStream[Any]:
         shape_question = question
         members = getattr(question, "_members", {})
@@ -216,16 +249,23 @@ class Client:
             if domain is not _MISSING:
                 members = choice_members(domain, domain_name)
         children = annotation_members(question) if function == "annotate" else {}
-
-        loaded: _native.NativeQuestion | None = None
-        if isinstance(question, _Question):
-            if question._native.function != function or any(
-                value is not None and value is not _MISSING
-                for value in options.values()
-            ):
-                binding(_native.reject_question_conversion)
-            loaded = question._native
-            payload: dict[str, object] = {"name": name}
+        given = any(
+            value is not None and value is not _MISSING for value in options.values()
+        )
+        request: dict[str, object] = {"operation": "ask"}
+        if isinstance(question, Rule):
+            # A rule's request has no place for question options.
+            if given:
+                reject("usage.question")
+            request["rule"] = question._rule
+            request["function"] = function
+            if name is not None:
+                request["name"] = name
+        elif isinstance(question, _Question):
+            if question._function != function or given:
+                reject("usage.question")
+            request["question"] = json.loads(question._definition)
+            request["name"] = name
         else:
             if function == "annotate":
                 if isinstance(question, Mapping):
@@ -240,39 +280,40 @@ class Client:
             admitted = definition(function, question, **options)
             if function == "choose":
                 shape_question = admitted
-            payload = {"question": admitted, "name": name}
-        request = encode(payload, _native.reject_question_conversion)
+            request["question"] = admitted
+            request["name"] = name
+        if kept:
+            # A filter's kept and failed rows, in order; the failed ones are not
+            # shown but held for the one error that names them.
+            request["kept_and_failed"] = True
         handle = cancel if cancel is not None else Cancel()
+        originals = Held()
         with self._lock:
-            engine = self._native
-            if engine is None:
-                binding(_native.reject_closed_client)
-            start = (
-                engine.start_finite
-                if isinstance(records, (list, tuple))
-                else engine.start
-            )
-            failures: dict[int, str] = {}
-            native = binding(
-                lambda: start(
-                    request,
-                    source(records, failures, convert),
-                    handle._native,
-                    True,
-                    loaded,
-                ),
-                function=function,
-            )
+            engine = self._engine()
+            if asynchronous:
+                text, carried = request_text(request, held(records, originals))
+                native = binding(lambda: _native.call(text, engine))
+                unsent = None if carried else records
+            else:
+                inputs = source(cast(Iterable[Any], records), originals, convert)
+                native = call(
+                    request, engine, inputs, held(records, originals, convert)
+                )
+                unsent = None
             stream: RowStream[Any] = RowStream(
                 native,
-                failures,
+                originals,
                 len(records) if isinstance(records, (list, tuple)) else 0,
                 function=function,
                 question=shape_question,
                 members=members,
                 children=children,
+                cancel=handle,
+                records=unsent,
+                kept=kept,
             )
             self._active.add(stream)
+        handle._watch(stream.cancel)
         _log.debug("%s", function)
         return stream
 
@@ -294,32 +335,14 @@ class Client:
         args: tuple[Any, ...],
         options: dict[str, Any],
     ) -> Any:
-        key = "records" if collection else "record"
-        if function in {"recognize", "relate"} and len(args) == 1:
-            question, records = None, args[0]
-        else:
-            question = (
-                args[0]
-                if args
-                else options.pop("question", options.pop("toolbox", None))
-            )
-            if len(args) < 2 and key not in options:
-                raise TypeError(f"{key} is required")
-            records = args[1] if len(args) > 1 else options.pop(key)
-        domain = {"recognize": "kinds", "relate": "rules"}.get(function)
-        if (
-            domain is not None
-            and not isinstance(question, _Question)
-            and domain not in options
-        ):
-            raise TypeError(f"{domain} is required")
+        question, records = arguments(function, collection, args, options)
         method = self._rows if collection else self._single
         return method(function, question, records, **options)
 
     @overload
     def decide(
         self,
-        question: DecideQuestion,
+        question: DecideQuestion | Rule,
         record: Record,
         *,
         name: str | None = None,
@@ -338,34 +361,13 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> DecideRow: ...
-    def decide(
-        self,
-        question: Any,
-        record: Any,
-        *,
-        threshold: Any = None,
-        field: Any = None,
-        yes_means: Any = None,
-        no_means: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        return self._single(
-            "decide",
-            question,
-            record,
-            threshold=threshold,
-            field=field,
-            yes_means=yes_means,
-            no_means=no_means,
-            name=name,
-            cancel=cancel,
-        )
+    def decide(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("decide", False, args, options)
 
     @overload
     def decide_stream(
         self,
-        question: DecideQuestion,
+        question: DecideQuestion | Rule,
         records: Iterable[Record],
         *,
         name: str | None = None,
@@ -384,29 +386,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RowStream[DecideRow]: ...
-    def decide_stream(
-        self,
-        question: Any,
-        records: Any,
-        *,
-        threshold: Any = None,
-        field: Any = None,
-        yes_means: Any = None,
-        no_means: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        return self._rows(
-            "decide",
-            question,
-            records,
-            threshold=threshold,
-            field=field,
-            yes_means=yes_means,
-            no_means=no_means,
-            name=name,
-            cancel=cancel,
-        )
+    def decide_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("decide", True, args, options)
 
     @overload
     def filter(
@@ -430,37 +411,14 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> KeptStream[T]: ...
-    def filter(
-        self,
-        question: Any,
-        records: Any,
-        *,
-        threshold: Any = None,
-        field: Any = None,
-        yes_means: Any = None,
-        no_means: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
+    def filter(self, *args: Any, **options: Any) -> Any:
         """Yield kept original records, then raise once for accumulated failures."""
-        return KeptStream(
-            self._rows(
-                "filter",
-                question,
-                records,
-                threshold=threshold,
-                field=field,
-                yes_means=yes_means,
-                no_means=no_means,
-                name=name,
-                cancel=cancel,
-            )
-        )
+        return KeptStream(self._invoke("filter", True, args, {**options, "kept": True}))
 
     @overload
     def choose(
         self,
-        question: ChooseQuestion[_Label],
+        question: ChooseQuestion[_Label] | Rule,
         record: Record,
         *,
         name: str | None = None,
@@ -492,36 +450,13 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> ChooseRow[_Label]: ...
-    def choose(
-        self,
-        question: Any,
-        record: Any,
-        *,
-        choices: Any = _MISSING,
-        threshold: Any = None,
-        field: Any = None,
-        descriptions: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        if not isinstance(question, _Question) and choices is _MISSING:
-            raise TypeError("choices is required")
-        return self._single(
-            "choose",
-            question,
-            record,
-            choices=choices,
-            threshold=threshold,
-            field=field,
-            descriptions=descriptions,
-            name=name,
-            cancel=cancel,
-        )
+    def choose(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("choose", False, args, options)
 
     @overload
     def choose_stream(
         self,
-        question: ChooseQuestion[_Label],
+        question: ChooseQuestion[_Label] | Rule,
         records: Iterable[Record],
         *,
         name: str | None = None,
@@ -553,31 +488,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RowStream[ChooseRow[_Label]]: ...
-    def choose_stream(
-        self,
-        question: Any,
-        records: Any,
-        *,
-        choices: Any = _MISSING,
-        threshold: Any = None,
-        field: Any = None,
-        descriptions: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        if not isinstance(question, _Question) and choices is _MISSING:
-            raise TypeError("choices is required")
-        return self._rows(
-            "choose",
-            question,
-            records,
-            choices=choices,
-            threshold=threshold,
-            field=field,
-            descriptions=descriptions,
-            name=name,
-            cancel=cancel,
-        )
+    def choose_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("choose", True, args, options)
 
     @overload
     def tag(
@@ -614,31 +526,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> TagRow[_Label]: ...
-    def tag(
-        self,
-        question: Any,
-        record: Any,
-        *,
-        labels: Any = _MISSING,
-        threshold: Any = None,
-        field: Any = None,
-        descriptions: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        if not isinstance(question, _Question) and labels is _MISSING:
-            raise TypeError("labels is required")
-        return self._single(
-            "tag",
-            question,
-            record,
-            labels=labels,
-            threshold=threshold,
-            field=field,
-            descriptions=descriptions,
-            name=name,
-            cancel=cancel,
-        )
+    def tag(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("tag", False, args, options)
 
     @overload
     def tag_stream(
@@ -675,31 +564,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RowStream[TagRow[_Label]]: ...
-    def tag_stream(
-        self,
-        question: Any,
-        records: Any,
-        *,
-        labels: Any = _MISSING,
-        threshold: Any = None,
-        field: Any = None,
-        descriptions: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        if not isinstance(question, _Question) and labels is _MISSING:
-            raise TypeError("labels is required")
-        return self._rows(
-            "tag",
-            question,
-            records,
-            labels=labels,
-            threshold=threshold,
-            field=field,
-            descriptions=descriptions,
-            name=name,
-            cancel=cancel,
-        )
+    def tag_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("tag", True, args, options)
 
     @overload
     def score(
@@ -722,29 +588,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> ScoreRow: ...
-    def score(
-        self,
-        question: Any,
-        record: Any,
-        *,
-        levels: Any = _MISSING,
-        field: Any = None,
-        descriptions: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        if not isinstance(question, _Question) and levels is _MISSING:
-            raise TypeError("levels is required")
-        return self._single(
-            "score",
-            question,
-            record,
-            levels=levels,
-            field=field,
-            descriptions=descriptions,
-            name=name,
-            cancel=cancel,
-        )
+    def score(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("score", False, args, options)
 
     @overload
     def score_stream(
@@ -767,29 +612,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RowStream[ScoreRow]: ...
-    def score_stream(
-        self,
-        question: Any,
-        records: Any,
-        *,
-        levels: Any = _MISSING,
-        field: Any = None,
-        descriptions: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        if not isinstance(question, _Question) and levels is _MISSING:
-            raise TypeError("levels is required")
-        return self._rows(
-            "score",
-            question,
-            records,
-            levels=levels,
-            field=field,
-            descriptions=descriptions,
-            name=name,
-            cancel=cancel,
-        )
+    def score_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("score", True, args, options)
 
     @overload
     def rank(
@@ -813,31 +637,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RowStream[RankRow[T]]: ...
-    def rank(
-        self,
-        question: Any,
-        records: Any,
-        *,
-        levels: Any = _MISSING,
-        top: Any = None,
-        field: Any = None,
-        descriptions: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        if not isinstance(question, _Question) and levels is _MISSING:
-            raise TypeError("levels is required")
-        return self._rows(
-            "rank",
-            question,
-            records,
-            levels=levels,
-            top=top,
-            field=field,
-            descriptions=descriptions,
-            name=name,
-            cancel=cancel,
-        )
+    def rank(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("rank", True, args, options)
 
     @overload
     def find(
@@ -859,25 +660,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> FindRow: ...
-    def find(
-        self,
-        question: Any,
-        record: Any,
-        *,
-        threshold: Any = None,
-        field: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        return self._single(
-            "find",
-            question,
-            record,
-            threshold=threshold,
-            field=field,
-            name=name,
-            cancel=cancel,
-        )
+    def find(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("find", False, args, options)
 
     @overload
     def find_stream(
@@ -899,25 +683,8 @@ class Client:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RowStream[FindRow]: ...
-    def find_stream(
-        self,
-        question: Any,
-        records: Any,
-        *,
-        threshold: Any = None,
-        field: Any = None,
-        name: str | None = None,
-        cancel: Cancel | None = None,
-    ) -> Any:
-        return self._rows(
-            "find",
-            question,
-            records,
-            threshold=threshold,
-            field=field,
-            name=name,
-            cancel=cancel,
-        )
+    def find_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("find", True, args, options)
 
     @overload
     def recognize(

@@ -1,0 +1,5 @@
+# Sourced by the native jobs: the release's own Cargo home. Its config.toml stays
+# empty, so the Mac and Linux halves and the registration share one native key.
+CARGO_HOME=$("$jobs/prepared" cargo_home)
+mkdir -p "$CARGO_HOME"
+[ -e "$CARGO_HOME/config.toml" ] || : > "$CARGO_HOME/config.toml"

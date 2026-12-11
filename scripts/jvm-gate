@@ -19,6 +19,13 @@ cd "$(dirname "$0")/.."
 root=$PWD
 : "${THINKTHEN_NATIVE_FIXTURES:?prepare native ABI fixtures before running jvm-gate}"
 . scripts/jvm-env
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+step native
 unset THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BASE_URL THINKTHEN_BATCH THINKTHEN_LIBRARY CLASSPATH JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS
 "$JAVA_HOME/bin/java" -version
 "$JAVA_HOME/bin/javac" -version
@@ -27,7 +34,7 @@ if [ -n "${THINKTHEN_JVM_NATIVE_ASSETS:-}" ]; then
 else
   cargo build --offline --locked -p thinkthen-ffi -p loopback --bin loopback --lib
 fi
-"$jvm_python" scripts/jvm-generated
+step package
 rm -rf sdk/java/library/target/classes sdk/kotlin/target/classes
 native_target=${CARGO_TARGET_DIR:-target}
 resource="sdk/java/library/target/classes/io/thinkthen/native/$jvm_platform"
@@ -45,14 +52,16 @@ if [ -n "${LLVM_PROFILE_FILE:-}" ]; then
   cp "$native_target/debug/$jvm_library" "$resource/"
 fi
 scratch=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$scratch"; exit "$gate_status"' EXIT
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$scratch"; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
 "$jvm_python" scripts/jvm_repository.py seed "$cache/m2" "$scratch/m2"
 mvn -o -B -q -f sdk/java/pom.xml -Dmaven.repo.local="$scratch/m2" install -DskipTests
+step kotlin-reference
 "$jvm_python" sdk/kotlin/tests/api_dump.py "$JAVA_HOME/bin/javap" "$(ls sdk/kotlin/target/thinkthen-kotlin-*.jar)" sdk/kotlin/api/thinkthen-kotlin.api
 mvn -o -B -q -f sdk/java/pom.xml -Dmaven.repo.local="$scratch/m2" -Pdokka -pl ../kotlin package -DskipTests
 test -s sdk/kotlin/target/dokka/index.html
 echo 'Kotlin reference builds'
+step consumer-build
 "$jvm_python" scripts/jvm_repository.py consumer "$root" "$scratch"
 case "$native_target" in /*) ;; *) native_target="$root/$native_target" ;; esac
 native_input="$native_target/debug/$jvm_library"
@@ -92,27 +101,57 @@ mkdir -p "$scratch/home"
 XDG_CACHE_HOME="$scratch/home/.cache"
 export XDG_CACHE_HOME
 java() { command "$JAVA_HOME/bin/java" "-Duser.home=$scratch/home" "$@"; }
+# The guide examples and the isolation check share no files, so they run side by side;
+# each prints its own log and seconds when all have ended.
+java_examples() {
+    if [ "$java_host_only" = 1 ]; then
+        "$jvm_python" "$root/scripts/java-example-check" "$classpath" "$scratch/target/classes" --host-only
+    else
+        "$jvm_python" "$root/scripts/java-example-check" "$classpath" "$scratch/target/classes"
+    fi
+}
+kotlin_examples() {
+    if [ "$kotlin_host_only" = 1 ]; then
+        "$jvm_python" "$root/scripts/kotlin-example-check" "$classpath" "$scratch/m2" "$scratch/home" --host-only
+    else
+        "$jvm_python" "$root/scripts/kotlin-example-check" "$classpath" "$scratch/m2" "$scratch/home"
+    fi
+    "$jvm_python" "$root/scripts/kotlin-dispatch-check" "$classpath" "$scratch/m2"
+}
+isolation() {
+    "$jvm_python" "$root/scripts/jvm-isolation-test" "$native_input" "$THINKTHEN_NATIVE_FIXTURES/wrong-major.${jvm_library##*.}" "$jvm_platform" "$jvm_library"
+}
+beside() {
+    ( started=$(date +%s); outcome=0; "$1" > "$scratch/$1.log" 2>&1 || outcome=$?
+      printf '%s %s\n' "$outcome" "$(( $(date +%s) - started ))" > "$scratch/$1.status" ) &
+}
 if [ "$jvm_tail" = 0 ] && [ "$jvm_after_kotlin_abi" = 0 ]; then
+step readme-examples
 "$jvm_python" "$root/scripts/sdk-readme-examples" jvm "$classpath" "$scratch/m2" "$scratch/home"
-if [ "$java_host_only" = 1 ]; then
-    "$jvm_python" "$root/scripts/java-example-check" "$classpath" "$scratch/target/classes" --host-only
-else
-    "$jvm_python" "$root/scripts/java-example-check" "$classpath" "$scratch/target/classes"
-fi
-if [ "$kotlin_host_only" = 1 ]; then
-    "$jvm_python" "$root/scripts/kotlin-example-check" "$classpath" "$scratch/m2" "$scratch/home" --host-only
-else
-    "$jvm_python" "$root/scripts/kotlin-example-check" "$classpath" "$scratch/m2" "$scratch/home"
-fi
-"$jvm_python" "$root/scripts/kotlin-dispatch-check" "$classpath" "$scratch/m2"
+step examples-and-isolation
+beside java_examples
+beside kotlin_examples
+beside isolation
+wait
+side_failed=0
+for side in java_examples kotlin_examples isolation; do
+    cat "$scratch/$side.log"
+    read -r side_status side_seconds < "$scratch/$side.status"
+    printf 'Step %s: %s seconds (exit %s)\n' "$side" "$side_seconds" "$side_status"
+    [ "$side_status" = 0 ] || side_failed=1
+done
+[ "$side_failed" = 0 ]
+step consumer-cases
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" ConsumerCases "$root/construction/stub.json"
 "$jvm_python" "$root/scripts/native-lookup-check" --embedded "$native_input" -- "$JAVA_HOME/bin/java" "-Duser.home=$scratch/home" \
   --enable-native-access=ALL-UNNAMED -cp "$scratch/$classpath" ConsumerCases "$root/construction/stub.json"
 case "$(uname -s)" in
     Darwin) loader_cache="$scratch/home/Library/Caches" ;;
-    *) loader_cache="$XDG_CACHE_HOME" ;;
+    # The isolation consumers leave other engines in the shared cache, so this check gets its own.
+    *) loader_cache="$scratch/loader-cache" ;;
 esac
-"$jvm_python" "$root/scripts/loader-cache-check" "$loader_cache" "$JAVA_HOME/bin/java" "-Duser.home=$scratch/home" --enable-native-access=ALL-UNNAMED -cp "$classpath" ConsumerCases "$root/construction/stub.json" --stub-only
+XDG_CACHE_HOME="$loader_cache" "$jvm_python" "$root/scripts/loader-cache-check" "$loader_cache" "$JAVA_HOME/bin/java" "-Duser.home=$scratch/home" --enable-native-access=ALL-UNNAMED -cp "$classpath" ConsumerCases "$root/construction/stub.json" --stub-only
+step layer-cases
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" KotlinCasesKt "$root/construction/stub.json"
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" OptionCases "$root/construction/options.json"
 
@@ -131,13 +170,14 @@ done
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" JavaSettingsCases "$root/schemas/contract.json"
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" consumer.SdkConventionCasesKt
 "$jvm_python" "$root/sdk/java/check-packaging"
-java --enable-native-access=ALL-UNNAMED -cp "$classpath" consumer.AbiAndCodesKt registry "$root/schemas/contract.json"
 java --enable-native-access=dev.thinkthen --module-path "$(cat "$scratch/classpath")" --add-modules ALL-MODULE-PATH -cp target/classes consumer.AbiAndCodesKt abi true
+step abi
 "$jvm_python" "$root/sdk/kotlin/tests/abi.py" "$THINKTHEN_NATIVE_FIXTURES/manifest.json" "$classpath" "$JAVA_HOME/bin/java" "$jvm_platform" "$jvm_library" "$scratch"
 
 
 fi
 if [ "$jvm_tail" = 0 ]; then
+step compile-refusals
 "$jvm_python" - "$root/sdk/kotlin/tests/compile-fail" <<'PYTHON'
 from pathlib import Path
 import sys
@@ -162,6 +202,7 @@ for case in Path(sys.argv[1]).glob('*.kt.fail'):
 print("Kotlin public API compile refusals passed")
 PYTHON
 
+step conformance
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" ConformanceCases "$root/conformance/typed"
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" consumer.ConformanceCasesKt "$root/conformance/typed"
 fi
@@ -179,13 +220,16 @@ if [ "$jvm_tail" = 1 ]; then
     "$jvm_python" "$root/scripts/kotlin-example-check" "$classpath" "$scratch/m2" "$scratch/home" --host-only
     "$jvm_python" "$root/scripts/kotlin-dispatch-check" "$classpath" "$scratch/m2"
 fi
+step surface-and-threads
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" consumer.SurfaceCasesKt "$root/conformance"
-THINKTHEN_BACKEND=stub java --enable-native-access=ALL-UNNAMED -cp "$classpath" consumer.EnvironmentCasesKt
-(export THINKTHEN_BACKEND=; java --enable-native-access=ALL-UNNAMED -cp "$classpath" consumer.EnvironmentCasesKt)
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" consumer.FlowCasesKt "$root/conformance/typed"
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" JavaCacheCases
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" JavaConcurrencyCases
+java --enable-native-access=ALL-UNNAMED -Djdk.virtualThreadScheduler.parallelism=1 -Djdk.virtualThreadScheduler.maxPoolSize=1 -cp "$classpath" JavaStreamThreadCases
 java -Xmx64m -XX:+ExitOnOutOfMemoryError --enable-native-access=ALL-UNNAMED -cp "$classpath" JavaRankMemoryCases
 java --enable-native-access=ALL-UNNAMED -Djdk.virtualThreadScheduler.parallelism=1 -Djdk.virtualThreadScheduler.maxPoolSize=1 -cp "$classpath" JavaOwnershipCases "$root/conformance"
 # A refused ABI fixture is the other engine: its public outcome differs from this tree's.
-"$jvm_python" "$root/scripts/jvm-isolation-test" "$native_input" "$THINKTHEN_NATIVE_FIXTURES/wrong-major.${jvm_library##*.}" "$jvm_platform" "$jvm_library"
+if [ "$jvm_tail" = 1 ] || [ "$jvm_after_kotlin_abi" = 1 ]; then
+    step isolation
+    isolation
+fi

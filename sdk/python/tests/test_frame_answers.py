@@ -260,7 +260,7 @@ def test_coerce_keeps_failures_apart_from_not_sure(
         "ThinkThen returned failed records: record.missing (1), record.empty (1). "
         ".thinkthen.failures() lists them."
     )
-    assert warning.codes == (tt.ErrorCode.RECORD_MISSING, tt.ErrorCode.RECORD_EMPTY)
+    assert warning.codes == ("record.missing", "record.empty")
     assert [row.position for row in warning.rows] == [2, 3]
     # The three rows read alike as answers, and only the failures are listed.
     assert len(answers) == 3
@@ -491,4 +491,4 @@ def test_pandas_float_ids_are_integers_and_null_or_fractional_ids_fail_their_row
         pytest.raises(tt.Failed) as raised,
     ):
         source.thinkthen.decide("Ready?", field="/body", client=selected)
-    assert raised.value.code is tt.ErrorCode.RECORD_INVALID
+    assert raised.value.code == "record.invalid"

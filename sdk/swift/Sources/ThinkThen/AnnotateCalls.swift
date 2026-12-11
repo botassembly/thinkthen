@@ -4,13 +4,9 @@ extension Client {
   private func annotationRows<T: Encodable & Sendable>(
     _ question: AnnotateQuestion, input: any RecordSource, item: T.Type, name: String?
   ) -> AnnotateRows<T> {
-    rows(question, source: input, name: name) { wire, retained in
-      guard let original = retained as? T else {
-        throw CallError.contract(message: "Form lost its original record")
-      }
-      return try wire.decode(
-        AnnotationShape<T>.self, item: original,
-        questions: question.definition)
+    rows(question, source: input, name: name) { row, retained in
+      try decodeRow(
+        AnnotationShape<T>.self, row, item: retained, as: T.self, questions: question.definition)
     }
   }
   public func annotate<S: Sequence & Sendable>(

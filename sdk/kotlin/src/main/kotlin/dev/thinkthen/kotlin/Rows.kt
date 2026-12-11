@@ -1,7 +1,7 @@
 package dev.thinkthen.kotlin
 
 import dev.thinkthen.kotlin.internal.fixedJson
-import dev.thinkthen.kotlin.internal.rowText
+import dev.thinkthen.kotlin.internal.printed
 import dev.thinkthen.kotlin.internal.saved
 import dev.thinkthen.kotlin.internal.questionNameOrder
 import java.util.Objects
@@ -49,7 +49,7 @@ public sealed interface Row<out A, out T> {
         override fun equals(other: Any?): Boolean = other is Answered<*, *> && function == other.function && position == other.position &&
             id == other.id && source == other.source && value == other.value && probability == other.probability && detail == other.detail
         override fun hashCode(): Int = Objects.hash(function, status, value, probability, null, position, id, source, detail)
-        override fun toString(): String = rowText(outcome())
+        override fun toString(): String = printed()
     }
     public class Unsure<out T> internal constructor(
         override val function: FunctionName, override val position: Long, override val id: RecordId?,
@@ -65,7 +65,7 @@ public sealed interface Row<out A, out T> {
         override fun equals(other: Any?): Boolean = other is Unsure<*> && function == other.function && position == other.position &&
             id == other.id && source == other.source && probability.compareTo(other.probability) == 0 && detail == other.detail
         override fun hashCode(): Int = Objects.hash(function, status, null, probability, null, position, id, source, detail)
-        override fun toString(): String = "unsure"
+        override fun toString(): String = printed()
     }
     public class Failed<out T> internal constructor(
         override val function: FunctionName, override val position: Long, override val id: RecordId?,
@@ -82,6 +82,6 @@ public sealed interface Row<out A, out T> {
         override fun equals(other: Any?): Boolean = other is Failed<*> && function == other.function && position == other.position &&
             id == other.id && source == other.source && error == other.error
         override fun hashCode(): Int = Objects.hash(function, status, null, null, error, position, id, source, null)
-        override fun toString(): String = "failed: ${error.code.wireName}: ${dev.thinkthen.kotlin.internal.printWord(error.message)}"
+        override fun toString(): String = printed()
     }
 }

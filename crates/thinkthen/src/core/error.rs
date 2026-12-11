@@ -4,6 +4,8 @@ use serde::ser::{Serialize, Serializer};
 use std::sync::Arc;
 
 use super::code::Code;
+use super::language::Language;
+use super::questions::FunctionName;
 
 /// Which part of a call failed. Each family maps to one exit code.
 #[non_exhaustive]
@@ -19,6 +21,50 @@ pub enum Family {
     Backend,
     /// A local file or stream could not be read or written.
     Local,
+}
+
+/// What a caller does about a failure. Every code has exactly one class, and a
+/// language layer maps the six classes to its own error types.
+#[non_exhaustive]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Class {
+    /// The caller's mistake: fix the question, the arguments or the input.
+    Usage,
+    /// A set-up problem: the key, the library or the local machine.
+    Setup,
+    /// The backend failed, refused or answered badly.
+    Backend,
+    /// One record failed; the others still have results.
+    Record,
+    /// The caller cancelled the call.
+    Cancelled,
+    /// A fault in ThinkThen.
+    Internal,
+}
+
+impl Class {
+    /// Every class, in a stable order.
+    pub const ALL: &'static [Self] = &[
+        Self::Usage,
+        Self::Setup,
+        Self::Backend,
+        Self::Record,
+        Self::Cancelled,
+        Self::Internal,
+    ];
+
+    /// The class's name on the wire.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Usage => "usage",
+            Self::Setup => "setup",
+            Self::Backend => "backend",
+            Self::Record => "record",
+            Self::Cancelled => "cancelled",
+            Self::Internal => "internal",
+        }
+    }
 }
 
 /// The kind of a failure. Its code never changes.
@@ -57,7 +103,6 @@ pub(crate) enum ErrorKind {
     /// The caller cancelled the call.
     Cancelled,
     /// A local file or stream could not be read or written.
-    #[cfg(feature = "command")]
     Io,
     /// A toolbox cannot be read as valid named questions.
     #[cfg(feature = "command")]
@@ -87,11 +132,48 @@ pub struct Error {
     code: Code,
     pub(crate) http_status: Option<u16>,
     pub(crate) source: Option<Arc<dyn std::error::Error + Send + Sync>>,
+    hint: Option<Hint>,
+}
+
+/// A message whose last words name a function in the caller's language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Hint {
+    /// Filter was given a low/high band, which only decide takes.
+    Band,
+    /// A call that takes one record was given a collection.
+    OneRecord(FunctionName),
+}
+
+impl Hint {
+    /// The message in `language`'s names, or in words every caller shares.
+    fn message(self, language: Option<Language>) -> String {
+        let name = |function: FunctionName| format!("{function:?}").to_lowercase();
+        match (self, language) {
+            (Self::Band, None) => {
+                "filter takes one numeric cut; use decide over the records with a low/high band"
+                    .to_owned()
+            }
+            (Self::Band, Some(language)) => format!(
+                "filter takes one numeric cut; for a low/high band, use {}",
+                language.many(FunctionName::Decide)
+            ),
+            (Self::OneRecord(function), None) => format!(
+                "{} takes one record; give many records to a call that takes many",
+                name(function)
+            ),
+            (Self::OneRecord(function), Some(language)) => format!(
+                "{} takes one record; for many records, use {}",
+                name(function),
+                language.many(function)
+            ),
+        }
+    }
 }
 
 impl Error {
     pub(crate) fn records_failed(&self, failed: usize, total: u64, position: u64) -> Self {
         let mut error = self.clone();
+        error.hint = None;
         error.message = format!(
             "{failed} of {total} records failed; the first, at position {position}, failed with {}: {}",
             self.code.as_str(),
@@ -106,6 +188,7 @@ impl Error {
             code,
             http_status: None,
             source: None,
+            hint: None,
         }
     }
 
@@ -117,13 +200,36 @@ impl Error {
             code: kind.contract_code(),
             http_status: None,
             source: None,
+            hint: None,
         }
+    }
+
+    /// An error whose message ends with a hint, worded for `language` when known.
+    pub(crate) fn hinted(code: Code, hint: Hint, language: Option<Language>) -> Self {
+        let mut error = Self::from_contract(code, hint.message(language));
+        error.hint = Some(hint);
+        error
+    }
+
+    /// Word this error's hint, if it has one, in `language`'s names.
+    #[must_use]
+    pub fn for_language(mut self, language: Language) -> Self {
+        if let Some(hint) = self.hint {
+            self.message = escape_diagnostic(&hint.message(Some(language)));
+        }
+        self
     }
 
     /// The stable typed identity of this error.
     #[must_use]
     pub const fn code(&self) -> Code {
         self.code
+    }
+
+    /// What a caller does about this error, from its code.
+    #[must_use]
+    pub const fn class(&self) -> Class {
+        self.code.class()
     }
 
     /// The library's diagnostic message.
@@ -229,6 +335,7 @@ impl<'de> serde::Deserialize<'de> for Error {
             message: escape_diagnostic(&wire.message),
             http_status: wire.http_status,
             source: None,
+            hint: None,
         })
     }
 }
@@ -253,7 +360,6 @@ impl ErrorKind {
             Self::Status => Code::BackendStatus,
             Self::Reply => Code::BackendReply,
             Self::Cancelled => Code::LocalCancelled,
-            #[cfg(feature = "command")]
             Self::Io => Code::LocalIo,
             #[cfg(feature = "command")]
             Self::Toolbox => Code::LocalToolbox,
@@ -261,7 +367,6 @@ impl ErrorKind {
     }
 }
 
-#[cfg(feature = "command")]
 pub(crate) fn local(message: &str) -> Error {
     Error::new(ErrorKind::Io, message)
 }

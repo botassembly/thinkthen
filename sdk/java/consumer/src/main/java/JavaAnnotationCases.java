@@ -21,7 +21,7 @@ public final class JavaAnnotationCases {
             JavaApiCases.check(answers.choose("topic").detail() instanceof LabelDetail,"named outcomes expose common detail");
             for (String name : java.util.List.of("absent","topic")) {
                 try { answers.decide(name); throw new AssertionError("unknown or wrong-function name must throw"); }
-                catch (ThinkThenException expected) { JavaApiCases.equal(expected.code().wireName(),"usage.argument","selector uses shared argument code"); }
+                catch (UsageException expected) { JavaApiCases.equal(expected.code(),name.equals("absent") ? "usage.name" : "usage.function","selector raises the library's name or function error"); }
             }
             JavaApiCases.check(output.get(1).detail() instanceof NoDetail, "failed detail is safe and absent");
             JavaApiCases.equal(new Span("text",2_000_000_000,2_000_000_004).start(),2_000_000_000,"span positions fit Java string indexes");
@@ -37,7 +37,7 @@ public final class JavaAnnotationCases {
         try (var client = ThinkThen.builder().backend(Backend.STUB).build(); var rows = client.decideStream("Ready?",java.util.List.of("alpha"," ","beta"))) {
             var outcomes = rows.toList();
             JavaApiCases.check(outcomes.size() == 3 && outcomes.getFirst().isAnswered() && outcomes.get(1).isFailed() && outcomes.getLast().isAnswered(),"blank stream rows retain both neighboring answers");
-            JavaApiCases.equal(((Failed<?,?>) outcomes.get(1)).error().code().wireName(),"record.empty","blank stream row keeps engine code");
+            JavaApiCases.equal(((Failed<?,?>) outcomes.get(1)).error().code(),"record.empty","blank stream row keeps engine code");
         }
         System.out.println("Java annotation original-record and blank-call contracts pass");
     }

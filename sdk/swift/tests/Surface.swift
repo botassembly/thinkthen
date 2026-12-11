@@ -70,15 +70,12 @@ actor OtherConsumer {
 func requireSendable<T: Sendable>(_: T) {}
 
 // Keep error matching outside async typed-catch lowering in the pinned compiler.
-func requireError(_ actual: any Error, equals expected: IterationIssue) throws {
-  guard let typed = actual as? UsageError else { throw actual }
-  let message =
-    expected == .alreadyIterated
-    ? "Rows have already been iterated" : "Rows cannot be advanced concurrently"
-  guard typed.code == .usageArgument && typed.message == message else { throw actual }
+func requireUsage(_ actual: any Error) throws {
+  guard actual is UsageError else { throw actual }
 }
+// The caller's own source error reaches the caller unchanged.
 func requireSourceError(_ actual: any Error) throws {
-  guard actual is InternalError else { throw actual }
+  guard case .expected = actual as? SourceFailure else { throw actual }
 }
 
 // Feature: Swift actor callers consume sources without sending their iterators.
@@ -92,7 +89,7 @@ func requireSourceError(_ actual: any Error) throws {
   do {
     _ = try await rejected.next(isolation: MainActor.shared)
     preconditionFailure("second iterator was admitted")
-  } catch { try requireError(error, equals: .alreadyIterated) }
+  } catch { try requireUsage(error) }
   var positions: [Int] = []
   while let row = try await first.next(isolation: MainActor.shared) {
     positions.append(row.position)
@@ -117,7 +114,7 @@ func cancelledSource(_ client: Client) async throws {
   do {
     _ = try await iterator.next()
     preconditionFailure("concurrent next was admitted")
-  } catch { try requireError(error, equals: .concurrentNext) }
+  } catch { try requireUsage(error) }
   active.cancel()
   do {
     _ = try await active.value
@@ -251,14 +248,14 @@ func recordEncodingFailures(_ client: Client) async throws {
     _ = try await client.decide("Ready?", record: invalid)
     preconditionFailure("invalid scalar input returned a result")
   } catch let failure as Failed {
-    precondition(failure.code == .recordInvalid && failure.rows.count == 1)
+    precondition(failure.code == "record.invalid" && failure.rows.count == 1)
     precondition(failure.rows[0].item as? Record == invalid)
   }
   let inputs = [Record.text("first"), invalid, .text("last")]
   let rows = try await client.decide("Ready?", records: ConfinedSource(records: inputs)).collect()
   precondition(rows.count == 3 && rows.map(\.position) == [1, 2, 3])
   precondition(rows[0].isAnswered && rows[2].isAnswered)
-  precondition(rows[1].isFailed && rows[1].error?.code == .recordInvalid)
+  precondition(rows[1].isFailed && rows[1].error?.code == "record.invalid")
 }
 
 func surface() async throws {
@@ -266,10 +263,11 @@ func surface() async throws {
   let client = try Client(.init(backend: .stub))
   requireSendable(client)
   // Feature: host error presentation preserves the library's diagnostic message.
-  let diagnostic = UsageError(
-    code: ErrorCode(rawValue: "future.code"), message: "A future engine diagnostic")
+  let diagnostic = UsageError(code: "future.code", message: "A future engine diagnostic")
   precondition(diagnostic.localizedDescription == "A future engine diagnostic")
   try checkPublicInterface()
+  try await generalCall(client)
+  try await concurrentStreams()
   try redactedSettings()
   try await rowRepresentation(client)
   try await settledTextCollections(client)

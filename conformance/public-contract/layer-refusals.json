@@ -1,0 +1,156 @@
+{
+  "toolbox": {
+    "ready": {
+      "function": "filter",
+      "question": "Ready?"
+    },
+    "topic": {
+      "function": "choose",
+      "question": "Which topic?",
+      "choices": [
+        "billing",
+        "shipping"
+      ]
+    }
+  },
+  "cases": [
+    {
+      "name": "Toolbox name it does not hold",
+      "boundary": "toolbox",
+      "select": {
+        "name": "missing",
+        "function": "decide"
+      },
+      "code": "usage.name",
+      "message": "the toolbox has no question named `missing`",
+      "core": "crates/thinkthen/src/core/questions/selectors.rs"
+    },
+    {
+      "name": "Long toolbox name it does not hold",
+      "boundary": "toolbox",
+      "select": {
+        "name": "a-question-name-longer-than-the-forty-eight-characters-shown",
+        "function": "decide"
+      },
+      "code": "usage.name",
+      "message": "the toolbox has no question named `a-question-name-longer-than-the-forty-eight-char…`",
+      "core": "crates/thinkthen/src/core/questions/selectors.rs"
+    },
+    {
+      "name": "Name from an empty toolbox",
+      "boundary": "toolbox",
+      "toolbox": {},
+      "select": {
+        "name": "missing",
+        "function": "decide"
+      },
+      "code": "usage.name",
+      "message": "the toolbox has no question named `missing`",
+      "core": "crates/thinkthen/src/core/questions/selectors.rs",
+      "note": "A driver whose language cannot hold an empty toolbox selects from the shared toolbox, which gives the same refusal."
+    },
+    {
+      "name": "Toolbox entry of another function",
+      "boundary": "toolbox",
+      "select": {
+        "name": "ready",
+        "function": "decide"
+      },
+      "code": "usage.function",
+      "message": "the toolbox question `ready` asks another function",
+      "core": "crates/thinkthen/src/core/questions/selectors.rs"
+    },
+    {
+      "name": "Saved choices that are not the caller's enum",
+      "boundary": "toolbox",
+      "select": {
+        "name": "topic",
+        "function": "choose",
+        "labels": [
+          "shipping",
+          "billing"
+        ]
+      },
+      "code": "usage.question",
+      "message": "the saved domain does not match the enum's declared labels and order",
+      "core": "crates/thinkthen/src/core/questions/choice.rs"
+    },
+    {
+      "name": "Saved filter with a band",
+      "boundary": "saved",
+      "toolbox": {
+        "band": {
+          "function": "filter",
+          "question": "Ready?",
+          "threshold": {
+            "low": 0.2,
+            "high": 0.8
+          }
+        }
+      },
+      "select": {
+        "name": "band",
+        "function": "filter"
+      },
+      "code": "usage.threshold",
+      "messages": {
+        "python": "filter takes one numeric cut; for a low/high band, use decide_stream",
+        "typescript": "filter takes one numeric cut; for a low/high band, use decideStream",
+        "ruby": "filter takes one numeric cut; for a low/high band, use decide_each",
+        "r": "filter takes one numeric cut; for a low/high band, use tt_decide(..., details = TRUE)",
+        "go": "filter takes one numeric cut; for a low/high band, use client.DecideAll",
+        "java": "filter takes one numeric cut; for a low/high band, use decideStream",
+        "kotlin": "filter takes one numeric cut; for a low/high band, use decideStream",
+        "csharp": "filter takes one numeric cut; for a low/high band, use DecideStreamAsync",
+        "swift": "filter takes one numeric cut; for a low/high band, use decide(_:records:)",
+        "zig": "filter takes one numeric cut; for a low/high band, use client.decideAll",
+        "c": "filter takes one numeric cut; use decide over the records with a low/high band",
+        "cpp": "filter takes one numeric cut; use decide over the records with a low/high band"
+      },
+      "core": "crates/thinkthen/src/core/threshold.rs",
+      "note": "Each language reads the saved toolbox through its own public read and selects the entry; the refusal's hint names that language's decide function over many records. C and C++ read it through thinkthen_toolbox_from_json, which knows no caller's language, so their hint names no language's function. The Rust driver checks every language's words through the general call, with a client in that language and with none."
+    },
+    {
+      "name": "Form name it does not hold",
+      "boundary": "layer",
+      "site": "form_name",
+      "entry": "missing",
+      "code": "usage.name",
+      "message": "the annotate form has no question named `missing`",
+      "core": "crates/thinkthen/src/core/results/entry.rs"
+    },
+    {
+      "name": "Form entry of another function",
+      "boundary": "layer",
+      "site": "form_function",
+      "entry": "topic",
+      "code": "usage.function",
+      "message": "the annotate question `topic` asks another function",
+      "core": "crates/thinkthen/src/core/results/entry.rs"
+    },
+    {
+      "name": "Answer word outside the caller's enum",
+      "boundary": "layer",
+      "site": "answer_label",
+      "code": "usage.question",
+      "message": "the answer label is not a member of the enum's declared domain",
+      "core": "crates/thinkthen/src/core/questions/choice_support.rs"
+    },
+    {
+      "name": "Form entry choices that are not the caller's enum",
+      "boundary": "layer",
+      "site": "saved_domain",
+      "code": "usage.question",
+      "message": "the saved domain does not match the enum's declared labels and order",
+      "core": "crates/thinkthen/src/core/questions/choice.rs"
+    },
+    {
+      "name": "Threshold JSON cannot carry",
+      "boundary": "layer",
+      "site": "nonfinite_threshold",
+      "code": "usage.threshold",
+      "message": "threshold: expected a cut above 0 and at most 1, or a band with 0 < low < high <= 1; received an invalid threshold",
+      "core": "crates/thinkthen/src/core/threshold.rs"
+    }
+  ]
+}

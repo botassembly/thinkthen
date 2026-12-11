@@ -14,6 +14,10 @@ pub enum HeldReply {
     Headers,
     /// Reset the connection after receiving the request.
     Reset,
+    /// Close the connection after receiving the request.
+    Close,
+    /// Reset the connection after sending incomplete success reply headers.
+    ResetBody,
     /// Successful response headers have arrived, but the body has not.
     Body,
     /// A refused response needs its body to determine whether to split.
@@ -32,13 +36,9 @@ impl Hold {
         (self.chosen)(request)
     }
     pub(super) fn serve(&self, mut stream: TcpStream) {
-        if matches!(self.reply, HeldReply::Reset) {
-            let _ = socket2::SockRef::from(&stream).set_linger(Some(Duration::ZERO));
-            return;
-        }
         let status = match self.reply {
-            HeldReply::Headers | HeldReply::Reset => None,
-            HeldReply::Body => Some(200),
+            HeldReply::Headers | HeldReply::Reset | HeldReply::Close => None,
+            HeldReply::Body | HeldReply::ResetBody => Some(200),
             HeldReply::RefusalBody => Some(400),
         };
         if let Some(status) = status {
@@ -47,6 +47,13 @@ impl Hold {
                 "HTTP/1.1 {status} Reply\r\ncontent-length: 100\r\n\r\n"
             );
             let _ = stream.flush();
+        }
+        if matches!(self.reply, HeldReply::Reset | HeldReply::ResetBody) {
+            let _ = socket2::SockRef::from(&stream).set_linger(Some(Duration::ZERO));
+            return;
+        }
+        if matches!(self.reply, HeldReply::Close) {
+            return;
         }
         let _ = self.received.send(());
         let _ = self.closed.send(stream.read(&mut [0]));

@@ -1,1 +1,1 @@
-thinkthen 0.2.0
+thinkthen 0.3.0

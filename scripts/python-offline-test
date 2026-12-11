@@ -12,6 +12,7 @@ import sys
 import tempfile
 
 from release_install import install_note
+from release_metadata import version
 from release_python_dependencies import inputs, stage_runtime, wheelhouse
 from release_readme import readme
 from release_registry_check import environment as isolated_environment
@@ -33,10 +34,10 @@ def install_command(document, artifact, dependencies):
 def command_control():
     with tempfile.TemporaryDirectory(prefix='python-offline-readme-') as temporary:
         package = Path(temporary)
-        artifact = package / 'python/thinkthen-0.2.0-cp310-abi3-linux_x86_64.whl'
+        artifact = package / f'python/thinkthen-{version()}-cp310-abi3-linux_x86_64.whl'
         dependencies = package / 'prerequisites/python-frames-cp310/wheels'
         dependencies.mkdir(parents=True)
-        (package / 'build.json').write_text(json.dumps(dict(version='0.2.0')))
+        (package / 'build.json').write_text(json.dumps(dict(version=version())))
         (package / 'requirements.json').write_text(json.dumps({'python': {'runtime': 'Python >= 3.10', 'macos': '11.0'}}))
         document = readme('python', package, artifact).decode()
         command = install_command(document, artifact, dependencies)

@@ -29,6 +29,11 @@ def typed_rows(client: tt.Client, text: str) -> None:
     assert_type(toolbox.choose("route"), tt.ChooseQuestion[Any])
     assert_type(client.choose(toolbox.choose("route"), text), tt.ChooseRow[Any])
     assert_type(tt.choose(question, text, client=client), tt.ChooseRow)
+    fitted = tt.Rule.load("team.rule.json")
+    assert_type(client.choose(fitted, text), tt.ChooseRow)
+    assert_type(client.choose_stream(fitted, [text]), tt.RowStream[tt.ChooseRow])
+    assert_type(tt.choose(fitted, text, client=client), tt.ChooseRow)
+    assert_type(tt.choose_stream(fitted, [text]), tt.RowStream[tt.ChooseRow])
     assert_type(
         client.annotate(
             tt.AnnotationQuestions({"ready": tt.DecideQuestion("Ready?")}), text
@@ -60,6 +65,11 @@ async def typed_async(client: tt.AsyncClient, records: AsyncIterator[str]) -> No
         client.decide_stream("Ready?", records), tt.AsyncRowStream[tt.DecideRow]
     )
     assert_type(client.filter("Ready?", records), tt.AsyncKeptStream[str])
+    fitted = tt.Rule.load("team.rule.json")
+    assert_type(await client.choose(fitted, "body"), tt.ChooseRow)
+    assert_type(client.choose_stream(fitted, records), tt.AsyncRowStream[tt.ChooseRow])
+    assert_type(await aio.choose(fitted, "body", client=client), tt.ChooseRow)
+    assert_type(aio.choose_stream(fitted, records), tt.AsyncRowStream[tt.ChooseRow])
     async with client.choose_stream("Which?", records, choices=["a", "b"]) as rows:
         async for row in rows:
             assert_type(row, tt.ChooseRow)

@@ -12,8 +12,8 @@ sys.path.insert(0, str(root / 'scripts'))
 from native_platform import ARM_BASE
 from build_targets import container_labels
 
-if not os.environ.get('PM_JOB'):
-    sys.exit('Run image preparation through pm job')
+if not os.environ.get('RELAY_JOB_ID'):
+    sys.exit('Run image preparation through relay-job')
 recipe = (root / 'scripts/floors/Dockerfile').read_text()
 if platform.machine() in ('aarch64', 'arm64'):
     recipe = '\n'.join('FROM ' + ARM_BASE if line.startswith('FROM ') else line for line in recipe.splitlines()) + '\n'

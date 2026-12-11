@@ -1,0 +1,32 @@
+#!/bin/sh
+# check: list every tool the all-language check (interface-source-gate
+# --release) needs, found or missing, and fail if any is missing.
+# prepare: install what is missing on macOS arm64 or Ubuntu Linux, then check.
+# Safe to run again: each step reuses what is already prepared.
+set -eu
+cd "$(dirname "$0")/.."
+case "$*" in
+    check)
+        . scripts/native-tools-env
+        exec python3 scripts/build_machine.py
+        ;;
+    prepare)
+        : "${RELAY_JOB_ID:?Run preparation through relay-job}"
+        case "$(uname -sm)" in
+            'Darwin arm64') target=macos-arm64 ;;
+            'Linux x86_64') target=linux-x86_64 ;;
+            'Linux aarch64') target=linux-arm64 ;;
+            *) echo 'build-machine: prepare runs on macOS arm64 or Linux x86_64 and arm64' >&2; exit 2 ;;
+        esac
+        # Another team's Homebrew packages stay as they are: no update, upgrade or cleanup.
+        export HOMEBREW_NO_AUTO_UPDATE=1 HOMEBREW_NO_INSTALL_UPGRADE=1 \
+            HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK=1 HOMEBREW_NO_INSTALL_CLEANUP=1
+        # Host runtimes, container images, language inputs and native floors.
+        scripts/release-workflow prepare "$target"
+        # The gate's own source checkers and offline package caches.
+        scripts/qualification-gate-prepare
+        if [ "$(uname -s)" = Linux ]; then scripts/postgres-prepare; fi
+        exec "$0" check
+        ;;
+    *) echo 'usage: scripts/build-machine check|prepare' >&2; exit 2 ;;
+esac

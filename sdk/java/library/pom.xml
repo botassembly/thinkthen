@@ -1,5 +1,5 @@
 <project xmlns="http://maven.apache.org/POM/4.0.0" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
-  <modelVersion>4.0.0</modelVersion><parent><groupId>io.github.botassembly</groupId><artifactId>thinkthen-jvm-parent</artifactId><version>0.2.0</version><relativePath>../pom.xml</relativePath></parent>
+  <modelVersion>4.0.0</modelVersion><parent><groupId>io.github.botassembly</groupId><artifactId>thinkthen-jvm-parent</artifactId><version>0.3.0</version><relativePath>../pom.xml</relativePath></parent>
   <artifactId>thinkthen-java</artifactId>
   <name>ThinkThen Java</name><url>https://github.com/botassembly/thinkthen</url>
   <scm><connection>scm:git:https://github.com/botassembly/thinkthen.git</connection><developerConnection>scm:git:ssh://git@github.com/botassembly/thinkthen.git</developerConnection><url>https://github.com/botassembly/thinkthen</url></scm>
@@ -7,5 +7,5 @@
     <dependency><groupId>com.fasterxml.jackson.core</groupId><artifactId>jackson-databind</artifactId><version>2.20.1</version></dependency>
     <dependency><groupId>org.jspecify</groupId><artifactId>jspecify</artifactId><version>1.0.0</version></dependency>
   </dependencies>
-  <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><configuration><compileSourceRoots><compileSourceRoot>${project.basedir}/src/main/java</compileSourceRoot><compileSourceRoot>${project.build.directory}/generated-sources/contracts</compileSourceRoot></compileSourceRoots></configuration></plugin></plugins></build>
+  <build><plugins><plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><configuration><compileSourceRoots><compileSourceRoot>${project.basedir}/src/main/java</compileSourceRoot></compileSourceRoots></configuration></plugin></plugins></build>
 </project>

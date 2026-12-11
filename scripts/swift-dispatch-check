@@ -13,7 +13,7 @@ env = dict(os.environ)
 env.pop('THINKTHEN_SWIFT_GUIDE_CONSUMER', None)
 command = [sys.executable, str(root / 'scripts/guide-examples'), '--surface', 'swift']
 inventory = subprocess.run([*command, '--inventory'], env=env, capture_output=True, text=True, timeout=30)
-assert inventory.returncode == 0 and 'ENABLED swift: 26 fenced blocks' in inventory.stdout, inventory.stdout + inventory.stderr
+assert inventory.returncode == 0 and 'ENABLED swift: 27 fenced blocks' in inventory.stdout, inventory.stdout + inventory.stderr
 missing = subprocess.run(command, env=env, capture_output=True, text=True, timeout=30)
 assert missing.returncode == 1 and 'swift: --swift-consumer or THINKTHEN_SWIFT_GUIDE_CONSUMER is required' in missing.stderr, missing.stdout + missing.stderr
 with tempfile.TemporaryDirectory(prefix='swift-mapper-missing-') as temporary:

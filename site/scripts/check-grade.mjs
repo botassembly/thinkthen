@@ -4,7 +4,7 @@ import path from 'node:path';
 import os from 'node:os';
 import {spawnSync} from 'node:child_process';
 import product from '../product.config.mjs';
-import site from '../src/data/site.json' with {type:'json'};
+import site from '../src/lib/site.mjs';
 import redirects from '../src/data/redirects.json' with {type:'json'};
 import { readExample } from '../src/lib/examples.mjs';
 const arg=(name,fallback)=>process.argv[process.argv.indexOf(name)+1] ?? fallback;

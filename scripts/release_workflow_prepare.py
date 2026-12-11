@@ -227,8 +227,8 @@ def prepare(target):
         return
     if host != expected[target]:
         raise ValueError(f'{target} needs its matching native build host')
-    if not os.environ.get('PM_JOB'):
-        raise ValueError('run release preparation through pm job')
+    if not os.environ.get('RELAY_JOB_ID'):
+        raise ValueError('run release preparation through relay-job')
     actions = [('host tools', host_tools)]
     if platform.system() == 'Linux':
         actions.append(('floor image', lambda: prepared('scripts/floors/prepare-image')))

@@ -130,7 +130,7 @@ func TestSequenceAndAnnotationAdapters(t *testing.T) {
 	var names []string
 	for name, child := range annotations.All() {
 		names = append(names, name)
-		if child.Function() == 0 {
+		if child.Function() == "" {
 			t.Fatal("missing child type")
 		}
 	}
@@ -148,11 +148,15 @@ func TestSequenceAndAnnotationAdapters(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(selected.Names(), []string{"ready"}) {
 		t.Fatalf("selection failed: %v %v", selected, err)
 	}
-	if _, err := box.Annotate("missing"); !errors.Is(err, tt.CodeUsageName) {
+	if _, err := box.Annotate("missing"); !errors.Is(err, tt.Code("usage.name")) {
 		t.Fatalf("missing selector: %v", err)
 	}
 	ranks := tt.NewToolbox(map[string]tt.Question{"priority": tt.RankQuestion[string]{Question: "Priority?", Levels: []string{"low", "high"}}})
-	if _, err := ranks.Annotate(); !errors.Is(err, tt.ErrUsage) {
+	rankForm, err := ranks.Annotate()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Annotate(ctx, rankForm, "evidence"); !errors.Is(err, tt.ErrUsage) {
 		t.Fatalf("rank annotation admitted: %v", err)
 	}
 }
@@ -185,7 +189,7 @@ func TestDescriptionUnknownKeysUseSharedAdmission(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			err := tc.run()
-			if !errors.Is(err, tt.CodeUsageQuestion) || !strings.Contains(err.Error(), "unknown field `descriptions`") {
+			if !errors.Is(err, tt.Code("usage.question")) || !strings.Contains(err.Error(), "unknown field `descriptions`") {
 				t.Fatalf("description keys bypassed shared admission: %v", err)
 			}
 		})

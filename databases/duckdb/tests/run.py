@@ -11,7 +11,7 @@ from join_cases import joins
 from union_cases import unions, benchmark
 from interface_cases import interface, blank_inputs
 from cases import canonical, invocation, quote
-from migration_cases import read_line, child_environment, command, fixture, forbidden_settings, run_cases, options_cases, SqlError
+from migration_cases import read_line, child_environment, command, fixture, forbidden_settings, run_cases, options_cases, call_cases, SqlError
 from typed_api import admission, contract_row
 from streaming_cases import first_response, streaming, rank_wide_memory
 
@@ -65,6 +65,12 @@ class Host:
         self.process.stdin.flush()
         result = json.loads(read_line(self.process.stdout))
         assert 'error' in result and (text is None or text in result['error']), result
+
+    def general(self, request):
+        return [json.loads(row['result']) for row in self.query('SELECT result FROM thinkthen_call(' + quote(json.dumps(request)) + ')')]
+
+    def general_failure(self, request, code):
+        self.failure('SELECT result FROM thinkthen_call(' + quote(json.dumps(request)) + ')', code + ':')
 
     def call_failure(self, request, code):
         self.failure('SELECT * FROM ' + invocation(request), code)
@@ -128,6 +134,25 @@ if UNION_ONLY:
 if LIMIT_ONLY:
     first_response(Host, LOOPBACK)
     sys.exit(0)
+if not STREAMING_ONLY and not ADMISSION_ONLY:
+    with Host() as host:
+        host.configure({'backend': 'stub'})
+        # Speed, for the record: one decide over 20,000 stub rows.
+        started = time.monotonic()
+        counted = host.query("SELECT count(*) AS n FROM thinkthen_decide((SELECT 'x' AS record FROM range(20000)), 'Ready?')")
+        assert counted == [{'n': '20000'}], counted
+        print(f'DuckDB decide over 20000 stub rows: {time.monotonic() - started:.2f} s', flush=True)
+        # Feature: a mistyped argument gets the host's usage.argument message.
+        host.failure("SELECT * FROM thinkthen_decide((SELECT 'x' AS record), 'Ready?', threshold := 'high')",
+                     'usage.argument: threshold must be a number')
+        # Feature: a filter frees each input chunk once the library has settled its rows,
+        # so a large table it almost all declines holds a few chunks, not all of them.
+        host.query('SELECT thinkthen_test_held_chunks()')
+        kept = host.query("SELECT count(*) AS n FROM thinkthen_filter((SELECT range::VARCHAR AS record FROM range(100000)), 'Ready?', threshold := 0.99)")
+        held = int(host.query('SELECT thinkthen_test_held_chunks() AS held')[0]['held'])
+        print(f'DuckDB filter over 100000 stub rows kept {kept[0]["n"]} and held at most {held} of 49 input chunks', flush=True)
+        assert int(kept[0]['n']) < 5000 and held <= 16, (kept, held)
+    call_cases(Host)
 if not STREAMING_ONLY:
     admission(SimpleNamespace(package=PACKAGE))
     if ADMISSION_ONLY:

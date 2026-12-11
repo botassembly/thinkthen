@@ -1,0 +1,86 @@
+#!/bin/sh
+# The site's check. It installs the site's packages from the local npm cache, runs the tests
+# under site/scripts/, writes the guide pages, builds the site and runs site/scripts/check.mjs.
+#   scripts/site-check                every ticket: builds no program and no language package,
+#                                     so each option table shows a fixed line
+#   scripts/site-check --program      a release command on the Mac build machine: builds the
+#                                     program into target/site-program, which it removes when
+#                                     it ends, so the option tables come from its help
+#   scripts/site-check --page-layout  the release's page-layout check, on the machine that has
+#                                     browser-box: builds without the program, then runs
+#                                     scripts/check-landing.mjs in Chromium (AGENTS.md)
+# Each step prints its time, and the last line names what the run left out.
+set -eu
+cd "$(dirname "$0")/.."
+program=
+layout=0
+case "$*" in
+  --program) program=$PWD/target/site-program/debug ;;
+  --page-layout) layout=1 ;;
+  '') ;;
+  *) echo 'usage: scripts/site-check [--program | --page-layout]' >&2; exit 2 ;;
+esac
+# Only this script sets it, below; an inherited one would skip the release's help-table check.
+unset SITE_WITHOUT_PROGRAM
+. scripts/native-tools-env
+. site/scripts/node-env.sh
+scratch=$(mktemp -d)
+root=$(pwd)
+trap 'status=$?; trap - EXIT; set +e; rm -rf "$scratch"; if [ -n "$program" ]; then "$root/scripts/build-folder-remove" "$root/target/site-program"; fi; exit "$status"' EXIT
+trap 'exit 1' HUP INT TERM
+step() {
+    started=$(date +%s)
+    "$@"
+    echo "site-check: $* took $(($(date +%s) - started))s"
+}
+if [ -n "$program" ]; then
+    step env CARGO_TARGET_DIR="$root/target/site-program" cargo build --locked -p thinkthen --bin thinkthen
+fi
+# The workflow lint runs wherever actionlint is installed, as on the Mac build machine;
+# elsewhere the last line names it among the parts left out.
+skipped=
+if [ "$layout" = 0 ]; then
+    if command -v actionlint > /dev/null 2>&1; then step actionlint .github/workflows/pages.yml
+    else skipped=', the workflow lint (actionlint is not installed)'; fi
+fi
+cd site
+step npm ci --offline --no-audit --no-fund
+if [ "$layout" = 1 ]; then
+    export SITE_WITHOUT_PROGRAM=1
+    step node scripts/astro-build.mjs
+    step node scripts/agent-files.mjs
+    step node scripts/host-files.mjs
+    step node scripts/browser-box-job.mjs scripts/check-landing.mjs --strict --no-shots
+    echo "site-check: page-layout check passed; the site was built without the program's option tables"
+    exit 0
+fi
+if [ -n "$program" ]; then export SITE_BIN_DIR="$program"; fi
+for test in scripts/*-test.mjs; do
+    if [ "$test" != scripts/check-test.mjs ]; then step node "$test"; fi
+done
+for test in scripts/*-test.py; do step python3 "$test"; done
+if [ -z "$program" ]; then
+    # Without SITE_WITHOUT_PROGRAM, a build with no program fails rather than show the fixed line.
+    mkdir "$scratch/no-program"
+    if SITE_BIN_DIR="$scratch/no-program" node scripts/astro-build.mjs > "$scratch/no-program.log" 2>&1; then
+        echo 'site-check: the site built without the program and without SITE_WITHOUT_PROGRAM' >&2
+        exit 1
+    fi
+    if ! grep -q "spawnSync $scratch/no-program/thinkthen ENOENT" "$scratch/no-program.log"; then
+        cat "$scratch/no-program.log" >&2
+        echo 'site-check: the build without the program failed for another reason' >&2
+        exit 1
+    fi
+    echo 'site-check: a build without the program fails unless SITE_WITHOUT_PROGRAM is set'
+    export SITE_WITHOUT_PROGRAM=1
+fi
+step node scripts/astro-build.mjs
+step node scripts/agent-files.mjs
+step node scripts/host-files.mjs
+step node scripts/check.mjs
+if [ -z "$program" ]; then
+    step node scripts/check-test.mjs
+    echo "site-check: passed without the option tables from the program's help, the page-layout check$skipped; scripts/site-check --program and --page-layout run the first two"
+else
+    echo "site-check: passed without the page-layout check$skipped; scripts/site-check --page-layout runs it"
+fi

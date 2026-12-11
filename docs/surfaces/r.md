@@ -191,7 +191,7 @@ A plain call is the raise-if-failed step: leave off `details = TRUE` and it stop
 
 Pass the whole collection in one call so ThinkThen can send the records in batches. Don't call once per record in a loop or in `sapply()`.
 
-To save every result, call `tt_details_write(refund_checks, "outcomes.jsonl")`. It writes each row as a line of JSON. Each line includes the state, so nothing is lost.
+To save every result, call `tt_details_write(refund_checks, "outcomes.jsonl")`. It writes each row's saved JSON from the library as a line, in the table's order, so a table you subset or reorder writes the rows it holds. Each line includes the state, so nothing is lost. An answer you change in the details table is not saved.
 
 ## Many-result not sure or failed
 
@@ -235,7 +235,7 @@ for (refund_request in tt_filter(messages, question = "Does the customer request
 
 filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `threshold = 0.7` moves the bar. Two bars are refused with `thinkthen_usage_error`: when you want not sure, use `tt_decide()` with `details = TRUE`, as in the section above.
 
-If a record fails, filter stops with one `thinkthen_failed` after every record is judged. Its `kept` holds every kept record, and its `rows` holds every failed result with its `item`.
+If a record fails, filter stops with one `thinkthen_failed` after every record is judged. Its `kept` holds every kept record, and its `rows` holds every failed result with its `item`. It has no `outcomes`.
 
 ```r
 tryCatch(
@@ -539,7 +539,7 @@ is_refund <- tt_decide(
 tt_close(client)
 ```
 
-The options are `backend`, `url`, `model`, `api_key`, `batch` and `retry`. Times in `tt_retry()` are in milliseconds, and their names end in `_ms`. Keep the key in the environment, not in your code. Inside a function, write `on.exit(tt_close(client))` so the client is closed even after an error.
+The options are `backend`, `url`, `model`, `api_key`, `batch` and `retry`. Times in `tt_retry()` are in milliseconds, and their names end in `_ms`; the library checks them when the client opens. Keep the key in the environment, not in your code. Inside a function, write `on.exit(tt_close(client))` so the client is closed even after an error.
 
 Base R has no async calls and runs one call at a time, so every call waits for its answer. To go faster, give one call the whole collection, and it sends the records in batches.
 
@@ -559,37 +559,33 @@ tt_close(client)
 
 Press Esc in RStudio, or Ctrl-C in a terminal, to stop a call. The call stops with `thinkthen_cancelled_error`.
 
+## Any operation
+
+`tt_call(request, client)` runs any operation the library offers, from a named list that names it, and returns each result as plain R lists. `tt_call(list(operation = "describe"))` lists the operations with the schema of each request and result, and the error codes, and needs no client. An operation added to the library is callable this way the day it lands, before R has a function for it. An operation that judges records, such as `ask`, needs a client.
+
 ## Errors
+
+The library gives every error one of six classes, and R signals each as `thinkthen_<class>_error`. Each carries `code`, the error's code as a string such as `"usage.threshold"`, and `http_status` when the service sent one.
 
 | What happened | When it stops | What is signalled |
 | --- | --- | --- |
 | A mistake in the call, such as a bad threshold or two bars on filter | At the call | `thinkthen_usage_error` |
 | The client could not start, such as no API key | At the call | `thinkthen_setup_error` |
+| The service refused or failed the whole call | At the call | `thinkthen_backend_error` |
+| One record the call cannot carry on without | At the call | `thinkthen_record_error` |
 | The call was cancelled | At the call | `thinkthen_cancelled_error` |
-| The service refuses authentication, or every request in the first batch fails and one has HTTP 4xx | At the call | `thinkthen_backend_error` |
-| A record could not be judged, or the service failed | At the end of a plain call, after every record is judged. Retained without raising or warning with `details = TRUE`; `errors = "na"` warns instead | `thinkthen_failed` |
+| A fault in ThinkThen | At the call | `thinkthen_internal_error` |
+| A record could not be judged, or the service failed on its row | At the end of a plain call, after every record is judged. Retained without raising or warning with `details = TRUE`; `errors = "na"` warns instead | `thinkthen_failed` |
 | Not sure | Never. The answer is `NA` | `thinkthen_unsure`, quietly, at the end of a plain call |
 | You print or store a returned answer, or inspect a failed judgement in details | Never | |
 
-HTTP 401/403 always stop the call. A backend error also stops it when every request in the first batch fails and at least one is HTTP 4xx; other 4xx responses do not automatically become call errors. These service refusals are caught by `thinkthen_error`.
+HTTP 401/403 always stop the call. A backend error also stops it when every request in the first batch fails and at least one is HTTP 4xx; other 4xx responses fail their rows instead.
 
 Two classes let you catch by meaning:
 
 - `tryCatch(..., thinkthen_no_answer = )` catches `thinkthen_unsure` and `thinkthen_failed`: there was no answer to read.
 - `tryCatch(..., thinkthen_error = )` catches everything that went wrong, including `thinkthen_failed`. It does not catch `thinkthen_unsure`, because not sure is a result and not an error.
 
-`thinkthen_failed` has both `thinkthen_no_answer` and `thinkthen_error` in its class vector. It carries `code`, `http_status`, `rows`, the failed results, and `outcomes`, every result. From filter it also carries `kept`. Its message has one line per failed record, such as `failed: backend.status: the backend answered status 503`. `thinkthen_unsure` carries `rows`, the not-sure results with their `probability`, and `outcomes`.
+`thinkthen_failed` has both `thinkthen_no_answer` and `thinkthen_error` in its class vector. It carries `code`, `http_status`, `rows`, the failed results, and, except from filter, `outcomes`, every result. From filter it carries `kept` instead, since filter gets no row for a record it declines. Its message has one line per failed record, such as `failed: backend.status: the backend answered status 503`. `thinkthen_unsure` carries `rows`, the not-sure results with their `probability`, and `outcomes`.
 
 `thinkthen_unsure` is a condition but not an error, so `tryCatch(..., error = )` never catches it and an unhandled one does nothing. R's own error from `if (NA)` has no ThinkThen class. To catch not sure by name, put the `tryCatch()` around the call, not around the `if`.
-
-## Upgrading from 0.1
-
-The [R-universe package metadata](https://botassembly.r-universe.dev/api/packages/thinkthen) identifies version 0.1.2 and its source commit. The baseline is the matching [published 0.1.2 package/source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `tt_decide(...)$value` | Plain answer vector, or the details form carrying state |
-| `tt_engine`, `tt_question` | Client and typed saved questions |
-| Per-call `facts` | Client usage; uncertainty remains a missing value |
-
-Handle failed judgements with `thinkthen_failed`, or catch the broader `thinkthen_error` when usage, setup, authentication and cancellation need the same route. The no-answer catch remains `thinkthen_no_answer`, which also covers quietly signalled not sure. These condition names do not change wire codes such as `record.empty`.

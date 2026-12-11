@@ -1,6 +1,5 @@
 #include "internal.h"
 #include "source_limits.h"
-#include <limits.h>
 #include <string.h>
 
 static int native_failure(Cursor *cursor, int code) {
@@ -8,46 +7,38 @@ static int native_failure(Cursor *cursor, int code) {
     return cursor_error(cursor, code, sqlite3_errmsg(table->db));
 }
 
+/* params is read with SQLite's own JSON functions, in the cursor's private spool database. */
 static int bind_parameters(Cursor *cursor) {
-    const char *text = cursor->arguments[ARG_PARAMS] == NULL ? "[]" :
-        (const char *)sqlite3_value_text(cursor->arguments[ARG_PARAMS]);
-    size_t length = cursor->arguments[ARG_PARAMS] == NULL ? 2 :
-        (size_t)sqlite3_value_bytes(cursor->arguments[ARG_PARAMS]);
-    if (text == NULL) return cursor_error(cursor, SQLITE_NOMEM, "out of memory");
-    json_error_t failure = {0};
-    json_t *parameters = json_loadb(text, length, JSON_DECODE_ANY | JSON_ALLOW_NUL, &failure);
-    if (parameters == NULL || !json_is_array(parameters)) {
-        json_decref(parameters);
-        if (json_error_code(&failure) == json_error_out_of_memory)
-            return cursor_error(cursor, SQLITE_NOMEM, "out of memory");
-        return usage_error(cursor, "params must be a JSON array of SQLite values");
-    }
+    sqlite3_value *given = cursor->arguments[ARG_PARAMS];
     int slots = sqlite3_bind_parameter_count(cursor->source);
-    if (json_array_size(parameters) != (size_t)slots) {
-        size_t count = json_array_size(parameters);
-        json_decref(parameters);
-        return usage_error(cursor, "params holds %llu values, but source_sql has %d parameters",
-                           (unsigned long long)count, slots);
+    sqlite3_stmt *shape = NULL, *each = NULL;
+    int result = sqlite3_prepare_v2(cursor->replay,
+        "SELECT CASE WHEN json_valid(?1) THEN CASE json_type(?1) WHEN 'array' THEN json_array_length(?1) END END",
+        -1, &shape, NULL);
+    if (result == SQLITE_OK) result = sqlite3_prepare_v2(cursor->replay,
+        "SELECT type IN ('array','object'), atom FROM json_each(?1)", -1, &each, NULL);
+    if (result == SQLITE_OK) result = given ? sqlite3_bind_value(shape, 1, given) : sqlite3_bind_text(shape, 1, "[]", 2, SQLITE_STATIC);
+    if (result == SQLITE_OK) result = given ? sqlite3_bind_value(each, 1, given) : sqlite3_bind_text(each, 1, "[]", 2, SQLITE_STATIC);
+    if (result == SQLITE_OK && sqlite3_step(shape) != SQLITE_ROW) result = sqlite3_errcode(cursor->replay);
+    if (result != SQLITE_OK) {
+        sqlite3_finalize(shape);
+        sqlite3_finalize(each);
+        return cursor_error(cursor, result, sqlite3_errstr(result));
     }
-    int result = SQLITE_OK;
-    for (int index = 0; index < slots; ++index) {
-        json_t *value = json_array_get(parameters, (size_t)index);
-        int slot = index + 1;
-        if (json_is_string(value))
-            result = sqlite3_bind_text64(cursor->source, slot, json_string_value(value),
-                json_string_length(value), SQLITE_TRANSIENT, SQLITE_UTF8);
-        else if (json_is_integer(value))
-            result = sqlite3_bind_int64(cursor->source, slot, json_integer_value(value));
-        else if (json_is_real(value))
-            result = sqlite3_bind_double(cursor->source, slot, json_real_value(value));
-        else if (json_is_boolean(value))
-            result = sqlite3_bind_int(cursor->source, slot, json_is_true(value));
-        else if (json_is_null(value))
-            result = sqlite3_bind_null(cursor->source, slot);
-        else { result = SQLITE_MISMATCH; break; }
-        if (result != SQLITE_OK) break;
+    int malformed = sqlite3_column_type(shape, 0) == SQLITE_NULL;
+    sqlite3_int64 count = sqlite3_column_int64(shape, 0);
+    sqlite3_finalize(shape);
+    if (malformed || count != slots) {
+        sqlite3_finalize(each);
+        if (malformed) return usage_error(cursor, "params must be a JSON array of SQLite values");
+        return usage_error(cursor, "params holds %lld values, but source_sql has %d parameters", count, slots);
     }
-    json_decref(parameters);
+    int slot = 0;
+    while (result == SQLITE_OK && sqlite3_step(each) == SQLITE_ROW) {
+        if (sqlite3_column_int(each, 0)) { result = SQLITE_MISMATCH; break; }
+        result = sqlite3_bind_value(cursor->source, ++slot, sqlite3_column_value(each, 1));
+    }
+    sqlite3_finalize(each);
     if (result == SQLITE_MISMATCH)
         return usage_error(cursor, "params cannot contain arrays or objects");
     return result == SQLITE_OK ? SQLITE_OK : native_failure(cursor, result);

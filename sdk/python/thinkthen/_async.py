@@ -4,15 +4,12 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterable, Iterable
-from concurrent.futures import CancelledError as InputCancelled
-from threading import Event
 from typing import Any, TypeVar, overload
 from weakref import WeakSet
 
 from typing_extensions import TypeForm
 
-from . import _native
-from ._client import Client
+from ._client import Client, arguments
 from ._questions import (
     AnnotateQuestion,
     AnnotationInput,
@@ -23,10 +20,11 @@ from ._questions import (
     RankQuestion,
     RecognizeQuestion,
     RelateQuestion,
+    Rule,
     ScoreQuestion,
     TagQuestion,
 )
-from ._runtime import Cancel, binding, single_record
+from ._runtime import Cancel, single_record
 from ._streams import AsyncKeptStream, AsyncRowStream
 from ._types import (
     AnnotateRow,
@@ -114,49 +112,20 @@ class AsyncClient:
         *,
         name: str | None = None,
         cancel: Cancel | None = None,
-        **options: object,
+        **options: Any,
     ) -> AsyncRowStream[Any]:
-        loop = asyncio.get_running_loop()
         handle = cancel._child() if cancel is not None else Cancel()
-        stopped = Event()
-        pending_input: list[Any] = [None]
-        if isinstance(records, AsyncIterable):
-            iterator = aiter(records)
-
-            async def pull_one() -> Any:
-                return await anext(iterator)
-
-            def pull() -> Iterable[Any]:
-                while not stopped.is_set():
-                    future = asyncio.run_coroutine_threadsafe(pull_one(), loop)
-                    pending_input[0] = future
-                    if stopped.is_set():
-                        future.cancel()
-                    try:
-                        yield future.result()
-                    except StopAsyncIteration:
-                        return
-                    except InputCancelled:
-                        if stopped.is_set():
-                            binding(_native.reject_cancelled)
-                        raise
-
-            inputs: Iterable[Any] = pull()
-        else:
-            inputs = records
-
-        def stop() -> None:
-            stopped.set()
-            future = pending_input[0]
-            if future is not None:
-                future.cancel()
-            handle.cancel()
-
         stream: AsyncRowStream[Any] = AsyncRowStream(
             lambda: self._client._rows(
-                function, question, inputs, name=name, cancel=handle, **options
+                function,
+                question,
+                records,
+                name=name,
+                cancel=handle,
+                asynchronous=True,
+                **options,
             ),
-            stop,
+            handle.cancel,
             function=function,
             question=question,
         )
@@ -176,28 +145,22 @@ class AsyncClient:
             row._raise_own_failure()
             return row
 
-    def _arguments(
+    def _invoke(
         self,
         function: str,
         collection: bool,
         args: tuple[Any, ...],
         options: dict[str, Any],
-    ) -> tuple[Any, Any]:
-        key = "records" if collection else "record"
-        if function in {"recognize", "relate"} and len(args) == 1:
-            return None, args[0]
-        question = (
-            args[0] if args else options.pop("question", options.pop("toolbox", None))
-        )
-        if len(args) < 2 and key not in options:
-            raise TypeError(f"{key} is required")
-        records = args[1] if len(args) > 1 else options.pop(key)
-        return question, records
+    ) -> Any:
+        question, records = arguments(function, collection, args, options)
+        if collection:
+            return self._rows(function, question, records, **options)
+        return self._single(function, question, records, **options)
 
     @overload
     async def decide(
         self,
-        question: DecideQuestion,
+        question: DecideQuestion | Rule,
         record: Record,
         *,
         name: str | None = None,
@@ -216,14 +179,13 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> DecideRow: ...
-    async def decide(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("decide", False, args, kwargs)
-        return await self._single("decide", question, records, **kwargs)
+    async def decide(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("decide", False, args, options)
 
     @overload
     def decide_stream(
         self,
-        question: DecideQuestion,
+        question: DecideQuestion | Rule,
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
@@ -242,9 +204,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[DecideRow]: ...
-    def decide_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("decide", True, args, kwargs)
-        return self._rows("decide", question, records, **kwargs)
+    def decide_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("decide", True, args, options)
 
     @overload
     def filter(
@@ -268,18 +229,15 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncKeptStream[T]: ...
-    def filter(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("filter", True, args, kwargs)
-        if "errors" in kwargs:
-            raise TypeError(
-                "filter has no errors option; use decide_stream for every result"
-            )
-        return AsyncKeptStream(self._rows("filter", question, records, **kwargs))
+    def filter(self, *args: Any, **options: Any) -> Any:
+        return AsyncKeptStream(
+            self._invoke("filter", True, args, {**options, "kept": True})
+        )
 
     @overload
     async def choose(
         self,
-        question: ChooseQuestion[_Label],
+        question: ChooseQuestion[_Label] | Rule,
         record: Record,
         *,
         name: str | None = None,
@@ -311,14 +269,13 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> ChooseRow[_Label]: ...
-    async def choose(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("choose", False, args, kwargs)
-        return await self._single("choose", question, records, **kwargs)
+    async def choose(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("choose", False, args, options)
 
     @overload
     def choose_stream(
         self,
-        question: ChooseQuestion[_Label],
+        question: ChooseQuestion[_Label] | Rule,
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
@@ -350,9 +307,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[ChooseRow[_Label]]: ...
-    def choose_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("choose", True, args, kwargs)
-        return self._rows("choose", question, records, **kwargs)
+    def choose_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("choose", True, args, options)
 
     @overload
     async def tag(
@@ -389,9 +345,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> TagRow[_Label]: ...
-    async def tag(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("tag", False, args, kwargs)
-        return await self._single("tag", question, records, **kwargs)
+    async def tag(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("tag", False, args, options)
 
     @overload
     def tag_stream(
@@ -428,9 +383,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[TagRow[_Label]]: ...
-    def tag_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("tag", True, args, kwargs)
-        return self._rows("tag", question, records, **kwargs)
+    def tag_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("tag", True, args, options)
 
     @overload
     async def score(
@@ -453,9 +407,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> ScoreRow: ...
-    async def score(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("score", False, args, kwargs)
-        return await self._single("score", question, records, **kwargs)
+    async def score(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("score", False, args, options)
 
     @overload
     def score_stream(
@@ -478,9 +431,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[ScoreRow]: ...
-    def score_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("score", True, args, kwargs)
-        return self._rows("score", question, records, **kwargs)
+    def score_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("score", True, args, options)
 
     @overload
     def rank(
@@ -504,9 +456,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RankRow[T]]: ...
-    def rank(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("rank", True, args, kwargs)
-        return self._rows("rank", question, records, **kwargs)
+    def rank(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("rank", True, args, options)
 
     @overload
     async def find(
@@ -528,9 +479,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> FindRow: ...
-    async def find(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("find", False, args, kwargs)
-        return await self._single("find", question, records, **kwargs)
+    async def find(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("find", False, args, options)
 
     @overload
     def find_stream(
@@ -552,9 +502,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[FindRow]: ...
-    def find_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("find", True, args, kwargs)
-        return self._rows("find", question, records, **kwargs)
+    def find_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("find", True, args, options)
 
     @overload
     async def recognize(
@@ -576,9 +525,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RecognizeRow: ...
-    async def recognize(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("recognize", False, args, kwargs)
-        return await self._single("recognize", question, records, **kwargs)
+    async def recognize(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("recognize", False, args, options)
 
     @overload
     def recognize_stream(
@@ -600,9 +548,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RecognizeRow]: ...
-    def recognize_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("recognize", True, args, kwargs)
-        return self._rows("recognize", question, records, **kwargs)
+    def recognize_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("recognize", True, args, options)
 
     @overload
     async def relate(
@@ -624,9 +571,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> RelateRow: ...
-    async def relate(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("relate", False, args, kwargs)
-        return await self._single("relate", question, records, **kwargs)
+    async def relate(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("relate", False, args, options)
 
     @overload
     def relate_stream(
@@ -648,9 +594,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RelateRow]: ...
-    def relate_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("relate", True, args, kwargs)
-        return self._rows("relate", question, records, **kwargs)
+    def relate_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("relate", True, args, options)
 
     @overload
     async def annotate(
@@ -671,9 +616,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AnnotateRow: ...
-    async def annotate(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("annotate", False, args, kwargs)
-        return await self._single("annotate", question, records, **kwargs)
+    async def annotate(self, *args: Any, **options: Any) -> Any:
+        return await self._invoke("annotate", False, args, options)
 
     @overload
     def annotate_stream(
@@ -694,9 +638,8 @@ class AsyncClient:
         name: str | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[AnnotateRow]: ...
-    def annotate_stream(self, *args: Any, **kwargs: Any) -> Any:
-        question, records = self._arguments("annotate", True, args, kwargs)
-        return self._rows("annotate", question, records, **kwargs)
+    def annotate_stream(self, *args: Any, **options: Any) -> Any:
+        return self._invoke("annotate", True, args, options)
 
 
 __all__ = ["AsyncClient"]

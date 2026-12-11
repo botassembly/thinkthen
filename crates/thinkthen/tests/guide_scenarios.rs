@@ -8,7 +8,9 @@ use thinkthen::{BackendName, Engine, Key, OffsetUnit, Request, Settings};
 
 fn run(backend: BackendName, scenario: &str, question: Value) -> Value {
     let server = Loopback::guide_scenario(scenario).unwrap();
-    let engine = Settings::default()
+    // A failed scenario answers 503; these tests check the row, not resend waits.
+    let engine = Settings::from_json(r#"{"retry": {"max_retries": 0}}"#)
+        .unwrap()
         .with_backend(backend)
         .url(server.base())
         .api_key(Key::new(KEY).unwrap())

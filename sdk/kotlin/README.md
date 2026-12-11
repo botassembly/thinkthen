@@ -21,4 +21,4 @@ suspend fun main() {
 
 A scalar judgement failure throws `FailedException` at the call. A successfully returned scalar result is answered or unsure; its `answer()` can throw `UnsureException`. Bulk results and form entries retain failed states, and their reads can also throw `FailedException`; catch `NoAnswerException` for either missing-answer state. State checks, detail, printing and storing a result are safe. `Row<A, T>` keeps the caller's original record as `item`, excluding it from equality and hashing. Many-record calls are cold flows, and each collection makes a new call.
 
-The [Kotlin guide](https://github.com/botassembly/thinkthen/blob/v0.2.0/docs/surfaces/kotlin.md) covers every function, enum choices, forms, fields, settings and cancellation.
+The [Kotlin guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/kotlin.md) covers every function, enum choices, forms, fields, settings and cancellation.

@@ -40,4 +40,16 @@ def test_saved_toolbox_loads_typed_questions_and_maps_names() -> None:
     for malformed in json.loads((root / "malformed.json").read_text()):
         with pytest.raises(tt.UsageError) as error:
             tt.Toolbox.from_json(malformed)
-        assert error.value.code == tt.ErrorCode.USAGE_QUESTION
+        assert error.value.code == "usage.question"
+
+
+def test_a_name_a_saved_file_cannot_hold_is_refused_only_when_saved() -> None:
+    question = tt.DecideQuestion("Coded?")
+    toolbox = tt.Toolbox({"icd:code": question})
+    assert list(toolbox) == ["icd:code"]
+    assert isinstance(toolbox.decide("icd:code"), tt.DecideQuestion)
+    with tt.Client(backend="stub") as client:
+        assert client.decide(toolbox.decide("icd:code"), "Coded.").answered
+    with pytest.raises(tt.UsageError) as error:
+        toolbox.to_json()
+    assert error.value.code == "usage.name"

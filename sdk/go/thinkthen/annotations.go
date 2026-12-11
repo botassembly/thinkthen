@@ -7,31 +7,22 @@ import (
 	"fmt"
 	"iter"
 	"sort"
-	"strings"
 )
 
 // Annotation is a sealed typed child outcome with its function identity.
 type Annotation interface {
 	Function() Function
 	annotation()
-	canonicalRow(json.RawMessage) Annotation
 }
 
 // Annotations holds child outcomes by question name.
 type Annotations struct {
-	entries   map[string]Annotation
-	canonical map[string]json.RawMessage
+	entries map[string]Annotation
+	row     json.RawMessage
 }
 
-// String displays annotation names and their typed answers in name order.
-func (a Annotations) String() string {
-	var entries []string
-	for _, name := range a.Names() {
-		value, _ := a.Get(name)
-		entries = append(entries, fmt.Sprintf("%s=%v", printLeaf(name), value))
-	}
-	return strings.Join(entries, "\t")
-}
+// String is the core's text for the annotate row these answers came from.
+func (a Annotations) String() string { return rowText(a.row) }
 
 // GoString provides the same concise representation as String.
 func (a Annotations) GoString() string { return a.String() }
@@ -39,9 +30,6 @@ func (a Annotations) GoString() string { return a.String() }
 // Get returns the named annotation, if present.
 func (a Annotations) Get(name string) (Annotation, bool) {
 	v, ok := a.entries[name]
-	if ok && len(a.canonical[name]) > 0 {
-		v = v.canonicalRow(a.canonical[name])
-	}
 	return v, ok
 }
 
@@ -111,84 +99,35 @@ func (RelateAnnotation) annotation() {}
 // Function returns the annotation function.
 func (RelateAnnotation) Function() Function { return FunctionRelate }
 
-// UnmarshalJSON decodes typed annotation child outcomes from engine JSON.
+// UnmarshalJSON decodes typed annotation child outcomes from the library's JSON.
 func (a *Annotations) UnmarshalJSON(data []byte) error {
-	var entries map[string]struct {
-		Function       string
-		Status         string
-		Answer, Detail json.RawMessage
-		Probability    *float64
-		Error          *struct {
-			Code       string
-			Message    string
-			HTTPStatus int `json:"http_status"`
-		}
-	}
-	if e := json.Unmarshal(data, &entries); e != nil {
-		return abiError()
+	var entries map[string]json.RawMessage
+	if err := json.Unmarshal(data, &entries); err != nil {
+		return err
 	}
 	a.entries = make(map[string]Annotation, len(entries))
-	for name, value := range entries {
-		r := wireRow{status: value.Status, answer: value.Answer, detail: value.Detail, probability: value.Probability}
-		if value.Error != nil {
-			code, ok := codeForName(value.Error.Code)
-			if !ok {
-				return abiError()
-			}
-			r.failure = &Error{code: code, message: value.Error.Message, httpStatus: value.Error.HTTPStatus, noAnswer: true}
+	for name, raw := range entries {
+		r, err := decodeRow(raw)
+		if err != nil {
+			return err
 		}
-		switch value.Function {
-		case "decide":
-			r.function = uint32(FunctionDecide)
-			entry, err := typedEntry[bool, NoDetail](r)
-			if err != nil {
-				return err
-			}
-			a.entries[name] = DecideAnnotation{entry}
-		case "choose":
-			r.function = uint32(FunctionChoose)
-			entry, err := typedEntry[string, LabelsDetail](r)
-			if err != nil {
-				return err
-			}
-			a.entries[name] = ChooseAnnotation[string]{entry}
-		case "tag":
-			r.function = uint32(FunctionTag)
-			entry, err := typedEntry[[]string, LabelsDetail](r)
-			if err != nil {
-				return err
-			}
-			a.entries[name] = TagAnnotation[string]{entry}
-		case "score":
-			r.function = uint32(FunctionScore)
-			entry, err := typedEntry[float64, LevelsDetail](r)
-			if err != nil {
-				return err
-			}
-			a.entries[name] = ScoreAnnotation{entry}
-		case "find":
-			r.function = uint32(FunctionFind)
-			entry, err := typedEntry[*Span, NoDetail](r)
-			if err != nil {
-				return err
-			}
-			a.entries[name] = FindAnnotation{entry}
-		case "recognize":
-			r.function = uint32(FunctionRecognize)
-			entry, err := typedEntry[[]Name, RecognizeDetail](r)
-			if err != nil {
-				return err
-			}
-			a.entries[name] = RecognizeAnnotation{entry}
-		case "relate":
-			r.function = uint32(FunctionRelate)
-			entry, err := typedEntry[[]Relation, PairsDetail](r)
-			if err != nil {
-				return err
-			}
-			a.entries[name] = RelateAnnotation{entry}
+		switch r.Function {
+		case FunctionDecide:
+			a.entries[name] = DecideAnnotation{Entry[bool, NoDetail]{r}}
+		case FunctionChoose:
+			a.entries[name] = ChooseAnnotation[string]{Entry[string, LabelsDetail]{r}}
+		case FunctionTag:
+			a.entries[name] = TagAnnotation[string]{Entry[[]string, LabelsDetail]{r}}
+		case FunctionScore:
+			a.entries[name] = ScoreAnnotation{Entry[float64, LevelsDetail]{r}}
+		case FunctionFind:
+			a.entries[name] = FindAnnotation{Entry[*Span, NoDetail]{r}}
+		case FunctionRecognize:
+			a.entries[name] = RecognizeAnnotation{Entry[[]Name, RecognizeDetail]{r}}
+		case FunctionRelate:
+			a.entries[name] = RelateAnnotation{Entry[[]Relation, PairsDetail]{r}}
 		default:
-			return abiError()
+			return fmt.Errorf("thinkthen: annotation entry %q has function %q", name, r.Function)
 		}
 	}
 	return nil
@@ -204,41 +143,6 @@ func (a Annotations) All() iter.Seq2[string, Annotation] {
 			}
 		}
 	}
-}
-
-func (e DecideAnnotation) canonicalRow(data json.RawMessage) Annotation {
-	e.row.canonical = data
-	return e
-}
-
-func (e ChooseAnnotation[C]) canonicalRow(data json.RawMessage) Annotation {
-	e.row.canonical = data
-	return e
-}
-
-func (e TagAnnotation[C]) canonicalRow(data json.RawMessage) Annotation {
-	e.row.canonical = data
-	return e
-}
-
-func (e ScoreAnnotation) canonicalRow(data json.RawMessage) Annotation {
-	e.row.canonical = data
-	return e
-}
-
-func (e FindAnnotation) canonicalRow(data json.RawMessage) Annotation {
-	e.row.canonical = data
-	return e
-}
-
-func (e RecognizeAnnotation) canonicalRow(data json.RawMessage) Annotation {
-	e.row.canonical = data
-	return e
-}
-
-func (e RelateAnnotation) canonicalRow(data json.RawMessage) Annotation {
-	e.row.canonical = data
-	return e
 }
 
 // Equal compares the admitted result fields, excluding the caller's record.

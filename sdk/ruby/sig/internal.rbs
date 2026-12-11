@@ -8,22 +8,12 @@ module FFI
   class NotFoundError < LoadError
   end
   module Library
-    LIBC: String
     def ffi_lib: (*untyped) -> untyped
     def attach_function: (*untyped, **untyped) -> untyped
   end
   module Platform
     def self.windows?: () -> bool
     def self.mac?: () -> bool
-    IS_LINUX: bool
-  end
-  class DynamicLibrary
-    RTLD_LAZY: Integer
-    RTLD_LOCAL: Integer
-    def self.open: (untyped, Integer) -> untyped
-  end
-  class Function
-    def self.new: (*untyped) -> untyped
   end
   class Pointer
     NULL: untyped
@@ -48,32 +38,23 @@ module ThinkThen
   def self.native: () -> untyped
   module NativeContract
     ABI_VERSION: Integer
-    ABI_CODE: error_code
+    ABI_CODE: String
     ABI_MESSAGE: String
     LIBRARY_VARIABLE: String
     LIBRARY_PATH_MESSAGE: String
-    FUNCTION_NAMES: Hash[Integer, String]
-    STATUS_NAMES: Hash[Integer, String]
-    BACKEND_NAMES: Hash[Integer, String]
-    ID_NAMES: Hash[Integer, String]
-    RECORD_NAMES: Hash[Integer, String]
-    OFFSET_NAMES: Hash[Integer, String]
-    CODE_NAMES: Hash[Integer, String]
   end
   module Native
     extend FFI::Library
+    OK: Integer
+    ENDED: Integer
+    NEEDS_INPUT: Integer
+    NOT_YET: Integer
+    WAIT_MS: Integer
+    CLASSES: Hash[String, singleton(UsageError) | singleton(LibraryError)]
+    MAKERS: Hash[Integer, Integer]
+    def self.own: (untyped) -> untyped
+    def self.mine?: (untyped) -> bool
     class Buffer < FFI::Struct
-    end
-    class RecordInput < FFI::Struct
-    end
-    class NativeError < FFI::Struct
-      def initialize: () -> void
-    end
-    class Row < FFI::Struct
-      def initialize: () -> void
-    end
-    class SettingsPointer < FFI::AutoPointer
-      def self.release: (untyped) -> void
     end
     class ClientPointer < FFI::AutoPointer
       def self.release: (untyped) -> void
@@ -81,71 +62,37 @@ module ThinkThen
     class CallPointer < FFI::AutoPointer
       def self.release: (untyped) -> void
     end
-    def self.thinkthen_abi_version: (*untyped) -> untyped
+    def self.thinkthen_abi_version: () -> Integer
     def self.thinkthen_abi_compatible: (Integer, Integer) -> Integer
-    def self.thinkthen_code_name: (Integer) -> String?
-    def self.thinkthen_code_family: (Integer) -> String?
-    def self.toolbox_json: (String, ?saved: bool, ?definitions: bool, ?select: [String, String]?) -> String
-    def self.thinkthen_toolbox_from_json: (*untyped) -> untyped
-    def self.thinkthen_toolbox_from_definitions_json: (*untyped) -> untyped
-    def self.thinkthen_toolbox_to_json: (*untyped) -> untyped
-    def self.thinkthen_toolbox_definitions_json: (*untyped) -> untyped
-    def self.thinkthen_toolbox_select_as: (*untyped) -> untyped
-    def self.thinkthen_toolbox_free: (*untyped) -> untyped
-    def self.thinkthen_buffer_free: (*untyped) -> untyped
-    def self.thinkthen_question_new: (*untyped) -> untyped
-    def self.thinkthen_question_set_cut: (*untyped) -> untyped
-    def self.thinkthen_question_set_band: (*untyped) -> untyped
-    def self.thinkthen_question_free: (*untyped) -> untyped
-    def self.thinkthen_settings_new: (*untyped) -> untyped
-    def self.thinkthen_settings_set_api_key: (*untyped) -> untyped
-    def self.thinkthen_settings_from_json: (*untyped) -> untyped
-    def self.thinkthen_settings_copy_api_key: (*untyped) -> untyped
-    def self.thinkthen_settings_free: (*untyped) -> untyped
-    def self.thinkthen_client_open: (*untyped) -> untyped
-    def self.thinkthen_client_open_json: (*untyped) -> untyped
-    def self.thinkthen_settings_conversion_error: (*untyped) -> untyped
-    def self.thinkthen_question_conversion_error: (*untyped) -> untyped
-    def self.thinkthen_cancelled_error: (*untyped) -> untyped
-    def self.thinkthen_call_send_invalid: (*untyped) -> untyped
-    def self.usage: (untyped, ?settled: bool) -> Usage
-    def self.thinkthen_client_usage: (*untyped) -> untyped
-    def self.thinkthen_client_usage_settled: (*untyped) -> untyped
-    def self.thinkthen_client_free: (*untyped) -> untyped
-    def self.thinkthen_call_open_records_json: (*untyped) -> untyped
-    def self.thinkthen_call_open_json: (*untyped) -> untyped
-    def self.thinkthen_call_send_text: (*untyped) -> untyped
-    def self.thinkthen_call_send_json: (*untyped) -> untyped
-    def self.thinkthen_call_send_missing: (*untyped) -> untyped
-    def self.thinkthen_call_end_input: (*untyped) -> untyped
-    def self.thinkthen_call_next: (*untyped) -> untyped
-    def self.thinkthen_call_cancel: (*untyped) -> untyped
-    def self.thinkthen_call_free: (*untyped) -> untyped
-    def self.thinkthen_error_free: (*untyped) -> untyped
-    def self.thinkthen_row_free: (*untyped) -> untyped
-    def self.row_json: (untyped) -> String
-    def self.thinkthen_row_to_json: (*untyped) -> untyped
-    def self.settings: () -> untyped
-    def self.validate_threshold: (Symbol, String?, untyped) -> void
-    def self.thinkthen_question_from_json: (*untyped) -> untyped
-    def self.validate_question: (untyped) -> void
-    def self.dump: (untyped, ?symbols: bool) -> String
-    def self.snapshot: (untyped, ?untyped, ?bool) -> untyped
-    def self.context_dump: (untyped, Symbol) -> String
-    def self.records: (untyped) { (untyped, Integer) -> untyped } -> untyped
-    def self.record_value: (untyped) -> [String, String?]
+    def self.thinkthen_general_client_open: (*untyped) -> Integer
+    def self.thinkthen_client_free: (untyped) -> void
+    def self.thinkthen_general_open: (*untyped) -> Integer
+    def self.thinkthen_general_send: (*untyped) -> Integer
+    def self.thinkthen_general_end_input: (untyped) -> void
+    def self.thinkthen_general_next_within: (*untyped) -> Integer
+    def self.thinkthen_general_cancel: (untyped) -> void
+    def self.thinkthen_general_free: (untyped) -> void
+    def self.thinkthen_general_settled: (untyped) -> Integer
+    def self.thinkthen_general_error: (*untyped) -> Integer
+    def self.thinkthen_general_row_string: (*untyped) -> Integer
+    def self.thinkthen_buffer_free: (untyped) -> void
+    def self.exception: (Hash[String, untyped], ?Array[Result]) -> (UsageError | LibraryError)
+    def self.layer_error: (String, ?(Symbol | String | nil), ?site: String?) -> (UsageError | LibraryError)
+    def self.row_string: (String) -> String
+    def self.open_client: (String) -> untyped
+    def self.open_call: (untyped, String) -> untyped
+    def self.step: (untyped) -> Array[untyped]
+    def self.send_record: (untyped, String) -> void
+    def self.report: (Hash[String, untyped], ?untyped, ?code: String) -> untyped
+    def self.dump: (untyped, String) -> String
+    def self.record: (untyped) -> String?
+    NOT_JSON: String
+    def self.with_records: (String, Array[untyped]) -> String?
+    def self.snapshot: (untyped, Hash[Integer, bool]) -> untyped
     def self.parse: (String) -> untyped
     def self.copy: (untyped) -> String
-    def self.error_symbol: (String) -> error_code
-    def self.error_class: (Integer, String) -> (singleton(UsageError) | singleton(LibraryError))
-    def self.checked: () { (untyped) -> untyped } -> untyped
-    def self.bytes: (String) { (untyped, Integer) -> untyped } -> untyped
-  end
-  module NativeAllocator
-    @library: untyped
-    @trim: untyped
-    def self.prepare: () -> untyped
-    def self.trim: () -> nil
+    def self.take: (untyped) -> String
+    def self.bytes: [T] (String) { (untyped, Integer) -> T } -> T
   end
   module Values
     def self.freeze_copy: (untyped) -> untyped
@@ -156,24 +103,21 @@ module ThinkThen
     def to_h: () -> Hash[String, json]
   end
   class Result
+    @json: String
     @wire: untyped
     @answer: untyped
     @value: untyped
-    def initialize: (untyped, ?question: Question?, ?item: untyped, ?parent: Result?, ?raw_code: Integer?) -> void
+    def initialize: (untyped, ?question: Question?, ?item: untyped, ?parent: Result?, ?json: String?) -> void
     private
     def raise_failure: (Result) -> bot
   end
   module Row
-    def self.decode: (untyped, ?question: Question?, ?item: untyped) -> Result
-    def self.variant: (untyped, ?question: Question?, ?item: untyped, ?parent: Result?, ?raw_code: Integer?) -> Result
+    def self.variant: (untyped, ?question: Question?, ?item: untyped, ?parent: Result?, ?json: String?) -> Result
     def self.value: (untyped, untyped) -> untyped
-    def self.row_error: (untyped, ?raw_code: Integer?) -> RowError
+    def self.row_error: (untyped) -> RowError
     def self.relation: (untyped) -> Relation
     def self.answer: (String, untyped, Question?, Result) -> untyped
     def self.detail: (String, untyped) -> untyped
-    def self.number: (Float) -> String
-    def self.leaf: (untyped) -> String
-    def self.text: (Result, untyped) -> String
   end
   class Question
     @symbols: bool?
@@ -181,7 +125,7 @@ module ThinkThen
     attr_reader value: untyped
     def initialize: (Symbol, ?String?, **untyped) -> void
     def self.field: (field?) -> String?
-    def self.threshold: (threshold?, band: bool) -> untyped
+    def self.threshold: (untyped) -> untyped
     def self.list: (Symbol, untyped, ?untyped) -> untyped
   end
   class AnnotateQuestion
@@ -195,9 +139,10 @@ module ThinkThen
     def detach: (untyped) -> untyped
   end
   class RedactedKey
-    def initialize: (String) -> void
+    @secret: untyped
+    def initialize: (untyped) -> void
     private
-    def copy_to: (untyped) -> untyped
+    def secret: () -> untyped
   end
   class Configuration
     def initialize: () -> void
@@ -208,8 +153,10 @@ module ThinkThen
     def single_result: (untyped) -> untyped
     def single_record: (untyped, Symbol) -> Array[untyped]
     def build_question: (Symbol, untyped, untyped) -> untyped
-    def open_rows: (untyped, untyped, untyped, untyped) -> untyped
-    def admit: (String, ?untyped) -> untyped
+    def open_rows: (untyped, untyped, untyped, untyped, ?filter: bool) -> untyped
+    def open_stream: (String, untyped, untyped, ^(untyped, untyped, String?) -> untyped, ?hold: bool, ?filter: bool) -> untyped
+    def usage_of: (Hash[String, untyped]) -> Usage
+    def admit: (String) -> untyped
     def check_process: () -> void
     def forget: (untyped) -> untyped
   end
@@ -238,7 +185,7 @@ module ThinkThen
     def initialize: (question_identity: String, backend: backend, model: String, ?name: String?) -> void
   end
   class RowError
-    def initialize: (code: error_code, message: String, ?http_status: Integer?, ?raw_code: Integer?, ?raw_name: String?) -> void
+    def initialize: (code: Symbol | String, message: String, ?http_status: Integer?) -> void
   end
   class RelationRule
     private
@@ -248,6 +195,8 @@ module ThinkThen
   end
   class RetryPolicy
     def initialize: (?max_retries: Integer?, ?initial_backoff: Float?, ?attempt_timeout: Float?) -> void
+    private
+    def seconds: () -> Hash[String, untyped]
   end
 end
 
@@ -255,23 +204,4 @@ end
 class Thread
   def self.handle_interrupt: [T] (untyped) { () -> T } -> T
                           | ...
-end
-
-module ThinkThen
-  class NativeRead
-    @result: untyped
-    @error: Exception?
-    def initialize: (untyped) -> void
-    def run: (untyped) -> void
-    def abandon: () -> void
-    def value: () -> untyped
-  end
-  class NativeReader
-    @requests: untyped
-    def initialize: (untyped) -> void
-    def self.finalizer: (untyped) -> untyped
-    def self.worker: (untyped, untyped) -> Thread
-    def start: (untyped) -> NativeRead
-    def close: () -> nil
-  end
 end

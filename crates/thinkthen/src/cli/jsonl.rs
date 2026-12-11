@@ -1,11 +1,11 @@
 //! Append typed answers to admitted JSON objects, preserving their original members.
 mod store;
-use super::execute::Completion;
+use super::execute::{Completion, run_output, stream_representation};
 use super::input::{self, Input};
 use super::options::{self, Output, usage};
 use crate::contract_driver::driver::{Driver, Event};
 use crate::files::recovery::{Frame, Journal};
-use crate::{Cancel, Engine, Error, Record, Request};
+use crate::{Cancel, Error, Record, Request};
 use clap::ArgMatches;
 use serde_json::{Value, value::RawValue};
 use sha2::{Digest, Sha256};
@@ -66,12 +66,19 @@ pub(super) fn run(
         None
     };
     let result: Result<u8, Error> = (|| {
+        let mut call = Driver::open_finite(
+            &engine.clone().cancel(cancel.clone()),
+            request,
+            crate::OffsetUnit::CodePoints,
+        )?;
+        call.capture_run(run_output(args), &engine, request, || {
+            stream_representation(&selection)
+        })?;
         evaluate(
             &mut records,
             &mut answers,
             (count, &selection, &origins),
-            request,
-            &engine,
+            &mut call,
             &mut completion,
             (cancel, &mut journal),
         )?;
@@ -88,6 +95,7 @@ pub(super) fn run(
         if matches!(request.question(), crate::Question::Filter(_)) {
             completion.summarize(output.quiet);
         }
+        call.save_run(cancel)?;
         Ok(completion.code(false))
     })();
     if let Some(mut journal) = journal {
@@ -187,19 +195,13 @@ fn evaluate(
     records: &mut Store,
     answers: &mut Store,
     input: (u64, &[crate::Pointer], &input::Origins),
-    request: &Request,
-    engine: &Engine,
+    call: &mut Driver,
     completion: &mut Completion,
     retention: (&Cancel, &mut Option<Journal>),
 ) -> Result<(), Error> {
     let (cancel, journal) = retention;
     let (count, selection, origins) = input;
     let mut next = 1;
-    let mut call = Driver::open_finite(
-        &engine.clone().cancel(cancel.clone()),
-        request,
-        crate::OffsetUnit::CodePoints,
-    )?;
     loop {
         if cancel.is_cancelled() {
             return Err(crate::retry::cancelled());

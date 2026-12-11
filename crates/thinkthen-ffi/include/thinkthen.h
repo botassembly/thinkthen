@@ -5,8 +5,8 @@
  * Return values. A function that returns a status returns THINKTHEN_OK (0) on
  * success, or the negative of a thinkthen_code on failure, for example
  * -THINKTHEN_CODE_USAGE_QUESTION. Some also return THINKTHEN_UNSURE when the model is
- * not sure, or THINKTHEN_END and THINKTHEN_NEEDS_INPUT while reading a call; each
- * function lists the values it returns. Write rc != THINKTHEN_OK, not rc == -1.
+ * not sure, or THINKTHEN_END, THINKTHEN_NEEDS_INPUT and THINKTHEN_PENDING while reading a
+ * call; each function lists the values it returns. Write rc != THINKTHEN_OK, not rc == -1.
  *
  * Errors. Every status-returning function takes a last thinkthen_error *error, which may be
  * NULL. When it is not NULL, initialize it with THINKTHEN_ERROR_INIT: a failure
@@ -15,14 +15,26 @@
  * variable never leaks. An error whose struct_size is not set returns
  * -THINKTHEN_CODE_USAGE_ABI and is left untouched.
  *
+ * The general call. Ten functions reach every operation: thinkthen_abi_version,
+ * thinkthen_general_client_open, thinkthen_client_free, thinkthen_general_open,
+ * thinkthen_general_send, thinkthen_general_end_input, thinkthen_general_next,
+ * thinkthen_general_cancel, thinkthen_general_free and thinkthen_buffer_free.
+ * Requests, records and results are JSON. These functions report a failure in a
+ * thinkthen_buffer *error instead: it holds one JSON object with the error's code,
+ * family, class and message. {"operation": "describe"} lists every operation.
+ * thinkthen_general_error gives the standard error a language layer raises itself.
+ * thinkthen_general_next_within reads with a time limit, for a language that must look
+ * for an interrupt between short waits.
+ * thinkthen_general_row_string gives a result row's text form from its JSON.
+ * thinkthen_general_settled counts the input records a caller no longer needs to hold.
+ *
  * Supported C interface. The functions taught in the published C guide at
  * https://thinkthen.dev/sdks/c/ are the supported C interface. Other exports serve the
  * language packages and may change in any 0.x release.
  *
  * Text. Text is UTF-8, passed as a pointer and a byte length. Pass
  * THINKTHEN_NUL_TERMINATED as the length for a NUL-terminated string. The library
- * copies input before returning, except that thinkthen_find returns a span borrowing
- * the caller's text. Keep that text alive while using the span. A question or settings
+ * copies input before returning. A question or settings
  * argument that is not UTF-8 is refused with -THINKTHEN_CODE_USAGE_ABI. Record text that is
  * not UTF-8 fails with -THINKTHEN_CODE_RECORD_INVALID in a scalar call, or record.invalid
  * in its own row in a collection call. Text it returns (thinkthen_text) is not
@@ -30,20 +42,19 @@
  *
  * Ownership. Each object has one free function: thinkthen_settings_free,
  * thinkthen_client_free, thinkthen_question_free, thinkthen_toolbox_free,
- * thinkthen_call_free, thinkthen_value_free, thinkthen_row_free,
- * thinkthen_error_free and thinkthen_buffer_free. Each accepts NULL. Initialize a row
+ * thinkthen_call_free, thinkthen_general_free,
+ * thinkthen_row_free, thinkthen_error_free and thinkthen_buffer_free. Each accepts NULL. Initialize a row
  * with THINKTHEN_ROW_INIT; passing it again frees what it held. A thinkthen_buffer
  * output is overwritten, not freed, so free it before passing it again. A handle
- * output such as thinkthen_value ** is overwritten too. A view such as
- * thinkthen_text, thinkthen_span or thinkthen_record_view borrows from the value or
- * row it came from and lasts until that is freed; thinkthen_find spans instead borrow
- * the caller's text.
+ * output such as thinkthen_call ** is overwritten too. A view such as
+ * thinkthen_text, thinkthen_span or thinkthen_record_view borrows from the row it
+ * came from and lasts until that is freed.
  *
  * Threads. A settings, question or toolbox object is used by one thread at a time
  * while it changes; once built, a question may be read by many threads. A client
  * may be shared by every thread. One thread drives a call at a time, and
- * thinkthen_call_cancel may run on any thread. Each function's Pointers and threads
- * note says what it needs.
+ * thinkthen_call_cancel and thinkthen_general_cancel may run on any thread. Each
+ * function's Pointers and threads note says what it needs.
  */
 #ifndef THINKTHEN_API
 #if defined(_WIN32) && defined(THINKTHEN_BUILD)
@@ -71,20 +82,20 @@
 #define THINKTHEN_NODISCARD
 #endif
 #endif
-/** The library version this header describes, such as "0.2.0"; thinkthen_version() gives the loaded library's. */
-#define THINKTHEN_VERSION "0.2.0"
+/** The library version this header describes; thinkthen_version() gives the loaded library's. */
+#define THINKTHEN_VERSION "0.3.0"
 /** The major part of THINKTHEN_VERSION. */
 #define THINKTHEN_VERSION_MAJOR 0u
 /** The minor part of THINKTHEN_VERSION. */
-#define THINKTHEN_VERSION_MINOR 2u
+#define THINKTHEN_VERSION_MINOR 3u
 /** The patch part of THINKTHEN_VERSION. */
 #define THINKTHEN_VERSION_PATCH 0u
 /** The binary interface this header needs: THINKTHEN_ABI_MAJOR in the high 16 bits, THINKTHEN_ABI_MINOR in the low 16. Pass it to thinkthen_abi_compatible with thinkthen_abi_version(). */
-#define THINKTHEN_ABI_VERSION 327681u
+#define THINKTHEN_ABI_VERSION 393216u
 /** The binary interface's major version; a library with another major is incompatible. */
-#define THINKTHEN_ABI_MAJOR 5u
+#define THINKTHEN_ABI_MAJOR 6u
 /** The binary interface's minor version; a library with this minor or a later one is compatible. */
-#define THINKTHEN_ABI_MINOR 1u
+#define THINKTHEN_ABI_MINOR 0u
 /** The code name a binding reports when the loaded library's binary interface is incompatible. */
 #define THINKTHEN_ABI_ERROR_CODE "usage.abi"
 /** The message a binding reports when the loaded library's binary interface is incompatible. */
@@ -127,7 +138,7 @@ typedef enum thinkthen_code {
   THINKTHEN_CODE_USAGE_ABI = 1012,
   /** usage.closed: The client or call was used after it was closed. */
   THINKTHEN_CODE_USAGE_CLOSED = 1013,
-  /** usage.function: This function does not fit the question's or value's function. */
+  /** usage.function: This function does not fit the question's or row's function. */
   THINKTHEN_CODE_USAGE_FUNCTION = 1014,
   /** usage.record-kind: The record kind is unknown. */
   THINKTHEN_CODE_USAGE_RECORD_KIND = 1015,
@@ -145,6 +156,18 @@ typedef enum thinkthen_code {
   THINKTHEN_CODE_USAGE_OUTPUT = 1021,
   /** usage.table: The table input file cannot be used as it is. */
   THINKTHEN_CODE_USAGE_TABLE = 1022,
+  /** usage.experiment: The experiment file, or a file it names, is not valid. */
+  THINKTHEN_CODE_USAGE_EXPERIMENT = 1023,
+  /** usage.held-out-spent: The experiment's held-out part was already scored; scoring again needs new reviewed records. */
+  THINKTHEN_CODE_USAGE_HELD_OUT_SPENT = 1024,
+  /** usage.saved-answers: An offline experiment lacks the saved answers or measured costs it needs; run it online. */
+  THINKTHEN_CODE_USAGE_SAVED_ANSWERS = 1025,
+  /** usage.shell: The experiment's eval program was not allowed to run. */
+  THINKTHEN_CODE_USAGE_SHELL = 1026,
+  /** usage.price: A routing candidate has no configured price. */
+  THINKTHEN_CODE_USAGE_PRICE = 1027,
+  /** usage.not-allowed: The client does not allow this operation, a program, or a backend other than its own. */
+  THINKTHEN_CODE_USAGE_NOT_ALLOWED = 1028,
   /** record.json: The record is not valid JSON. A record error: that record's row fails and the call goes on. */
   THINKTHEN_CODE_RECORD_JSON = 2001,
   /** record.missing: The record is a missing value. A record error: that record's row fails and the call goes on. */
@@ -171,6 +194,8 @@ typedef enum thinkthen_code {
   THINKTHEN_CODE_LOCAL_ACCOUNTING = 4004,
   /** local.request-limit: The client request allowance is exhausted; no further request was sent. */
   THINKTHEN_CODE_LOCAL_REQUEST_LIMIT = 4005,
+  /** local.eval: The experiment's eval program failed, ran past its time limit or printed something other than one JSON value. */
+  THINKTHEN_CODE_LOCAL_EVAL = 4006,
   /** internal.bug: A bug in this library; please report it. */
   THINKTHEN_CODE_INTERNAL_BUG = 5001,
 } thinkthen_code;
@@ -282,10 +307,9 @@ typedef enum thinkthen_offset {
 #define THINKTHEN_ERROR -1
 
 /**
- * A call's wake source, from thinkthen_call_events; it may outlive the call. Free it with
- * thinkthen_events_free.
+ * A timed wait ended with nothing to give; the call is unchanged, so wait again.
  */
-typedef struct thinkthen_events thinkthen_events;
+#define THINKTHEN_PENDING 3
 
 /**
  * An open call. One thread drives it at a time; thinkthen_call_cancel may run on any thread.
@@ -303,6 +327,12 @@ typedef struct thinkthen_cancel thinkthen_cancel;
  * thinkthen_client_free.
  */
 typedef struct thinkthen_client thinkthen_client;
+
+/**
+ * An open general call. One thread drives it at a time; thinkthen_general_cancel may run on
+ * any thread. Free it with thinkthen_general_free.
+ */
+typedef struct thinkthen_general thinkthen_general;
 
 /**
  * A question. One thread at a time changes it; once complete, many threads may use it.
@@ -324,12 +354,6 @@ typedef struct thinkthen_settings thinkthen_settings;
  * A set of named questions, each copied in. Free it with thinkthen_toolbox_free.
  */
 typedef struct thinkthen_toolbox thinkthen_toolbox;
-
-/**
- * A copy of a row's answer, read with the thinkthen_value_* functions. Views it writes
- * borrow from it. Free it with thinkthen_value_free.
- */
-typedef struct thinkthen_value thinkthen_value;
 
 /**
  * Bytes the library allocated for the caller. Free them with thinkthen_buffer_free, or with
@@ -385,7 +409,7 @@ typedef struct thinkthen_text {
 } thinkthen_text;
 
 /**
- * One relation rule for thinkthen_question_add_rule or thinkthen_relate; copied before return.
+ * One relation rule for thinkthen_question_add_rule; copied before return.
  */
 typedef struct thinkthen_rule {
   /**
@@ -446,7 +470,7 @@ typedef struct thinkthen_row {
 } thinkthen_row;
 
 /**
- * A label and its probability, as the detail accessors write it; label borrows from the value.
+ * A label and its probability, as the detail readers write it; label borrows from the row.
  */
 typedef struct thinkthen_probability {
   /**
@@ -460,8 +484,8 @@ typedef struct thinkthen_probability {
 } thinkthen_probability;
 
 /**
- * A part of a text, as thinkthen_find and the find, piece and kind accessors write it.
- * Its text borrows from the value, or from the caller's own text for thinkthen_find.
+ * A part of a text, as thinkthen_row_answer_span and the piece and kind details write it.
+ * Its text borrows from the row.
  */
 typedef struct thinkthen_span {
   /**
@@ -541,7 +565,7 @@ typedef struct thinkthen_recognition_detail {
 } thinkthen_recognition_detail;
 
 /**
- * One name a relation joins; its texts borrow from the value.
+ * One name a relation joins; its texts borrow from the row.
  */
 typedef struct thinkthen_endpoint {
   /**
@@ -563,8 +587,8 @@ typedef struct thinkthen_endpoint {
 } thinkthen_endpoint;
 
 /**
- * A relation between two names, as thinkthen_value_relation_at and thinkthen_value_pair_at
- * write it; its texts borrow from the value.
+ * A relation between two names, as thinkthen_row_answer_relations and thinkthen_row_detail_pairs
+ * write it; its texts borrow from the row.
  */
 typedef struct thinkthen_relation {
   /**
@@ -598,7 +622,7 @@ typedef struct thinkthen_id {
    */
   uint32_t kind;
   /**
-   * The id, for THINKTHEN_ID_STRING; borrows from the value.
+   * The id, for THINKTHEN_ID_STRING; borrows from the row.
    */
   struct thinkthen_text text;
   /**
@@ -612,7 +636,25 @@ typedef struct thinkthen_id {
 } thinkthen_id;
 
 /**
- * A recognized name, as thinkthen_value_name_at writes it; its texts borrow from the value.
+ * Which question, backend and model gave a row, failed rows included; texts borrow from the row.
+ */
+typedef struct thinkthen_source {
+  /**
+   * A stable identity of the question.
+   */
+  struct thinkthen_text question_identity;
+  /**
+   * The backend, a thinkthen_backend value.
+   */
+  thinkthen_backend backend;
+  /**
+   * The model the backend used.
+   */
+  struct thinkthen_text model;
+} thinkthen_source;
+
+/**
+ * A recognized name, as thinkthen_row_answer_names writes it; its texts borrow from the row.
  */
 typedef struct thinkthen_name {
   /**
@@ -742,24 +784,6 @@ typedef struct thinkthen_usage {
    */
   struct thinkthen_token_usage output_tokens;
 } thinkthen_usage;
-
-/**
- * Which question, backend and model gave a row, failed rows included; texts borrow from the value.
- */
-typedef struct thinkthen_source {
-  /**
-   * A stable identity of the question.
-   */
-  struct thinkthen_text question_identity;
-  /**
-   * The backend, a thinkthen_backend value.
-   */
-  thinkthen_backend backend;
-  /**
-   * The model the backend used.
-   */
-  struct thinkthen_text model;
-} thinkthen_source;
 
 #ifdef __cplusplus
 extern "C" {
@@ -901,66 +925,6 @@ int32_t thinkthen_question_new(thinkthen_function function,
                                size_t len,
                                struct thinkthen_question **out,
                                struct thinkthen_error *error);
-
-/**
- * Add one choice to a choose question.
- *
- * Returns THINKTHEN_OK, or a negative code with the question unchanged:
- * -THINKTHEN_CODE_USAGE_QUESTION when the question is not choose, or the choice is blank or
- * repeated, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
- * Pointers and threads:
- * One thread at a time may call this on a question; other questions may be used on other
- * threads. question is a live question. data points to len readable bytes, or to a NUL-
- * terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_question_add_choice(struct thinkthen_question *question,
-                                      const char *data,
-                                      size_t len,
-                                      struct thinkthen_error *error);
-
-/**
- * Add one label to a tag question.
- *
- * Returns THINKTHEN_OK, or a negative code with the question unchanged:
- * -THINKTHEN_CODE_USAGE_QUESTION when the question is not tag, or the label is blank or
- * repeated, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
- * Pointers and threads:
- * One thread at a time may call this on a question; other questions may be used on other
- * threads. question is a live question. data points to len readable bytes, or to a NUL-
- * terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_question_add_label(struct thinkthen_question *question,
-                                     const char *data,
-                                     size_t len,
-                                     struct thinkthen_error *error);
-
-/**
- * Add one level, lowest first to a score or rank question.
- *
- * Returns THINKTHEN_OK, or a negative code with the question unchanged:
- * -THINKTHEN_CODE_USAGE_QUESTION when the question is not score or rank, or the level is blank
- * or repeated, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
- * Pointers and threads:
- * One thread at a time may call this on a question; other questions may be used on other
- * threads. question is a live question. data points to len readable bytes, or to a NUL-
- * terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_question_add_level(struct thinkthen_question *question,
-                                     const char *data,
-                                     size_t len,
-                                     struct thinkthen_error *error);
 
 /**
  * Add one kind of name to recognize to a recognize question.
@@ -1128,26 +1092,6 @@ int32_t thinkthen_question_clone(const struct thinkthen_question *source,
                                  struct thinkthen_error *error);
 
 /**
- * Read one question from its JSON definition.
- *
- * Returns THINKTHEN_OK with *out set to a new question, or a negative code with *out set to
- * NULL: -THINKTHEN_CODE_USAGE_QUESTION when the JSON is not a valid question, or
- * -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. The caller owns *out and frees it with
- * thinkthen_question_free; an old handle in *out is not freed.
- * Pointers and threads:
- * Any thread may call this. data points to len readable bytes, or to a NUL-terminated string
- * when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_question_from_json(const char *data,
-                                     size_t len,
-                                     struct thinkthen_question **out,
-                                     struct thinkthen_error *error);
-
-/**
  * Make settings with every default, without reading keys or the environment.
  *
  * Returns THINKTHEN_OK with *out set. The caller owns *out and frees it with
@@ -1280,22 +1224,6 @@ int32_t thinkthen_settings_set_retry(struct thinkthen_settings *settings,
  * Call this once, after every other use of settings has returned.
  */
 THINKTHEN_API void thinkthen_settings_free(struct thinkthen_settings *settings);
-
-/**
- * Copy settings into a new settings object, without reading the environment.
- *
- * Returns THINKTHEN_OK with *out set. The caller owns *out and frees it with
- * thinkthen_settings_free; an old handle in *out is not freed.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees source. out is writable. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_settings_clone(const struct thinkthen_settings *source,
-                                 struct thinkthen_settings **out,
-                                 struct thinkthen_error *error);
 
 /**
  * Copy only the API key from source into destination.
@@ -1470,9 +1398,9 @@ int32_t thinkthen_toolbox_from_json(const char *data,
  * Copy the question named name out of the toolbox, checking that it asks function.
  *
  * Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL:
- * -THINKTHEN_CODE_USAGE_FUNCTION for an unknown function, -THINKTHEN_CODE_USAGE_NAME when no
- * question has that name or it asks another function, or -THINKTHEN_CODE_USAGE_ABI when the
- * text is not UTF-8. The caller owns *out and frees it with thinkthen_question_free; it
+ * -THINKTHEN_CODE_USAGE_NAME when no question has that name, -THINKTHEN_CODE_USAGE_FUNCTION
+ * when it asks another function or function is unknown, or -THINKTHEN_CODE_USAGE_ABI when the
+ * text is not UTF-8. Every language's toolbox selection refuses in these words. The caller owns *out and frees it with thinkthen_question_free; it
  * outlives the toolbox, and an old handle in *out is not freed.
  * Pointers and threads:
  * Any thread may call this while no thread changes or frees toolbox. name points to len
@@ -1491,27 +1419,6 @@ int32_t thinkthen_toolbox_select_as(const struct thinkthen_toolbox *toolbox,
                                     struct thinkthen_error *error);
 
 /**
- * Read a toolbox from flat question definitions, as thinkthen_toolbox_definitions_json writes
- * them.
- *
- * Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL: a usage code
- * for definitions that are not valid, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
- * The caller owns *out and frees it with thinkthen_toolbox_free; an old handle in *out is not
- * freed.
- * Pointers and threads:
- * Any thread may call this. data points to len readable bytes, or to a NUL-terminated string
- * when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_toolbox_from_definitions_json(const char *data,
-                                                size_t len,
-                                                struct thinkthen_toolbox **out,
-                                                struct thinkthen_error *error);
-
-/**
  * Write the toolbox in the command's entries JSON to *out.
  *
  * Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_INTERNAL_BUG with *out empty.
@@ -1527,58 +1434,6 @@ THINKTHEN_API THINKTHEN_NODISCARD
 int32_t thinkthen_toolbox_to_json(const struct thinkthen_toolbox *toolbox,
                                   struct thinkthen_buffer *out,
                                   struct thinkthen_error *error);
-
-/**
- * Write the toolbox as flat question definitions to *out.
- *
- * Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_INTERNAL_BUG with *out empty.
- * *out is a new buffer the caller owns; free it with thinkthen_buffer_free. The old contents
- * of *out are not freed, so free a buffer before passing it again.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees toolbox. out is writable. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_toolbox_definitions_json(const struct thinkthen_toolbox *toolbox,
-                                           struct thinkthen_buffer *out,
-                                           struct thinkthen_error *error);
-
-/**
- * Write the admitted toolbox names as a JSON array in canonical UTF8 order.
- *
- * This metadata projection preserves byte-distinct names as array values for hosts whose
- * object keys use Unicode equivalence. An empty toolbox writes []. Returns THINKTHEN_OK
- * with *out written, or a negative code with *out empty. The caller owns the new buffer
- * independently of toolbox and frees it with thinkthen_buffer_free. Old *out is not freed.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees toolbox. out is writable.
- * error is NULL or initialized with THINKTHEN_ERROR_INIT. Reuse frees its previous diagnostic;
- * free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_toolbox_names_json(const struct thinkthen_toolbox *toolbox,
-                                     struct thinkthen_buffer *out,
-                                     struct thinkthen_error *error);
-
-/**
- * Write a complete question's JSON definition to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out empty:
- * -THINKTHEN_CODE_USAGE_QUESTION when the question is incomplete. *out is a new buffer the
- * caller owns; free it with thinkthen_buffer_free. The old contents of *out are not freed, so
- * free a buffer before passing it again.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees question. out is writable. error
- * is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_question_to_json(const struct thinkthen_question *question,
-                                   struct thinkthen_buffer *out,
-                                   struct thinkthen_error *error);
 
 /**
  * Write the question's thinkthen_function to *out.
@@ -1722,6 +1577,75 @@ int32_t thinkthen_row_answer_choice(const struct thinkthen_row *row,
                                     struct thinkthen_error *error);
 
 /**
+ * Borrow a choose row's chosen word until the row is freed or filled again.
+ *
+ * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the row is
+ * not sure; or a negative code with *out unchanged: the record's own code when the row failed,
+ * -THINKTHEN_CODE_USAGE_FUNCTION when the row is another function's.
+ * Pointers and threads:
+ * row is live; out is writable and error is NULL or initialized.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_row_answer_choice_text(const struct thinkthen_row *row,
+                                         struct thinkthen_text *out,
+                                         struct thinkthen_error *error);
+
+/**
+ * Borrow a tag row's applied labels, in the answer's order, until the row is freed or filled
+ * again; a count of 0 is a real answer.
+ *
+ * Returns THINKTHEN_OK with *out and *count written; THINKTHEN_UNSURE with both unchanged when
+ * the row is not sure; or a negative code with both unchanged: the record's own code when the
+ * row failed, -THINKTHEN_CODE_USAGE_FUNCTION when the row is another function's.
+ * Pointers and threads:
+ * row is live; out and count are writable; error is NULL or initialized.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_row_answer_tag_labels(const struct thinkthen_row *row,
+                                        const struct thinkthen_text **out,
+                                        size_t *count,
+                                        struct thinkthen_error *error);
+
+/**
+ * Borrow which question, backend and model gave the row, until the row is freed or filled
+ * again.
+ *
+ * Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_USAGE_ABI with *out unchanged for
+ * an annotation entry, which has no source.
+ * Pointers and threads:
+ * row is live; out is writable and error is NULL or initialized.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_row_source(const struct thinkthen_row *row,
+                             struct thinkthen_source *out,
+                             struct thinkthen_error *error);
+
+/**
+ * Borrow the run's name; out->data is NULL when the run has none.
+ *
+ * Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_USAGE_ABI with *out unchanged for
+ * an annotation entry. The view lasts until the row is freed or filled again.
+ * Pointers and threads:
+ * row is live; out is writable and error is NULL or initialized.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_row_source_name(const struct thinkthen_row *row,
+                                  struct thinkthen_text *out,
+                                  struct thinkthen_error *error);
+
+/**
+ * Write 1 to *out when the row carries detail, even an empty list, and 0 when it does not.
+ *
+ * Returns THINKTHEN_OK with *out written. A failed row has no detail.
+ * Pointers and threads:
+ * row is live; out is writable and error is NULL or initialized.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_row_has_detail(const struct thinkthen_row *row,
+                                 uint8_t *out,
+                                 struct thinkthen_error *error);
+
+/**
  * Read one bool for every admitted tag label, in its original order.
  * Pointers and threads:
  * row is initialized and live; out holds count writable bools; error is NULL or initialized.
@@ -1780,9 +1704,8 @@ int32_t thinkthen_row_answer_entry(const struct thinkthen_row *row,
 /**
  * Ask a yes-or-no question about one text, and write the answer to *answer.
  *
- * Returns THINKTHEN_OK with *answer written; THINKTHEN_UNSURE with *answer unchanged (the
- * default cut never gives it; set a low and a high bar with thinkthen_decide_band); or a
- * negative thinkthen_code with *answer unchanged:
+ * Returns THINKTHEN_OK with *answer written (the default cut never gives THINKTHEN_UNSURE), or
+ * a negative thinkthen_code with *answer unchanged:
  * -THINKTHEN_CODE_RECORD_EMPTY for empty or blank text (never sent to the backend), a
  * usage code for a bad argument, or a backend code.
  * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
@@ -1804,292 +1727,6 @@ int32_t thinkthen_decide(const struct thinkthen_client *client,
                          struct thinkthen_error *error);
 
 /**
- * Ask a yes-or-no question about one text with a low and a high bar, and write the answer
- * to *answer.
- *
- * Returns THINKTHEN_OK with *answer written: false for a probability below low, true for one
- * at or above high. Returns THINKTHEN_UNSURE with *answer unchanged from low up to just under
- * high. Otherwise returns a negative thinkthen_code with *answer unchanged:
- * -THINKTHEN_CODE_USAGE_THRESHOLD unless 0 < low < high <= 1,
- * -THINKTHEN_CODE_RECORD_EMPTY for empty, blank or NULL text, -THINKTHEN_CODE_RECORD_INVALID
- * for text that is not UTF-8, or a usage code for a bad argument, none of which reaches the
- * backend; or a backend code.
- * A question that is not UTF-8 returns -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client. question is a NUL-terminated
- * string. text points to len readable bytes (or a NUL-terminated string with
- * THINKTHEN_NUL_TERMINATED). answer is writable. error is NULL or initialized with
- * THINKTHEN_ERROR_INIT. On a negative return it holds the code and message; passing it
- * again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_decide_band(const struct thinkthen_client *client,
-                              const char *question,
-                              double low,
-                              double high,
-                              const char *text,
-                              size_t len,
-                              bool *answer,
-                              struct thinkthen_error *error);
-
-/**
- * Choose one of count choices for one text, and write the chosen index to *choice.
- *
- * *choice is an index into choices, so the caller's own string names the answer. Returns
- * THINKTHEN_OK with *choice written; THINKTHEN_UNSURE with *choice unchanged when no
- * choice reaches the cut; or a negative thinkthen_code with *choice unchanged:
- * usage.question for fewer than two or repeated choices, -THINKTHEN_CODE_RECORD_EMPTY for
- * blank text, or a backend code.
- * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
- * Question and option strings that are not UTF-8 return -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client. question and each of the
- * count choices are NUL-terminated strings. text points to len readable bytes (or a NUL-
- * terminated string with THINKTHEN_NUL_TERMINATED). choice is writable. error is NULL or
- * initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it
- * with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_choose(const struct thinkthen_client *client,
-                         const char *question,
-                         const char *const *choices,
-                         size_t count,
-                         const char *text,
-                         size_t len,
-                         size_t *choice,
-                         struct thinkthen_error *error);
-
-/**
- * Tag one text with any of count labels, and write whether each applies to selected.
- *
- * selected has count entries, in the order of labels; an answer with no labels sets them
- * all to false. Returns THINKTHEN_OK with selected written, or a negative thinkthen_code
- * with selected unchanged: usage.question for no or repeated labels,
- * -THINKTHEN_CODE_RECORD_EMPTY for blank text, or a backend code.
- * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
- * Question and option strings that are not UTF-8 return -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client. question and each of the
- * count labels are NUL-terminated strings. text points to len readable bytes (or a NUL-
- * terminated string with THINKTHEN_NUL_TERMINATED). selected points to count writable
- * bools. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_tag(const struct thinkthen_client *client,
-                      const char *question,
-                      const char *const *labels,
-                      size_t count,
-                      const char *text,
-                      size_t len,
-                      bool *selected,
-                      struct thinkthen_error *error);
-
-/**
- * Score one text on count ordered levels, and write the score to *score.
- *
- * The score runs from 0 for the first level to 1 for the last. Returns THINKTHEN_OK with
- * *score written, or a negative thinkthen_code with *score unchanged: usage.question for
- * fewer than two or repeated levels, -THINKTHEN_CODE_RECORD_EMPTY for blank text, or a
- * backend code.
- * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
- * Question and option strings that are not UTF-8 return -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client. question and each of the
- * count levels are NUL-terminated strings. text points to len readable bytes (or a NUL-
- * terminated string with THINKTHEN_NUL_TERMINATED). score is writable. error is NULL or
- * initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it
- * with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_score(const struct thinkthen_client *client,
-                        const char *question,
-                        const char *const *levels,
-                        size_t count,
-                        const char *text,
-                        size_t len,
-                        double *score,
-                        struct thinkthen_error *error);
-
-/**
- * Find the part of one text that answers a question, and write it to *found.
- *
- * found->present is 1 when a part answers it and 0 when the answer is that none does.
- * found->start and found->end are byte offsets into text, and found->text points into the
- * caller's own text, so it lives as long as text does. Returns THINKTHEN_OK with *found
- * written; THINKTHEN_UNSURE with *found unchanged; or a negative thinkthen_code with
- * *found unchanged: -THINKTHEN_CODE_RECORD_EMPTY for blank text, a usage code for a bad
- * argument, or a backend code.
- * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
- * Question and option strings that are not UTF-8 return -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client. question is a NUL-terminated
- * string. text points to len readable bytes (or a NUL-terminated string with
- * THINKTHEN_NUL_TERMINATED). found is writable. error is NULL or initialized with
- * THINKTHEN_ERROR_INIT. On a negative return it holds the code and message; passing it
- * again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_find(const struct thinkthen_client *client,
-                       const char *question,
-                       const char *text,
-                       size_t len,
-                       struct thinkthen_span *found,
-                       struct thinkthen_error *error);
-
-/**
- * Recognize names of count kinds in one text, and write them to a new value.
- *
- * Read the names with thinkthen_value_name_count and thinkthen_value_name_at; their
- * offsets are bytes into text. Free the value with thinkthen_value_free. Returns
- * THINKTHEN_OK with *names set (an answer may hold no names), or a negative thinkthen_code
- * with *names unchanged: usage.question for no or repeated kinds,
- * -THINKTHEN_CODE_RECORD_EMPTY for blank text, or a backend code.
- * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
- * Question and option strings that are not UTF-8 return -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client. Each of the count kinds is a
- * NUL-terminated string. text points to len readable bytes (or a NUL-terminated string
- * with THINKTHEN_NUL_TERMINATED). names is writable. error is NULL or initialized with
- * THINKTHEN_ERROR_INIT. On a negative return it holds the code and message; passing it
- * again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_recognize(const struct thinkthen_client *client,
-                            const char *const *kinds,
-                            size_t count,
-                            const char *text,
-                            size_t len,
-                            struct thinkthen_value **names,
-                            struct thinkthen_error *error);
-
-/**
- * Find relations of count rules in one text, and write them to a new value.
- *
- * Read the relations with thinkthen_value_relation_count and thinkthen_value_relation_at,
- * and the names they join with thinkthen_value_name_count and thinkthen_value_name_at.
- * Free the value with thinkthen_value_free. Returns THINKTHEN_OK with *relations set (an
- * answer may hold no relations), or a negative thinkthen_code with *relations unchanged:
- * usage.question for no rules or a bad rule, -THINKTHEN_CODE_RECORD_EMPTY for blank text,
- * or a backend code.
- * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
- * Question and option strings that are not UTF-8 return -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client. rules points to count
- * readable rules whose text fields are readable. text points to len readable bytes (or a
- * NUL-terminated string with THINKTHEN_NUL_TERMINATED). relations is writable. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code
- * and message; passing it again frees what it held, so a reused error leaks nothing. Free
- * it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_relate(const struct thinkthen_client *client,
-                         const struct thinkthen_rule *rules,
-                         size_t count,
-                         const char *text,
-                         size_t len,
-                         struct thinkthen_value **relations,
-                         struct thinkthen_error *error);
-
-/**
- * Ask count named questions about one text, and write their answers to a new value.
- *
- * Read each answer by name with thinkthen_value_annotation_get, or by index with
- * thinkthen_value_annotation_at; each child follows its own function's rules. Free the
- * value with thinkthen_value_free. Returns THINKTHEN_OK with *annotation set, or a
- * negative thinkthen_code with *annotation unchanged: usage.name for repeated or bad
- * names, usage.question for a rank or annotate child, -THINKTHEN_CODE_RECORD_EMPTY for
- * blank text, or a backend code.
- * Record text that is not UTF-8 returns -THINKTHEN_CODE_RECORD_INVALID.
- * Question and option strings that are not UTF-8 return -THINKTHEN_CODE_USAGE_ABI.
- * Pointers and threads:
- * Any thread may call this, and threads may share the client and the questions while no
- * thread changes them. names holds count NUL-terminated strings and questions count live
- * question handles. text points to len readable bytes (or a NUL-terminated string with
- * THINKTHEN_NUL_TERMINATED). annotation is writable. error is NULL or initialized with
- * THINKTHEN_ERROR_INIT. On a negative return it holds the code and message; passing it
- * again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_annotate(const struct thinkthen_client *client,
-                           const char *const *names,
-                           const struct thinkthen_question *const *questions,
-                           size_t count,
-                           const char *text,
-                           size_t len,
-                           struct thinkthen_value **annotation,
-                           struct thinkthen_error *error);
-
-/**
- * Get a wake source for a streaming call, for a host that waits on input and output at once.
- *
- * Read thinkthen_events_version before thinkthen_call_next. When it returns
- * THINKTHEN_NEEDS_INPUT, wait for your own input or thinkthen_events_wait(version), whichever
- * comes first. If input comes first, call thinkthen_events_wake, join the waiter, then send.
- * If an event comes first, call thinkthen_call_next again. Cancelling the call wakes the
- * source. Returns a new handle the caller owns; free it with thinkthen_events_free after every
- * wait and wake has returned. It may outlive the call.
- * Pointers and threads:
- * The thread driving call calls this. call is live.
- */
-THINKTHEN_API struct thinkthen_events *thinkthen_call_events(const struct thinkthen_call *call);
-
-/**
- * Return the wake source's current version.
- *
- * Read it before you check the call, then wait on it.
- * Pointers and threads:
- * Any thread may call this while events is live; event functions may run at the same time.
- */
-THINKTHEN_API uint64_t thinkthen_events_version(const struct thinkthen_events *events);
-
-/**
- * Wait until the version is no longer version; return at once if it already changed.
- *
- * A wake asks you to check the call again. It does not promise a row.
- * Pointers and threads:
- * Any thread may call this while events is live; event functions may run at the same time.
- */
-THINKTHEN_API void thinkthen_events_wait(const struct thinkthen_events *events, uint64_t version);
-
-/**
- * Wake every wait on an earlier version, including a wait not yet entered.
- *
- * It does not cancel the call or change its input.
- * Pointers and threads:
- * Any thread may call this while events is live; event functions may run at the same time.
- */
-THINKTHEN_API void thinkthen_events_wake(const struct thinkthen_events *events);
-
-/**
- * Free a wake source.
- *
- * NULL is ignored.
- * Pointers and threads:
- * Call this once, after every version, wait and wake call on events has returned.
- */
-THINKTHEN_API void thinkthen_events_free(struct thinkthen_events *events);
-
-/**
- * Fill error with the shared usage.settings error, for a binding that cannot convert its own
- * settings.
- *
- * Returns -THINKTHEN_CODE_USAGE_SETTINGS.
- * Pointers and threads:
- * Any thread may call this. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a
- * negative return it holds the code and message; passing it again frees what it held, so a
- * reused error leaks nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD int32_t thinkthen_settings_conversion_error(struct thinkthen_error *error);
-
-/**
  * Fill error with the shared usage.question error, for a binding that cannot convert its own
  * question.
  *
@@ -2102,17 +1739,6 @@ THINKTHEN_API THINKTHEN_NODISCARD int32_t thinkthen_settings_conversion_error(st
 THINKTHEN_API THINKTHEN_NODISCARD int32_t thinkthen_question_conversion_error(struct thinkthen_error *error);
 
 /**
- * Fill error with the shared local.cancelled error, for a binding that stops a call itself.
- *
- * Returns -THINKTHEN_CODE_LOCAL_CANCELLED.
- * Pointers and threads:
- * Any thread may call this. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a
- * negative return it holds the code and message; passing it again frees what it held, so a
- * reused error leaks nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD int32_t thinkthen_cancelled_error(struct thinkthen_error *error);
-
-/**
  * Return the loaded library's binary interface version.
  *
  * THINKTHEN_ABI_MAJOR is in the high 16 bits and THINKTHEN_ABI_MINOR in the low 16. Pass it
@@ -2121,7 +1747,16 @@ THINKTHEN_API THINKTHEN_NODISCARD int32_t thinkthen_cancelled_error(struct think
 THINKTHEN_API uint32_t thinkthen_abi_version(void);
 
 /**
- * Return the loaded library's version, such as "0.2.0".
+ * Return 1 when a library with binary interface actual serves a caller built for required, and
+ * 0 when not.
+ *
+ * The major versions must match, and actual's minor must be at least required's. Any thread
+ * may call this.
+ */
+THINKTHEN_API uint8_t thinkthen_abi_compatible(uint32_t required, uint32_t actual);
+
+/**
+ * Return the loaded library's version, the X.Y.Z of its release.
  *
  * The string is NUL-terminated and lasts for the whole process; never free it. Compare it with
  * THINKTHEN_VERSION. Any thread may call this.
@@ -2143,6 +1778,15 @@ THINKTHEN_API const char *thinkthen_code_name(int32_t value);
  * call this.
  */
 THINKTHEN_API const char *thinkthen_code_family(int32_t value);
+
+/**
+ * Return what a caller does about a code, its class: "usage", "setup", "backend", "record",
+ * "cancelled" or "internal", or NULL for an unknown code or 0.
+ *
+ * value may be positive or negative. Every code has exactly one class. The string is
+ * NUL-terminated and lasts for the whole process; never free it. Any thread may call this.
+ */
+THINKTHEN_API const char *thinkthen_code_class(int32_t value);
 
 /**
  * Open a client from settings, or from the environment when settings is NULL.
@@ -2167,80 +1811,11 @@ int32_t thinkthen_client_open(const struct thinkthen_settings *settings,
                               struct thinkthen_error *error);
 
 /**
- * Open a client on one backend with every other setting at its default.
- *
- * This is the shortcut for thinkthen_settings_new, thinkthen_settings_set_backend,
- * thinkthen_client_open and thinkthen_settings_free. The key comes from the backend's own
- * environment variable, and the stub backend needs none. Returns THINKTHEN_OK with *out set,
- * or a negative code with *out set to NULL: -THINKTHEN_CODE_USAGE_BACKEND for an unknown
- * backend, or -THINKTHEN_CODE_USAGE_KEY_MISSING when the backend needs a key and none is set.
- * The caller owns *out and frees it with thinkthen_client_free; an old handle in *out is not
- * freed.
- * Pointers and threads:
- * Any thread may call this. out is writable. error is NULL or initialized with
- * THINKTHEN_ERROR_INIT. On a negative return it holds the code and message; passing it again
- * frees what it held, so a reused error leaks nothing. Free it with thinkthen_error_free after
- * its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_client_open_backend(thinkthen_backend backend,
-                                      struct thinkthen_client **out,
-                                      struct thinkthen_error *error);
-
-/**
- * Open a client from settings JSON.
- *
- * Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL: a usage code
- * for settings that are not valid, -THINKTHEN_CODE_USAGE_KEY_MISSING when the backend needs a
- * key and none is set, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. The caller
- * owns *out and frees it with thinkthen_client_free; an old handle in *out is not freed.
- * Pointers and threads:
- * Any thread may call this. settings points to len readable bytes, or to a NUL-terminated
- * string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable.
- * error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the
- * code and message; passing it again frees what it held, so a reused error leaks nothing. Free
- * it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_client_open_json(const char *settings,
-                                   size_t len,
-                                   struct thinkthen_client **out,
-                                   struct thinkthen_error *error);
-
-/**
- * Copy cumulative client usage into an independently owned JSON buffer.
- *
- * The snapshot remains valid after the client is freed. Active attempts are
- * unresolved; this is client-wide accounting, not SQL statement accounting.
- * Free the returned bytes with thinkthen_buffer_free.
- * Pointers and threads:
- * client is live, out is writable and empty, and error is NULL or initialized.
- * No thread may free client until this function returns.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_client_usage(const struct thinkthen_client *client,
-                               struct thinkthen_buffer *out,
-                               struct thinkthen_error *error);
-
-/**
- * Wait for owned calls to settle and copy final cumulative client usage.
- *
- * First stop admitting calls and cancel/free every owned unfinished call.
- * Unlike thinkthen_client_usage, this waits for their engine workers to end.
- * The returned JSON has the same independently owned format.
- * Pointers and threads:
- * client is live; no thread opens new calls or frees it during this function.
- * out is writable and empty, and error is NULL or initialized.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_client_usage_settled(const struct thinkthen_client *client,
-                                       struct thinkthen_buffer *out,
-                                       struct thinkthen_error *error);
-
-/**
  * Free a client.
  *
- * Free a client. NULL is ignored. Calls opened from it keep running on their own.
+ * Free a client. NULL is ignored. Calls opened from it and not yet freed keep running on
+ * their own. A general call freed while its thread still ran is waited for: this returns once
+ * that thread has ended, which for an audit is its end.
  * Pointers and threads:
  * Call this once, after every other use of client has returned.
  */
@@ -2270,28 +1845,6 @@ int32_t thinkthen_call_open_question(const struct thinkthen_client *client,
                                      thinkthen_offset offsets,
                                      struct thinkthen_call **out,
                                      struct thinkthen_error *error);
-
-/**
- * Open a call from request JSON, for a host that speaks JSON; question files are never read.
- *
- * Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL: a usage code
- * for a request that is not valid, -THINKTHEN_CODE_USAGE_OFFSETS for an unknown offsets unit,
- * or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. The caller owns *out and frees it
- * with thinkthen_call_free; an old handle in *out is not freed.
- * Pointers and threads:
- * Any thread may call this. client is live. request points to len readable bytes, or to a NUL-
- * terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is
- * writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_call_open_json(const struct thinkthen_client *client,
-                                 const char *request,
-                                 size_t len,
-                                 thinkthen_offset offsets,
-                                 struct thinkthen_call **out,
-                                 struct thinkthen_error *error);
 
 /**
  * Send one text record to a call.
@@ -2331,25 +1884,6 @@ int32_t thinkthen_call_send_json(struct thinkthen_call *call,
                                  const char *data,
                                  size_t len,
                                  struct thinkthen_error *error);
-
-/**
- * Send one UTF-16 text record, in the machine's byte order, to a call.
- *
- * Send only after thinkthen_call_next returns THINKTHEN_NEEDS_INPUT. Returns THINKTHEN_OK, or
- * -THINKTHEN_CODE_USAGE_ABI when the call is not waiting for input. Text with an unpaired
- * surrogate is sent as a record that fails as record.invalid.
- * Pointers and threads:
- * One thread at a time drives call; thinkthen_call_cancel may run on any thread. data points
- * to len readable, aligned uint16_t units; it may be NULL when len is 0. error is NULL or
- * initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and message;
- * passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_call_send_utf16(struct thinkthen_call *call,
-                                  const uint16_t *data,
-                                  size_t len,
-                                  struct thinkthen_error *error);
 
 /**
  * Send a missing value, such as a SQL NULL, to a call.
@@ -2508,36 +2042,6 @@ THINKTHEN_API void thinkthen_error_free(struct thinkthen_error *error);
 THINKTHEN_API void thinkthen_row_free(struct thinkthen_row *row);
 
 /**
- * Open a call over count records with a question from request JSON.
- *
- * The request must not carry its own records. Read the call with thinkthen_call_next; it never
- * returns THINKTHEN_NEEDS_INPUT. Returns THINKTHEN_OK with *out set, or a negative code with
- * *out set to NULL: a usage code for a request that is not valid or carries records,
- * -THINKTHEN_CODE_USAGE_RECORD_KIND for an unknown record kind, -THINKTHEN_CODE_USAGE_ABI for
- * a bad record size or stride, -THINKTHEN_CODE_USAGE_OFFSETS for an unknown offsets unit, or
- * -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. The caller owns *out and frees it with
- * thinkthen_call_free; an old handle in *out is not freed.
- * Pointers and threads:
- * Any thread may call this. client is live. request points to len readable bytes, or to a NUL-
- * terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. records
- * points to count readable thinkthen_record values, each record_stride bytes apart and each
- * with struct_size set, whose bytes are copied before return. out is writable. error is NULL
- * or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_call_open_records_json(const struct thinkthen_client *client,
-                                         const char *request,
-                                         size_t len,
-                                         const struct thinkthen_record_input *records,
-                                         size_t count,
-                                         size_t record_stride,
-                                         thinkthen_offset offsets,
-                                         struct thinkthen_call **out,
-                                         struct thinkthen_error *error);
-
-/**
  * Open a call that asks question about count records.
  *
  * name works as in thinkthen_call_open_question. Read the call with thinkthen_call_next; it
@@ -2582,6 +2086,233 @@ int32_t thinkthen_call_open(const struct thinkthen_client *client,
                             struct thinkthen_error *error);
 
 /**
+ * Open a client for the general call from options JSON.
+ *
+ * options is an object: "language" names the caller's language, such as "go", so hints in
+ * errors name its functions; "offsets" is the unit text positions count in, such as "utf8" or
+ * "utf16"; and "settings", when present, holds the client settings. Without "settings", the
+ * environment chooses them, as for thinkthen_client_open with NULL settings. Three optional
+ * members limit the client's general calls, for a host that runs other people's requests:
+ * "operations" lists the operations they may run, such as ["ask", "describe"];
+ * "allow_shell": false refuses a request that asks to start a program; and
+ * "other_backends": false keeps calls to the backend the client was opened with, reading no
+ * other backend's settings or key. A missing member allows everything it governs: every
+ * operation, programs, or other backends. So a host that runs other people's requests sets
+ * all three; listing "experiment" still lets a request start a program unless "allow_shell"
+ * is false. null for any of them is refused, never read as no limit. They limit only the
+ * general calls this client opens, not the older typed functions given the same client.
+ * "max_request_bytes", a positive whole number, lowers or raises the most bytes a request may
+ * hold, 64 MiB unless set; a larger request fails with -THINKTHEN_CODE_USAGE_QUESTION before
+ * it is read. A call the first three refuse fails with
+ * -THINKTHEN_CODE_USAGE_NOT_ALLOWED before it reads a file, writes a file, starts a program or
+ * sends a request, and describe lists only the operations they allow. Returns
+ * THINKTHEN_OK with *out set, or a negative code with *out set to NULL and the error's JSON in
+ * *error: -THINKTHEN_CODE_USAGE_SETTINGS for options that are not valid, another usage code
+ * for settings that are not valid, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8 or
+ * out is NULL. Free *out with thinkthen_client_free.
+ * Pointers and threads:
+ * Any thread may call this. options points to len readable bytes, or to a NUL-terminated
+ * string when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable.
+ * error is NULL or a writable buffer; it is overwritten, not freed.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_general_client_open(const char *options,
+                                      size_t len,
+                                      struct thinkthen_client **out,
+                                      struct thinkthen_buffer *error);
+
+/**
+ * Open a general call from request JSON, such as {"operation": "describe"}.
+ *
+ * The request names its operation; {"operation": "describe"} lists every operation with the
+ * schemas of its request and results, the error codes with their classes, and the interface
+ * version. client may be NULL for an operation that needs no backend, such as describe or
+ * admit, which checks a request as opening it would and runs nothing. With no client, the
+ * request may name the caller's "language", as a client's options do, such as "r", so hints
+ * name its functions; without one they name C's. With a client, its own language words them
+ * and a request may not name one. Returns THINKTHEN_OK with *out set, or a negative code with *out set
+ * to NULL and the error's JSON in *error: a usage code for a request that is not valid, the
+ * client's set-up error, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8, out is
+ * NULL, or the operation needs a client and client is NULL. Free *out with
+ * thinkthen_general_free.
+ * Pointers and threads:
+ * Any thread may call this. client is NULL or live, and may be freed after return. request
+ * points to len readable bytes, or to a NUL-terminated string when len is
+ * THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable. error is NULL or a
+ * writable buffer; it is overwritten, not freed.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_general_open(const struct thinkthen_client *client,
+                               const char *request,
+                               size_t len,
+                               struct thinkthen_general **out,
+                               struct thinkthen_buffer *error);
+
+/**
+ * Send one record, as one JSON value, to a general call.
+ *
+ * A record is what one entry of a request's "records" holds: a string is text, null is a
+ * missing value, and any other value is a JSON record. A "field" selects a member of an object
+ * record; a string holds none, so it ignores the field and is judged as its text. Send only after
+ * thinkthen_general_next returns THINKTHEN_NEEDS_INPUT. Returns THINKTHEN_OK, or
+ * -THINKTHEN_CODE_USAGE_ABI with the error's JSON in *error when the call is not waiting for
+ * input. Bytes that are not valid JSON or not UTF-8 are sent as a record that fails in its own
+ * row.
+ * Pointers and threads:
+ * One thread at a time drives call; thinkthen_general_cancel may run on any thread. record
+ * points to len readable bytes, or to a NUL-terminated string when len is
+ * THINKTHEN_NUL_TERMINATED; it is copied before return. error is NULL or a writable buffer; it
+ * is overwritten, not freed.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_general_send(struct thinkthen_general *call,
+                               const char *record,
+                               size_t len,
+                               struct thinkthen_buffer *error);
+
+/**
+ * Say no more records are coming to a general call.
+ *
+ * Results already due still arrive; thinkthen_general_next returns THINKTHEN_END after the
+ * last. It returns at once. NULL is ignored.
+ * Pointers and threads:
+ * One thread at a time drives call; thinkthen_general_cancel may run on any thread.
+ */
+THINKTHEN_API void thinkthen_general_end_input(struct thinkthen_general *call);
+
+/**
+ * Read a general call's next result: one JSON value, a request for input, or the end.
+ *
+ * Returns THINKTHEN_OK with the result's JSON in *result; THINKTHEN_NEEDS_INPUT when the call
+ * waits for thinkthen_general_send or thinkthen_general_end_input; THINKTHEN_END when every
+ * result is read; or a negative code with the error's JSON in *error. A record that fails is
+ * still a result: a row with status "failed", and reading goes on. The error JSON holds
+ * "code", "family", "class" and "message", "http_status" when the backend sent one, and
+ * "failed", the failed rows, when a kept-only filter ends with the one error naming them.
+ * After a call's error, every later read returns that same error, except that a kept-only
+ * filter's error is read once and then THINKTHEN_END follows.
+ * Pointers and threads:
+ * One thread at a time drives call; thinkthen_general_cancel may run on any thread. result is
+ * a writable buffer and error is NULL or a writable buffer; both are overwritten, not freed,
+ * so free each after its last use with thinkthen_buffer_free.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_general_next(struct thinkthen_general *call,
+                               struct thinkthen_buffer *result,
+                               struct thinkthen_buffer *error);
+
+/**
+ * Read a general call's next result as thinkthen_general_next does, waiting at most
+ * timeout_ms milliseconds.
+ *
+ * Returns what thinkthen_general_next returns, or THINKTHEN_PENDING when the wait ends with
+ * nothing to give. The call is unchanged, so read again, cancel or free it. A timeout_ms of 0
+ * looks once and returns; the largest, UINT32_MAX, waits about 49.7 days, never without
+ * limit. Use it in a language that must look for an interrupt between short waits, such as
+ * one whose foreign calls cannot be cancelled from another thread. A language that can cancel
+ * from another thread uses thinkthen_general_next; a cancel from another thread ends either
+ * wait at once.
+ * Pointers and threads:
+ * One thread at a time drives call; thinkthen_general_cancel may run on any thread. result is
+ * a writable buffer and error is NULL or a writable buffer; both are overwritten, not freed,
+ * so free each after its last use with thinkthen_buffer_free.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_general_next_within(struct thinkthen_general *call,
+                                      uint32_t timeout_ms,
+                                      struct thinkthen_buffer *result,
+                                      struct thinkthen_buffer *error);
+
+/**
+ * Read how many of a general call's input records are settled.
+ *
+ * The count is how many records, from the first, are decided and have no result still to be
+ * returned: each one's row was returned by a read already, or it will have none, as a record
+ * a filter declined. A row the call holds ready but has not returned keeps the count below
+ * its position. Call it straight after thinkthen_general_next or
+ * thinkthen_general_next_within, whatever that returned; a layer that holds a copy of each
+ * record it sent then frees every one at a position at or below the count. The count is for
+ * an "ask"; another operation, or NULL, gives 0. A rank gives its rows best first, not in
+ * input order, so its count stays 0. A filter asked with "kept_only" holds its
+ * failed rows for the error, so its count stops below the first failed record.
+ * Pointers and threads:
+ * The thread that drives call reads this; thinkthen_general_cancel may run on any thread.
+ */
+THINKTHEN_API uint64_t thinkthen_general_settled(const struct thinkthen_general *call);
+
+/**
+ * Ask a general call to stop.
+ *
+ * It returns at once. The next read returns -THINKTHEN_CODE_LOCAL_CANCELLED. A backend request
+ * already sent may still be paid for. NULL is ignored.
+ * Pointers and threads:
+ * Any thread may call this, also while another thread drives call. call is live until every
+ * such call returns.
+ */
+THINKTHEN_API void thinkthen_general_cancel(const struct thinkthen_general *call);
+
+/**
+ * Cancel and free a general call.
+ *
+ * NULL is ignored. It cancels the call and returns at once; it never waits for the call's
+ * thread. A cancelled run stops at its next check, but a connection being opened can take up
+ * to the attempt timeout, and an audit runs to its end. That thread owns everything it uses,
+ * and it counts in its client's active_calls until its work has stopped, which can be a moment
+ * after its last row or error; a settled usage waits for that, as thinkthen_client_free does.
+ * Results already read stay valid.
+ * Pointers and threads:
+ * Call this once, after every other use of call, including thinkthen_general_cancel, has
+ * returned.
+ */
+THINKTHEN_API void thinkthen_general_free(struct thinkthen_general *call);
+
+/**
+ * Fill error with the standard error a layer raises itself, worded by the library.
+ *
+ * request is {"code": "usage.closed", "language": "go"}, with an optional "function" such as
+ * "tag" for usage.record-kind. The codes are usage.closed for a closed client, usage.settings,
+ * usage.question and record.invalid for a value the layer cannot turn into JSON,
+ * local.cancelled for a call the layer stopped itself, and usage.record-kind for a collection
+ * given where one record belongs. For a case the library also refuses, such as a form entry
+ * of another function, the request adds a "site" that describe lists under "layer_sites", and
+ * the entry's "name" for a form site: {"code": "usage.function", "language": "go", "site":
+ * "form_function", "name": "topic"}. The library then gives its own code and words. Returns the
+ * negative of the error's code with its JSON in *error: -THINKTHEN_CODE_USAGE_ARGUMENT for a
+ * request that is not valid, such as an unknown site or a code that is not the site's, or
+ * -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
+ * Pointers and threads:
+ * Any thread may call this. request points to len readable bytes, or to a NUL-terminated
+ * string when len is THINKTHEN_NUL_TERMINATED. error is NULL or a writable buffer; it is
+ * overwritten, not freed.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_general_error(const char *request,
+                                size_t len,
+                                struct thinkthen_buffer *error);
+
+/**
+ * Give the text form of a result row from its JSON, as a general call returned it.
+ *
+ * The text is the one thinkthen_row_string gives for the same row: the answer, "unsure", or
+ * "failed: " and the error's code and message, with a NUL character written as \0. A row read
+ * in any offset unit prints the same text. One entry of an annotate row's answer, given as
+ * its own JSON, prints the same way. Returns THINKTHEN_OK with the text in *out, or a
+ * negative code with *out empty and the error's JSON in *error:
+ * -THINKTHEN_CODE_USAGE_ARGUMENT for text that is not a row's or an entry's JSON, or
+ * -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8 or out is NULL.
+ * Pointers and threads:
+ * Any thread may call this. row points to len readable bytes, or to a NUL-terminated string
+ * when len is THINKTHEN_NUL_TERMINATED. out is a writable buffer and error is NULL or a
+ * writable buffer; both are overwritten, not freed, so free each after its last use with
+ * thinkthen_buffer_free.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_general_row_string(const char *row,
+                                     size_t len,
+                                     struct thinkthen_buffer *out,
+                                     struct thinkthen_buffer *error);
+
+/**
  * Write the original input of a many-record row to *out.
  *
  * *out borrows from the row and lasts until thinkthen_row_free(row), even after the call and
@@ -2598,23 +2329,6 @@ THINKTHEN_API THINKTHEN_NODISCARD
 int32_t thinkthen_row_original(const struct thinkthen_row *row,
                                struct thinkthen_record_view *out,
                                struct thinkthen_error *error);
-
-/**
- * Borrow the full selected text for native string-index projection of a spatial result.
- * entry_name NULL selects the row; otherwise it names a spatial entry of a form.
- * Literal text is borrowed, JSON text uses the engine's own field selection and normalization.
- * The view survives question and call cleanup and ends on row reuse/free. Missing selected text
- * writes a NULL view. A wrong name returns usage.name; a non-spatial question usage.function.
- * Pointers and threads:
- * row is live; entry_name is NULL or lends name_len bytes (or NUL-terminated with SIZE_MAX);
- * out is writable and error is NULL or initialized.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_row_selected_text(const struct thinkthen_row *row,
-                                    const char *entry_name,
-                                    size_t name_len,
-                                    struct thinkthen_text *out,
-                                    struct thinkthen_error *error);
 
 /**
  * Answer one question about one record and write its whole row to *out.
@@ -2668,536 +2382,6 @@ int32_t thinkthen_client_usage_values(const struct thinkthen_client *client,
                                       struct thinkthen_error *error);
 
 /**
- * Wait for owned calls to settle and copy usage into a sized typed output.
- * First stop admitting calls and cancel/free owned unfinished calls.
- * Pointers and threads:
- * client is live; no thread opens new calls or frees it during this function.
- * out is writable with struct_size = sizeof(thinkthen_usage); error is NULL or initialized.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_client_usage_values_settled(const struct thinkthen_client *client,
-                                              struct thinkthen_usage *out,
-                                              struct thinkthen_error *error);
-
-/**
- * Write a choose value's choice to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's. *out borrows
- * from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_choice(const struct thinkthen_value *value,
-                               struct thinkthen_text *out,
-                               struct thinkthen_error *error);
-
-/**
- * Write a decide or filter value's answer to *out: 1 for yes and 0 for no.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_bool(const struct thinkthen_value *value,
-                             uint8_t *out,
-                             struct thinkthen_error *error);
-
-/**
- * Write a score value's score, from 0 to 1, to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_number(const struct thinkthen_value *value,
-                               double *out,
-                               struct thinkthen_error *error);
-
-/**
- * Write a rank value's rank, 1 for the first, to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_rank(const struct thinkthen_value *value,
-                             uint64_t *out,
-                             struct thinkthen_error *error);
-
-/**
- * Write how many labels a tag value applies to *out; 0 is a real answer.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_tag_count(const struct thinkthen_value *value,
-                                  size_t *out,
-                                  struct thinkthen_error *error);
-
-/**
- * Write a tag value's label at index to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when index is out of range. *out borrows from value and lasts
- * until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_tag_at(const struct thinkthen_value *value,
-                               size_t index,
-                               struct thinkthen_text *out,
-                               struct thinkthen_error *error);
-
-/**
- * Write a find value's answer to *out; out->present is 0 when the answer is that no part
- * answers it.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's. *out borrows
- * from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_span(const struct thinkthen_value *value,
-                             struct thinkthen_span *out,
-                             struct thinkthen_error *error);
-
-/**
- * Write how many names a recognize value, or a relate value's detail, holds to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_name_count(const struct thinkthen_value *value,
-                                   size_t *out,
-                                   struct thinkthen_error *error);
-
-/**
- * Write the name at index, with its kind and probability, to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when index is out of range. *out borrows from value and lasts
- * until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_name_at(const struct thinkthen_value *value,
-                                size_t index,
-                                struct thinkthen_name *out,
-                                struct thinkthen_error *error);
-
-/**
- * Write how many relations a relate value holds to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_relation_count(const struct thinkthen_value *value,
-                                       size_t *out,
-                                       struct thinkthen_error *error);
-
-/**
- * Write the relation at index, with both names it joins, to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when index is out of range. *out borrows from value and lasts
- * until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_relation_at(const struct thinkthen_value *value,
-                                    size_t index,
-                                    struct thinkthen_relation *out,
-                                    struct thinkthen_error *error);
-
-/**
- * Write how many named answers an annotate value holds, failed ones included, to *out.
- *
- * Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the value
- * is not sure; or a negative code with *out unchanged: the record's own code when the value
- * failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_annotation_count(const struct thinkthen_value *value,
-                                         size_t *out,
-                                         struct thinkthen_error *error);
-
-/**
- * Write the name of the answer at index to *name and a copy of the answer to *out.
- *
- * Returns THINKTHEN_OK with *name and *out written; THINKTHEN_UNSURE with *out unchanged when
- * the value is not sure; or a negative code with *out unchanged: the record's own code when
- * the value failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when index is out of range. *name borrows from value and
- * lasts until thinkthen_value_free(value). The caller owns *out, which follows its own
- * function's rules, and frees it with thinkthen_value_free; an old handle in *out is not
- * freed.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is live. name and out
- * are writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return
- * it holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_annotation_at(const struct thinkthen_value *value,
-                                      size_t index,
-                                      struct thinkthen_text *name,
-                                      struct thinkthen_value **out,
-                                      struct thinkthen_error *error);
-
-/**
- * Look up one annotation answer by its question's name, and copy it into a new value.
- *
- * The new value follows its own function's rules, so read it with that function's accessor.
- * Returns THINKTHEN_OK with *out set; THINKTHEN_UNSURE with *out set to NULL when the
- * annotation itself is not sure; or a negative code with *out set to NULL: the record's own
- * code when it failed, -THINKTHEN_CODE_USAGE_FUNCTION when the value is not an annotation,
- * -THINKTHEN_CODE_USAGE_NAME when no question has that name, or -THINKTHEN_CODE_USAGE_ABI when
- * the text is not UTF-8. The caller owns *out and frees it with thinkthen_value_free; an old
- * handle in *out is not freed.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. name points to len readable
- * bytes, or to a NUL-terminated string when len is THINKTHEN_NUL_TERMINATED; it is copied
- * before return. out is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a
- * negative return it holds the code and message; passing it again frees what it held, so a
- * reused error leaks nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_annotation_get(const struct thinkthen_value *value,
-                                       const char *name,
-                                       size_t len,
-                                       struct thinkthen_value **out,
-                                       struct thinkthen_error *error);
-
-/**
- * Write how many label probabilities a choose or tag value's detail holds to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's. A value without detail
- * writes 0.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_label_count(const struct thinkthen_value *value,
-                                    size_t *out,
-                                    struct thinkthen_error *error);
-
-/**
- * Write the label probability at index, chosen or not, to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * *out borrows from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_label_at(const struct thinkthen_value *value,
-                                 size_t index,
-                                 struct thinkthen_probability *out,
-                                 struct thinkthen_error *error);
-
-/**
- * Write how many level probabilities a score or rank value's detail holds to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's. A value without detail
- * writes 0.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_level_count(const struct thinkthen_value *value,
-                                    size_t *out,
-                                    struct thinkthen_error *error);
-
-/**
- * Write the probability of the level at index, in question order, to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_level_at(const struct thinkthen_value *value,
-                                 size_t index,
-                                 double *out,
-                                 struct thinkthen_error *error);
-
-/**
- * Write how many pieces a recognize value's detail split the text into to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's. A value without detail
- * writes 0.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_piece_count(const struct thinkthen_value *value,
-                                    size_t *out,
-                                    struct thinkthen_error *error);
-
-/**
- * Write the piece at index, with its span, to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * *out borrows from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_piece_at(const struct thinkthen_value *value,
-                                 size_t index,
-                                 struct thinkthen_span *out,
-                                 struct thinkthen_error *error);
-
-/**
- * Write how many boundary probabilities the piece at index holds to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_piece_tag_count(const struct thinkthen_value *value,
-                                        size_t index,
-                                        size_t *out,
-                                        struct thinkthen_error *error);
-
-/**
- * Write boundary probability tag of the piece at index to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * *out borrows from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_piece_tag_at(const struct thinkthen_value *value,
-                                     size_t index,
-                                     size_t tag,
-                                     struct thinkthen_probability *out,
-                                     struct thinkthen_error *error);
-
-/**
- * Write how many proposed names a recognize value's detail holds to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's. A value without detail
- * writes 0.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_kind_count(const struct thinkthen_value *value,
-                                   size_t *out,
-                                   struct thinkthen_error *error);
-
-/**
- * Write the text and span of the proposed name at index to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * *out borrows from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_kind_span(const struct thinkthen_value *value,
-                                  size_t index,
-                                  struct thinkthen_span *out,
-                                  struct thinkthen_error *error);
-
-/**
- * Write how many kind probabilities the proposed name at index holds to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_kind_probability_count(const struct thinkthen_value *value,
-                                               size_t index,
-                                               size_t *out,
-                                               struct thinkthen_error *error);
-
-/**
- * Write kind probability choice of the proposed name at index to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * *out borrows from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_kind_probability_at(const struct thinkthen_value *value,
-                                            size_t index,
-                                            size_t choice,
-                                            struct thinkthen_probability *out,
-                                            struct thinkthen_error *error);
-
-/**
- * Write how many name pairs a relate value's detail judged, related or not, to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's. A value without detail
- * writes 0.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_pair_count(const struct thinkthen_value *value,
-                                   size_t *out,
-                                   struct thinkthen_error *error);
-
-/**
- * Write the judged pair at index to *out.
- *
- * Returns THINKTHEN_OK with *out written, or a negative code with *out unchanged:
- * -THINKTHEN_CODE_USAGE_FUNCTION when the value is another function's, or
- * -THINKTHEN_CODE_USAGE_ARGUMENT when an index is out of range or the value has no detail.
- * *out borrows from value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_pair_at(const struct thinkthen_value *value,
-                                size_t index,
-                                struct thinkthen_relation *out,
-                                struct thinkthen_error *error);
-
-/**
  * Write the complete row as saved JSON, with character offsets and no original record.
  * Works for answered, unsure and failed rows and form entries. The independent buffer is yours.
  * Pointers and threads:
@@ -3208,215 +2392,6 @@ THINKTHEN_API THINKTHEN_NODISCARD
 int32_t thinkthen_row_to_json(const struct thinkthen_row *row,
                               struct thinkthen_buffer *out,
                               struct thinkthen_error *error);
-
-/**
- * Write the complete status-bearing row JSON in the call's host offset units.
- * This projection serves native adapters; saved rows use thinkthen_row_to_json instead.
- * The independent output buffer belongs to the caller, including for failed rows.
- * Pointers and threads:
- * row is live; out is writable and empty; error is NULL or initialized. Free out with
- * thinkthen_buffer_free before filling it again.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_row_host_json(const struct thinkthen_row *row,
-                                struct thinkthen_buffer *out,
-                                struct thinkthen_error *error);
-
-/**
- * Return 1 when a library with binary interface actual serves a caller built for required, and
- * 0 when not.
- *
- * The major versions must match, and actual's minor must be at least required's. Any thread
- * may call this.
- */
-THINKTHEN_API uint8_t thinkthen_abi_compatible(uint32_t required, uint32_t actual);
-
-/**
- * Return how many codes thinkthen_code_at lists.
- *
- * Any thread may call this.
- */
-THINKTHEN_API size_t thinkthen_code_count(void);
-
-/**
- * Return the code at index, or 0 when index is out of range; 0 is never a code.
- *
- * Any thread may call this.
- */
-THINKTHEN_API int32_t thinkthen_code_at(size_t index);
-
-/**
- * Copy a row's answer into a new value, which the thinkthen_value_* functions read.
- *
- * Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL:
- * -THINKTHEN_CODE_USAGE_ABI when the row is empty or did not come from this library. The
- * caller owns *out, which outlives the row, and frees it with thinkthen_value_free; an old
- * handle in *out is not freed.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees row. out is writable. error is
- * NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
- * message; passing it again frees what it held, so a reused error leaks nothing. Free it with
- * thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_row_values(const struct thinkthen_row *row,
-                             struct thinkthen_value **out,
-                             struct thinkthen_error *error);
-
-/**
- * Free a value.
- *
- * Free a value. NULL is ignored. Views borrowed from it end here.
- * Pointers and threads:
- * Call this once, after every other use of value and its views has returned.
- */
-THINKTHEN_API void thinkthen_value_free(struct thinkthen_value *value);
-
-/**
- * Write the value's thinkthen_function to *out.
- *
- * Returns THINKTHEN_OK with *out written.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_function(const struct thinkthen_value *value,
-                                 thinkthen_function *out,
-                                 struct thinkthen_error *error);
-
-/**
- * Write the value's thinkthen_status to *out.
- *
- * Returns THINKTHEN_OK with *out written.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_status(const struct thinkthen_value *value,
-                               thinkthen_status *out,
-                               struct thinkthen_error *error);
-
-/**
- * Write which question, backend and model gave the value to *out.
- *
- * Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_USAGE_ABI with *out unchanged for
- * an annotation entry, which has no source. *out borrows from value and lasts until
- * thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_source(const struct thinkthen_value *value,
-                               struct thinkthen_source *out,
-                               struct thinkthen_error *error);
-
-/**
- * Write the record's id to *out, exactly: integers never pass through a double.
- *
- * out->kind is one of the THINKTHEN_ID_* kinds. Returns THINKTHEN_OK with *out written, or
- * -THINKTHEN_CODE_USAGE_ABI with *out unchanged for an annotation entry. *out borrows from
- * value and lasts until thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_id(const struct thinkthen_value *value,
-                           struct thinkthen_id *out,
-                           struct thinkthen_error *error);
-
-/**
- * Copy a failed value's code and message into *result; it stays empty for a value that did not
- * fail.
- *
- * result is initialized with THINKTHEN_ERROR_INIT. Passing it again frees what it held, so a
- * reused result leaks nothing; free it with thinkthen_error_free. Returns THINKTHEN_OK, or
- * -THINKTHEN_CODE_USAGE_ABI when result is not initialized.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is live. result and
- * error are different variables. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a
- * negative return it holds the code and message; passing it again frees what it held, so a
- * reused error leaks nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_error(const struct thinkthen_value *value,
-                              struct thinkthen_error *result,
-                              struct thinkthen_error *error);
-
-/**
- * Write the value's probability to *out; NaN when its function has none.
- *
- * Returns THINKTHEN_OK with *out written.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_probability(const struct thinkthen_value *value,
-                                    double *out,
-                                    struct thinkthen_error *error);
-
-/**
- * Write 1 to *out when the value carries detail, even an empty list, and 0 when it does not.
- *
- * Returns THINKTHEN_OK with *out written.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_has_detail(const struct thinkthen_value *value,
-                                   uint8_t *out,
-                                   struct thinkthen_error *error);
-
-/**
- * Write the run's name to *out; out->data is NULL when the run has none.
- *
- * Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_USAGE_ABI with *out unchanged for
- * an annotation entry. *out borrows from value and lasts until thinkthen_value_free(value);
- * never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_source_name(const struct thinkthen_value *value,
-                                    struct thinkthen_text *out,
-                                    struct thinkthen_error *error);
-
-/**
- * Write the original input retained by a many-record value to *out.
- *
- * Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_USAGE_ABI with *out unchanged
- * when the value has no input. *out borrows from value and lasts until
- * thinkthen_value_free(value); never free it.
- * Pointers and threads:
- * Any thread may call this while no thread changes or frees value. value is a live value. out
- * is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it
- * holds the code and message; passing it again frees what it held, so a reused error leaks
- * nothing. Free it with thinkthen_error_free after its last use.
- */
-THINKTHEN_API THINKTHEN_NODISCARD
-int32_t thinkthen_value_original(const struct thinkthen_value *value,
-                                 struct thinkthen_record_view *out,
-                                 struct thinkthen_error *error);
 
 #ifdef __cplusplus
 }  // extern "C"

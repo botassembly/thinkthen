@@ -1,3 +1,0 @@
-messages.thinkthen.csv
-message,names
-Morgan works for Example Group.,Morgan (person); Example Group (organization)

@@ -131,7 +131,7 @@ pub unsafe extern "C" fn thinkthen_toolbox_from_json(
     unsafe {
         operation(error, || {
             out.write(ptr::null_mut());
-            let toolbox = thinkthen::native::ToolboxBuilder::from_json(text(data, len)?)?;
+            let toolbox = thinkthen::layer::ToolboxBuilder::from_json(text(data, len)?)?;
             out.write(Box::into_raw(Box::new(ToolboxHandle(toolbox))));
             Ok(THINKTHEN_OK)
         })
@@ -140,9 +140,9 @@ pub unsafe extern "C" fn thinkthen_toolbox_from_json(
 /// Copy the question named name out of the toolbox, checking that it asks function.
 ///
 /// Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL:
-/// -THINKTHEN_CODE_USAGE_FUNCTION for an unknown function, -THINKTHEN_CODE_USAGE_NAME when no
-/// question has that name or it asks another function, or -THINKTHEN_CODE_USAGE_ABI when the
-/// text is not UTF-8. The caller owns *out and frees it with thinkthen_question_free; it
+/// -THINKTHEN_CODE_USAGE_NAME when no question has that name, -THINKTHEN_CODE_USAGE_FUNCTION
+/// when it asks another function or function is unknown, or -THINKTHEN_CODE_USAGE_ABI when the
+/// text is not UTF-8. Every language's toolbox selection refuses in these words. The caller owns *out and frees it with thinkthen_question_free; it
 /// outlives the toolbox, and an old handle in *out is not freed.
 /// # Safety
 /// Any thread may call this while no thread changes or frees toolbox. name points to len
@@ -165,41 +165,9 @@ pub unsafe extern "C" fn thinkthen_toolbox_select_as(
         operation(error, || {
             out.write(ptr::null_mut());
             let function = thinkthen::FunctionName::from_abi(function)
-                .ok_or_else(|| thinkthen::native::argument_error(thinkthen::Code::UsageFunction))?;
+                .ok_or_else(|| thinkthen::layer::argument_error(thinkthen::Code::UsageFunction))?;
             let question = live(toolbox)?.0.select_as(text(name, len)?, function)?;
             out.write(Box::into_raw(Box::new(QuestionHandle::new(question))));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-
-/// Read a toolbox from flat question definitions, as thinkthen_toolbox_definitions_json writes
-/// them.
-///
-/// Returns THINKTHEN_OK with *out set, or a negative code with *out set to NULL: a usage code
-/// for definitions that are not valid, or -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8.
-/// The caller owns *out and frees it with thinkthen_toolbox_free; an old handle in *out is not
-/// freed.
-/// # Safety
-/// Any thread may call this. data points to len readable bytes, or to a NUL-terminated string
-/// when len is THINKTHEN_NUL_TERMINATED; it is copied before return. out is writable. error is
-/// NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_toolbox_from_definitions_json(
-    data: *const u8,
-    len: usize,
-    out: *mut *mut ToolboxHandle,
-    error: *mut HostError,
-) -> i32 {
-    // SAFETY: the caller lends counted input and exclusive outputs.
-    unsafe {
-        operation(error, || {
-            out.write(ptr::null_mut());
-            let toolbox =
-                thinkthen::native::ToolboxBuilder::from_definitions_json(text(data, len)?)?;
-            out.write(Box::into_raw(Box::new(ToolboxHandle(toolbox))));
             Ok(THINKTHEN_OK)
         })
     }
@@ -226,91 +194,6 @@ pub unsafe extern "C" fn thinkthen_toolbox_to_json(
         operation(error, || {
             out.write(crate::Buffer::default());
             out.write(crate::Buffer::new(live(toolbox)?.0.to_json()?));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-
-/// Write the toolbox as flat question definitions to *out.
-///
-/// Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_INTERNAL_BUG with *out empty.
-/// *out is a new buffer the caller owns; free it with thinkthen_buffer_free. The old contents
-/// of *out are not freed, so free a buffer before passing it again.
-/// # Safety
-/// Any thread may call this while no thread changes or frees toolbox. out is writable. error is
-/// NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_toolbox_definitions_json(
-    toolbox: *const ToolboxHandle,
-    out: *mut crate::Buffer,
-    error: *mut HostError,
-) -> i32 {
-    // SAFETY: the caller lends a live handle and exclusive outputs.
-    unsafe {
-        operation(error, || {
-            out.write(crate::Buffer::default());
-            out.write(crate::Buffer::new(live(toolbox)?.0.definitions_json()?));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-
-/// Write the admitted toolbox names as a JSON array in canonical UTF8 order.
-///
-/// This metadata projection preserves byte-distinct names as array values for hosts whose
-/// object keys use Unicode equivalence. An empty toolbox writes []. Returns THINKTHEN_OK
-/// with *out written, or a negative code with *out empty. The caller owns the new buffer
-/// independently of toolbox and frees it with thinkthen_buffer_free. Old *out is not freed.
-/// # Safety
-/// Any thread may call this while no thread changes or frees toolbox. out is writable.
-/// error is NULL or initialized with THINKTHEN_ERROR_INIT. Reuse frees its previous diagnostic;
-/// free it with thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_toolbox_names_json(
-    toolbox: *const ToolboxHandle,
-    out: *mut crate::Buffer,
-    error: *mut HostError,
-) -> i32 {
-    // SAFETY: the caller lends a live handle and exclusive outputs.
-    unsafe {
-        operation(error, || {
-            out.write(crate::Buffer::default());
-            let names = live(toolbox)?.0.names().collect::<Vec<_>>();
-            let json =
-                serde_json::to_string(&names).map_err(|_| thinkthen::native::internal_error())?;
-            out.write(crate::Buffer::new(json));
-            Ok(THINKTHEN_OK)
-        })
-    }
-}
-
-/// Write a complete question's JSON definition to *out.
-///
-/// Returns THINKTHEN_OK with *out written, or a negative code with *out empty:
-/// -THINKTHEN_CODE_USAGE_QUESTION when the question is incomplete. *out is a new buffer the
-/// caller owns; free it with thinkthen_buffer_free. The old contents of *out are not freed, so
-/// free a buffer before passing it again.
-/// # Safety
-/// Any thread may call this while no thread changes or frees question. out is writable. error
-/// is NULL or initialized with THINKTHEN_ERROR_INIT. On a negative return it holds the code and
-/// message; passing it again frees what it held, so a reused error leaks nothing. Free it with
-/// thinkthen_error_free after its last use.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_question_to_json(
-    question: *const QuestionHandle,
-    out: *mut crate::Buffer,
-    error: *mut HostError,
-) -> i32 {
-    // SAFETY: the caller lends a live handle and exclusive outputs.
-    unsafe {
-        operation(error, || {
-            out.write(crate::Buffer::default());
-            let value = live(question)?.build()?;
-            let json =
-                serde_json::to_string(&value).map_err(|_| thinkthen::native::internal_error())?;
-            out.write(crate::Buffer::new(json));
             Ok(THINKTHEN_OK)
         })
     }

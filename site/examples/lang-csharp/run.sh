@@ -17,7 +17,7 @@ if [ -f example.csproj ]; then cp example.csproj "$work/example.csproj"; else
   cat > "$work/example.csproj" <<'PROJECT'
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><OutputType>Exe</OutputType><TargetFramework>net10.0</TargetFramework><ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable></PropertyGroup>
-  <ItemGroup><PackageReference Include="Botassembly.ThinkThen" Version="0.2.0" /></ItemGroup>
+  <ItemGroup><PackageReference Include="Botassembly.ThinkThen" Version="0.3.0" /></ItemGroup>
 </Project>
 PROJECT
 fi

@@ -53,14 +53,14 @@ if problems:
     raise SystemExit('core: ' + '\n'.join(problems))
 
 # This allowlist is the no-I/O dependency boundary.
-pure = ('schemars', 'serde', 'serde_json', 'sha2', 'thiserror', 'unicode-general-category', 'unicode-normalization')
+pure = ('base64', 'schemars', 'serde', 'serde_json', 'sha2', 'thiserror', 'unicode-general-category', 'unicode-normalization')
 with tempfile.TemporaryDirectory(prefix='thinkthen-core-') as temporary:
     stage = Path(temporary)
     shutil.copytree(root / 'crates/thinkthen/src/core', stage / 'src/core')
     shutil.copy2(stage / 'src/core/clippy.toml', stage / 'clippy.toml')
     (stage / 'src/lib.rs').write_text('#![allow(dead_code, unused_imports, reason="isolated purity check omits runtime consumers")]\npub mod core;\n')
     manifest = ['[package]', 'name="thinkthen-pure-check"', 'version="0.0.0"',
-                'edition=' + json.dumps(workspace['package']['edition']), '[features]', 'native=[]', 'command=[]', '[dependencies]']
+                'edition=' + json.dumps(workspace['package']['edition']), '[features]', 'layer=[]', 'command=[]', '[dependencies]']
     for name in pure:
         dependency = workspace['dependencies'][name]
         if isinstance(dependency, str): dependency = {'version': dependency}

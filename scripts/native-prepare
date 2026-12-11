@@ -29,7 +29,7 @@ BUILD = ["--offline", "--locked", "--release", "-p", "thinkthen-ffi"]
 # scripts. Keep this list explicit: audit includes and build inputs before
 # excluding another tree or adding a production dependency on one of these.
 TEST_TREES = tuple(Path("crates") / crate / "tests" for crate in
-                   ("thinkthen", "thinkthen-ffi", "thinkthen-sql")) + (Path("crates/thinkthen/test-support"),)
+                   ("thinkthen", "thinkthen-ffi")) + (Path("crates/thinkthen/test-support"),)
 
 
 def output(*args):
@@ -117,8 +117,8 @@ def main():
     if not path_only and os.environ.get("LLVM_PROFILE_FILE"):
         sys.exit("native-prepare keeps release assets; coverage builds stay in the job target")
     if receipt is not None:
-        if not os.environ.get('PM_JOB', '').strip():
-            sys.exit('native producer receipt requires the actual PM_JOB')
+        if not os.environ.get('RELAY_JOB_ID', '').strip():
+            sys.exit('native producer receipt requires the actual RELAY_JOB_ID')
         if output('git', 'status', '--porcelain').strip():
             sys.exit('native producer receipt requires a clean committed checkout')
     from header_contract import check
@@ -185,7 +185,7 @@ def main():
                 recorded = dict(source_revision=output('git', 'rev-parse', 'HEAD').strip(),
                     native_key=cache.name, host=host, floor_image=image('floor'),
                     config_sha256=config_sha, assets=hashes, native_production_executed=True,
-                    producer_job=os.environ.get('PM_JOB'),
+                    producer_job=os.environ.get('RELAY_JOB_ID'),
                     target_directory=str(floor_target(ROOT) if sys.platform == "linux" else Path(os.environ.get("CARGO_TARGET_DIR", ROOT / "target"))))
                 validate_receipt(recorded, name)
                 temporary_record = producer_record.with_suffix('.partial')

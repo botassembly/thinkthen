@@ -1,0 +1,72 @@
+{
+  "name": "record-empty",
+  "request": {
+    "question": {
+      "function": "decide",
+      "question": "Ready?"
+    },
+    "records": [
+      "",
+      "   ",
+      "\n",
+      "\u2003",
+      {},
+      {
+        "id": "only"
+      }
+    ]
+  },
+  "replies": [],
+  "expected": [
+    {
+      "function": "decide",
+      "position": 1,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 2,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 3,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 4,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 5,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      }
+    },
+    {
+      "function": "decide",
+      "position": 6,
+      "status": "failed",
+      "error": {
+        "code": "record.empty"
+      },
+      "id": "only"
+    }
+  ],
+  "requests": 0
+}

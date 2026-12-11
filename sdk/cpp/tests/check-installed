@@ -104,6 +104,7 @@ cmake --build "$scratch/build" --parallel 2
 cmake --install "$scratch/build"
 rm -rf "$scratch/source" "$scratch/build"
 "$scratch/application/bin/typed_consumer"
+"$scratch/application/bin/typed_consumer" throughput
 "$scratch/application/bin/interface_consumer"
 python3 - "$scratch/application/bin/typed_consumer" <<'PYTHON'
 import json, subprocess, sys

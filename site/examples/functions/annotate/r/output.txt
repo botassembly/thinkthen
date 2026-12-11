@@ -1,6 +1,0 @@
-# A tibble: 3 × 3
-  refund topic    urgency
-  <lgl>  <fct>      <dbl>
-1 TRUE   billing     0.05
-2 FALSE  shipping    0.16
-3 TRUE   billing     0.46

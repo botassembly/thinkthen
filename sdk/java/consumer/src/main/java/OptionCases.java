@@ -11,7 +11,7 @@ public final class OptionCases {
         try (var rows = ConformanceCases.execute(client, request)) {
             rows.forEach(row -> output.add(ConsumerCases.canonicalRow(row)));
             return ConsumerCases.JSON.readTree(ConsumerCases.JSON.writeValueAsBytes(output));
-        } catch (ThinkThenException error) { return ConformanceCases.error(error.code().wireName()); }
+        } catch (ThinkThenException error) { return ConformanceCases.error(error.code()); }
     }
     // Feature: typed question options preserve canonical answers and execution names.
     public static void main(String[] args) throws Exception {
@@ -27,7 +27,7 @@ public final class OptionCases {
                     var saved = ConsumerCases.JSON.createObjectNode();
                     saved.putObject("entries").putObject("case").set("question",sample.get("request").get("question"));
                     try { Toolbox.fromJson(saved.toString()); throw new AssertionError("Accepted invalid shared option"); }
-                    catch (ThinkThenException error) { ConsumerCases.equal(error.code().wireName(),sample.get("expected_error").asText(),sample.get("name").asText()); }
+                    catch (ThinkThenException error) { ConsumerCases.equal(error.code(),sample.get("expected_error").asText(),sample.get("name").asText()); }
                     continue;
                 }
                 var actual = execute(client, sample.get("request"));

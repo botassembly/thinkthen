@@ -9,6 +9,10 @@ macro_rules! function_set {
         #[derive(Debug,Clone,serde::Serialize)]
         #[serde(untagged)]
         pub enum AnyRow {$(#[doc=stringify!($variant)] $variant(Row<questions::$variant>),)+}
+        /// Prints the row's answer, `unsure`, or `failed: ` and the error's code and message.
+        impl std::fmt::Display for AnyRow {
+            fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { match self { $(Self::$variant(row) => std::fmt::Display::fmt(row, formatter),)+ } }
+        }
         impl AnyRow {
             /// The admitted original input retained for native adapters.
             #[doc(hidden)]
@@ -16,7 +20,7 @@ macro_rules! function_set {
             pub fn original_record(&self) -> Option<&crate::core::records::Record> {
                 match self { $(Self::$variant(row) => row.original_record(),)+ }
             }
-            #[cfg(feature = "native")]
+            #[cfg(feature = "layer")]
             pub(crate) fn failure_row(self, error: Error, id: Option<RecordId>) -> Self {
                 match self { $(Self::$variant(mut row) => {
                     row.id = id;
@@ -24,7 +28,7 @@ macro_rules! function_set {
                     Self::$variant(row)
                 },)+ }
             }
-            #[cfg(feature = "native")]
+            #[cfg(feature = "layer")]
             pub(crate) fn replace_id(&mut self, id: Option<RecordId>) {
                 match self { $(Self::$variant(row) => row.id = id,)+ }
             }
@@ -99,7 +103,7 @@ macro_rules! function_set {
             fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { match self { $(Self::$member(outcome) => std::fmt::Display::fmt(outcome, formatter),)+ } }
         }
         impl AnnotationEntry {
-            #[cfg(feature = "native")]
+            #[cfg(feature = "layer")]
             pub(crate) fn into_row(self, parent: &Row<questions::Annotate>) -> AnyRow {
                 match self { $(Self::$member(outcome) => AnyRow::$member(Row::new(
                     parent.position, parent.id.clone(), parent.source.clone(), outcome,

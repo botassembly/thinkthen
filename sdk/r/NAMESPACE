@@ -1,4 +1,5 @@
-useDynLib(thinkthen, .registration = TRUE)
+useDynLib(thinkthen, .registration = TRUE, .fixes = "C_")
+export(tt_call)
 export(tt_client)
 export(tt_usage)
 export(tt_question)

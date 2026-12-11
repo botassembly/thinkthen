@@ -2,7 +2,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import YAML from 'yaml';
-import site from '../src/data/site.json' with { type: 'json' };
+import site from '../src/lib/site.mjs';
 import { exampleMarkdown, fileMarkdown } from '../src/lib/examples.mjs';
 import productComponents from '../src/lib/markdown-components.mjs';
 import { fact } from '../src/lib/facts.mjs';

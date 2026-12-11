@@ -1,12 +1,11 @@
-public class dev.thinkthen.kotlin.NoAnswerException extends java.lang.RuntimeException {
-  public dev.thinkthen.kotlin.NoAnswerException(java.lang.String);
+public abstract class dev.thinkthen.kotlin.ThinkThenException extends java.lang.RuntimeException {
+  public dev.thinkthen.kotlin.ThinkThenException(dev.thinkthen.kotlin.RowError, java.lang.Throwable, kotlin.jvm.internal.DefaultConstructorMarker);
+  public final java.lang.Integer getHttpStatus();
+  public final java.lang.String getCode();
 }
 
-public class dev.thinkthen.kotlin.ThinkThenException extends java.lang.RuntimeException {
-  public dev.thinkthen.kotlin.ThinkThenException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable);
-  public dev.thinkthen.kotlin.ThinkThenException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
-  public final dev.thinkthen.kotlin.ErrorCode getCode();
-  public final java.lang.Integer getHttpStatus();
+public class dev.thinkthen.kotlin.NoAnswerException extends java.lang.RuntimeException {
+  public dev.thinkthen.kotlin.NoAnswerException(java.lang.String);
 }
 
 public final class dev.thinkthen.kotlin.AnnotateCallsKt {
@@ -53,7 +52,7 @@ public final class dev.thinkthen.kotlin.AnnotationQuestions$Companion {
 
 public final class dev.thinkthen.kotlin.Annotations {
   public boolean equals(java.lang.Object);
-  public dev.thinkthen.kotlin.Annotations(java.util.Map<java.lang.String, ? extends dev.thinkthen.kotlin.Row<?, ?>>);
+  public dev.thinkthen.kotlin.Annotations(java.util.Map<java.lang.String, ? extends dev.thinkthen.kotlin.Row<?, ?>>, java.util.Map<java.lang.String, ? extends java.util.List<java.lang.String>>);
   public final <E extends java.lang.Enum<E>> dev.thinkthen.kotlin.Row<E, java.lang.Object> choose(java.lang.String, kotlin.reflect.KClass<E>);
   public final <E extends java.lang.Enum<E>> dev.thinkthen.kotlin.Row<java.util.List<E>, java.lang.Object> tag(java.lang.String, kotlin.reflect.KClass<E>);
   public final dev.thinkthen.kotlin.Row<dev.thinkthen.kotlin.Span, java.lang.Object> find(java.lang.String);
@@ -87,6 +86,11 @@ public final class dev.thinkthen.kotlin.Backend$Companion {
   public final kotlinx.serialization.KSerializer<dev.thinkthen.kotlin.Backend> serializer();
 }
 
+public final class dev.thinkthen.kotlin.BackendException extends dev.thinkthen.kotlin.ThinkThenException {
+  public dev.thinkthen.kotlin.BackendException(dev.thinkthen.kotlin.RowError, java.lang.Throwable);
+  public dev.thinkthen.kotlin.BackendException(dev.thinkthen.kotlin.RowError, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
+}
+
 public final class dev.thinkthen.kotlin.BoundaryTag extends java.lang.Enum<dev.thinkthen.kotlin.BoundaryTag> {
   public static dev.thinkthen.kotlin.BoundaryTag valueOf(java.lang.String);
   public static dev.thinkthen.kotlin.BoundaryTag[] values();
@@ -101,6 +105,11 @@ public final class dev.thinkthen.kotlin.BoundaryTag extends java.lang.Enum<dev.t
 
 public final class dev.thinkthen.kotlin.BoundaryTag$Companion {
   public final kotlinx.serialization.KSerializer<dev.thinkthen.kotlin.BoundaryTag> serializer();
+}
+
+public final class dev.thinkthen.kotlin.CancelledException extends dev.thinkthen.kotlin.ThinkThenException {
+  public dev.thinkthen.kotlin.CancelledException(dev.thinkthen.kotlin.RowError, java.lang.Throwable);
+  public dev.thinkthen.kotlin.CancelledException(dev.thinkthen.kotlin.RowError, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
 }
 
 public final class dev.thinkthen.kotlin.ChooseCallsKt {
@@ -217,80 +226,11 @@ public final class dev.thinkthen.kotlin.Entity$Companion {
   public final kotlinx.serialization.KSerializer<dev.thinkthen.kotlin.Entity> serializer();
 }
 
-public final class dev.thinkthen.kotlin.ErrorCode extends java.lang.Enum<dev.thinkthen.kotlin.ErrorCode> {
-  public final dev.thinkthen.kotlin.ErrorFamily getFamily();
-  public final int getValue();
-  public final java.lang.String getWireName();
-  public java.lang.String toString();
-  public static dev.thinkthen.kotlin.ErrorCode valueOf(java.lang.String);
-  public static dev.thinkthen.kotlin.ErrorCode[] values();
-  public static final dev.thinkthen.kotlin.ErrorCode BACKEND_REPLY;
-  public static final dev.thinkthen.kotlin.ErrorCode BACKEND_STATUS;
-  public static final dev.thinkthen.kotlin.ErrorCode BACKEND_TRANSPORT;
-  public static final dev.thinkthen.kotlin.ErrorCode INTERNAL_BUG;
-  public static final dev.thinkthen.kotlin.ErrorCode LOCAL_ACCOUNTING;
-  public static final dev.thinkthen.kotlin.ErrorCode LOCAL_CANCELLED;
-  public static final dev.thinkthen.kotlin.ErrorCode LOCAL_IO;
-  public static final dev.thinkthen.kotlin.ErrorCode LOCAL_REQUEST_LIMIT;
-  public static final dev.thinkthen.kotlin.ErrorCode LOCAL_TOOLBOX;
-  public static final dev.thinkthen.kotlin.ErrorCode RECORD_EMPTY;
-  public static final dev.thinkthen.kotlin.ErrorCode RECORD_INVALID;
-  public static final dev.thinkthen.kotlin.ErrorCode RECORD_JSON;
-  public static final dev.thinkthen.kotlin.ErrorCode RECORD_MISSING;
-  public static final dev.thinkthen.kotlin.ErrorCode RECORD_TOO_LARGE;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_ABI;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_ARGUMENT;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_BACKEND;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_BATCH;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_CLOSED;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_COLUMN;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_FUNCTION;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_KEY_MISSING;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_NAME;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_OFFSETS;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_OPTION;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_OUTPUT;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_POINTER;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_QUESTION;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_RECORD_KIND;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_SETTINGS;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_SHEET;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_SQL_POLICY;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_SQL_SELECTION;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_TABLE;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_THRESHOLD;
-  public static final dev.thinkthen.kotlin.ErrorCode USAGE_URL;
-  public static final dev.thinkthen.kotlin.ErrorCode$Companion Companion;
-  public static kotlin.enums.EnumEntries<dev.thinkthen.kotlin.ErrorCode> getEntries();
-}
-
-public final class dev.thinkthen.kotlin.ErrorCode$Companion {
-  public final dev.thinkthen.kotlin.ErrorCode fromWire(java.lang.String);
-  public final kotlinx.serialization.KSerializer<dev.thinkthen.kotlin.ErrorCode> serializer();
-}
-
-public final class dev.thinkthen.kotlin.ErrorFamily extends java.lang.Enum<dev.thinkthen.kotlin.ErrorFamily> {
-  public final java.lang.String getWireName();
-  public static dev.thinkthen.kotlin.ErrorFamily valueOf(java.lang.String);
-  public static dev.thinkthen.kotlin.ErrorFamily[] values();
-  public static final dev.thinkthen.kotlin.ErrorFamily BACKEND;
-  public static final dev.thinkthen.kotlin.ErrorFamily INTERNAL;
-  public static final dev.thinkthen.kotlin.ErrorFamily LOCAL;
-  public static final dev.thinkthen.kotlin.ErrorFamily RECORD;
-  public static final dev.thinkthen.kotlin.ErrorFamily USAGE;
-  public static final dev.thinkthen.kotlin.ErrorFamily$Companion Companion;
-  public static kotlin.enums.EnumEntries<dev.thinkthen.kotlin.ErrorFamily> getEntries();
-}
-
-public final class dev.thinkthen.kotlin.ErrorFamily$Companion {
-  public final kotlinx.serialization.KSerializer<dev.thinkthen.kotlin.ErrorFamily> serializer();
-}
-
 public final class dev.thinkthen.kotlin.FailedException extends dev.thinkthen.kotlin.NoAnswerException {
   public dev.thinkthen.kotlin.FailedException(dev.thinkthen.kotlin.RowError, java.util.List<? extends dev.thinkthen.kotlin.Row$Failed<?>>);
-  public final dev.thinkthen.kotlin.ErrorCode getCode();
   public final dev.thinkthen.kotlin.RowError getError();
   public final java.lang.Integer getHttpStatus();
+  public final java.lang.String getCode();
   public final java.util.List<dev.thinkthen.kotlin.Row$Failed<?>> getRows();
 }
 
@@ -360,8 +300,8 @@ public final class dev.thinkthen.kotlin.FunctionName$Companion {
 }
 
 public final class dev.thinkthen.kotlin.InternalException extends dev.thinkthen.kotlin.ThinkThenException {
-  public dev.thinkthen.kotlin.InternalException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable);
-  public dev.thinkthen.kotlin.InternalException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public dev.thinkthen.kotlin.InternalException(dev.thinkthen.kotlin.RowError, java.lang.Throwable);
+  public dev.thinkthen.kotlin.InternalException(dev.thinkthen.kotlin.RowError, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
 }
 
 public final class dev.thinkthen.kotlin.KindDetail {
@@ -539,129 +479,6 @@ public final class dev.thinkthen.kotlin.RecordId$Unsigned implements dev.thinkth
   public java.lang.String toString();
 }
 
-public final class dev.thinkthen.kotlin.RefusalsKt {
-  public static final <E extends java.lang.Enum<E>> java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, kotlin.reflect.KClass<E>, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], kotlin.reflect.KClass<E>, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, kotlin.reflect.KClass<E>, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, kotlin.reflect.KClass<E>, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E extends java.lang.Enum<E>> java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, kotlin.reflect.KClass<E>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<E, java.lang.String>);
-  public static final <E> java.lang.Void choose(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ChooseQuestion<E>, java.lang.Iterable<?>);
-  public static final <E> java.lang.Void choose(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ChooseQuestion<E>, java.lang.Object[]);
-  public static final <E> java.lang.Void choose(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ChooseQuestion<E>, kotlin.sequences.Sequence<?>);
-  public static final <E> java.lang.Void choose(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ChooseQuestion<E>, kotlinx.coroutines.flow.Flow<?>);
-  public static final <E> java.lang.Void tag(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.TagQuestion<E>, java.lang.Iterable<?>);
-  public static final <E> java.lang.Void tag(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.TagQuestion<E>, java.lang.Object[]);
-  public static final <E> java.lang.Void tag(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.TagQuestion<E>, kotlin.sequences.Sequence<?>);
-  public static final <E> java.lang.Void tag(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.TagQuestion<E>, kotlinx.coroutines.flow.Flow<?>);
-  public static final java.lang.Void annotate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotateQuestion, java.lang.Iterable<?>);
-  public static final java.lang.Void annotate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotateQuestion, java.lang.Object[]);
-  public static final java.lang.Void annotate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotateQuestion, kotlin.sequences.Sequence<?>);
-  public static final java.lang.Void annotate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotateQuestion, kotlinx.coroutines.flow.Flow<?>);
-  public static final java.lang.Void annotate-EEOGFL0(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, java.lang.Iterable<?>, java.lang.String, java.lang.String);
-  public static final java.lang.Void annotate-EEOGFL0(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, java.lang.Object[], java.lang.String, java.lang.String);
-  public static final java.lang.Void annotate-EEOGFL0(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, kotlin.sequences.Sequence<?>, java.lang.String, java.lang.String);
-  public static final java.lang.Void annotate-EEOGFL0(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, kotlinx.coroutines.flow.Flow<?>, java.lang.String, java.lang.String);
-  public static final java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void choose-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void decide(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.DecideQuestion, java.lang.Iterable<?>);
-  public static final java.lang.Void decide(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.DecideQuestion, java.lang.Object[]);
-  public static final java.lang.Void decide(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.DecideQuestion, kotlin.sequences.Sequence<?>);
-  public static final java.lang.Void decide(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.DecideQuestion, kotlinx.coroutines.flow.Flow<?>);
-  public static final java.lang.Void decide-rPIvyW4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String);
-  public static final java.lang.Void decide-rPIvyW4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String);
-  public static final java.lang.Void decide-rPIvyW4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String);
-  public static final java.lang.Void decide-rPIvyW4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String);
-  public static final java.lang.Void find(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.FindQuestion, java.lang.Iterable<?>);
-  public static final java.lang.Void find(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.FindQuestion, java.lang.Object[]);
-  public static final java.lang.Void find(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.FindQuestion, kotlin.sequences.Sequence<?>);
-  public static final java.lang.Void find(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.FindQuestion, kotlinx.coroutines.flow.Flow<?>);
-  public static final java.lang.Void find-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void find-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void find-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void find-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void recognize(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RecognizeQuestion, java.lang.Iterable<?>);
-  public static final java.lang.Void recognize(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RecognizeQuestion, java.lang.Object[]);
-  public static final java.lang.Void recognize(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RecognizeQuestion, kotlin.sequences.Sequence<?>);
-  public static final java.lang.Void recognize(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RecognizeQuestion, kotlinx.coroutines.flow.Flow<?>);
-  public static final java.lang.Void recognize-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.Iterable<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void recognize-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.Object[], java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void recognize-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, kotlin.sequences.Sequence<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void recognize-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, kotlinx.coroutines.flow.Flow<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void relate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RelateQuestion, java.lang.Iterable<?>);
-  public static final java.lang.Void relate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RelateQuestion, java.lang.Object[]);
-  public static final java.lang.Void relate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RelateQuestion, kotlin.sequences.Sequence<?>);
-  public static final java.lang.Void relate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RelateQuestion, kotlinx.coroutines.flow.Flow<?>);
-  public static final java.lang.Void relate-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.Iterable<?>, java.util.List<dev.thinkthen.kotlin.RelationRule>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void relate-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, java.lang.Object[], java.util.List<dev.thinkthen.kotlin.RelationRule>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void relate-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, kotlin.sequences.Sequence<?>, java.util.List<dev.thinkthen.kotlin.RelationRule>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void relate-gC_H_aI(dev.thinkthen.kotlin.ThinkThen, kotlinx.coroutines.flow.Flow<?>, java.util.List<dev.thinkthen.kotlin.RelationRule>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String);
-  public static final java.lang.Void score(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ScoreQuestion, java.lang.Iterable<?>);
-  public static final java.lang.Void score(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ScoreQuestion, java.lang.Object[]);
-  public static final java.lang.Void score(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ScoreQuestion, kotlin.sequences.Sequence<?>);
-  public static final java.lang.Void score(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.ScoreQuestion, kotlinx.coroutines.flow.Flow<?>);
-  public static final java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, java.util.List<java.lang.String>, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], java.util.List<java.lang.String>, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, java.util.List<java.lang.String>, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void score-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, java.util.List<java.lang.String>, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static final java.lang.Void tag-T9Q66r4(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow<?>, java.util.List<java.lang.String>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map<java.lang.String, java.lang.String>);
-  public static java.lang.Void annotate-EEOGFL0$default(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, java.lang.Iterable, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void annotate-EEOGFL0$default(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, java.lang.Object[], java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void annotate-EEOGFL0$default(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, kotlin.sequences.Sequence, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void annotate-EEOGFL0$default(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.AnnotationQuestions, kotlinx.coroutines.flow.Flow, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void choose-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void decide-rPIvyW4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void decide-rPIvyW4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void decide-rPIvyW4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void decide-rPIvyW4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, dev.thinkthen.kotlin.Threshold, java.lang.String, java.lang.String, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void find-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void find-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void find-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void find-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void recognize-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.Iterable, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void recognize-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.Object[], java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void recognize-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, kotlin.sequences.Sequence, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void recognize-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, kotlinx.coroutines.flow.Flow, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void relate-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.Iterable, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void relate-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, java.lang.Object[], java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void relate-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, kotlin.sequences.Sequence, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void relate-gC_H_aI$default(dev.thinkthen.kotlin.ThinkThen, kotlinx.coroutines.flow.Flow, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, java.util.List, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, kotlin.reflect.KClass, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], java.util.List, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], kotlin.reflect.KClass, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, java.util.List, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, kotlin.reflect.KClass, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, java.util.List, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void score-H8BbM6s$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, kotlin.reflect.KClass, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Iterable, kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, java.lang.Object[], kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlin.sequences.Sequence, kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, java.util.List, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-  public static java.lang.Void tag-T9Q66r4$default(dev.thinkthen.kotlin.ThinkThen, java.lang.String, kotlinx.coroutines.flow.Flow, kotlin.reflect.KClass, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, java.util.Map, int, java.lang.Object);
-}
-
 public final class dev.thinkthen.kotlin.RelateCallsKt {
   public static final <T> java.lang.Object relate(dev.thinkthen.kotlin.ThinkThen, dev.thinkthen.kotlin.RelateQuestion, T, kotlin.coroutines.Continuation<? super dev.thinkthen.kotlin.Row<? extends java.util.List<dev.thinkthen.kotlin.Relation>, ? extends T>>);
   public static final <T> java.lang.Object relate-H8BbM6s(dev.thinkthen.kotlin.ThinkThen, T, java.util.List<dev.thinkthen.kotlin.RelationRule>, dev.thinkthen.kotlin.Threshold$Cut, java.lang.String, java.lang.String, kotlin.coroutines.Continuation<? super dev.thinkthen.kotlin.Row<? extends java.util.List<dev.thinkthen.kotlin.Relation>, ? extends T>>);
@@ -830,11 +647,11 @@ public final class dev.thinkthen.kotlin.Row$Unsure<T> implements dev.thinkthen.k
 
 public final class dev.thinkthen.kotlin.RowError {
   public boolean equals(java.lang.Object);
-  public dev.thinkthen.kotlin.RowError(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer);
-  public dev.thinkthen.kotlin.RowError(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, int, kotlin.jvm.internal.DefaultConstructorMarker);
-  public dev.thinkthen.kotlin.RowError(int, dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, kotlinx.serialization.internal.SerializationConstructorMarker);
-  public final dev.thinkthen.kotlin.ErrorCode getCode();
+  public dev.thinkthen.kotlin.RowError(int, java.lang.String, java.lang.String, java.lang.Integer, kotlinx.serialization.internal.SerializationConstructorMarker);
+  public dev.thinkthen.kotlin.RowError(java.lang.String, java.lang.String, java.lang.Integer);
+  public dev.thinkthen.kotlin.RowError(java.lang.String, java.lang.String, java.lang.Integer, int, kotlin.jvm.internal.DefaultConstructorMarker);
   public final java.lang.Integer getHttpStatus();
+  public final java.lang.String getCode();
   public final java.lang.String getMessage();
   public int hashCode();
   public java.lang.String toString();
@@ -899,7 +716,6 @@ public final class dev.thinkthen.kotlin.Settings {
   public final java.lang.String saved();
   public final kotlin.ULong getMaxRequests-6VbMDqA();
   public final kotlinx.serialization.json.Json getJson();
-  public static byte[] encoded$thinkthen_kotlin$default(dev.thinkthen.kotlin.Settings, boolean, java.lang.String, int, java.lang.Object);
 }
 
 public final class dev.thinkthen.kotlin.SettingsBuilder {
@@ -923,8 +739,8 @@ public final class dev.thinkthen.kotlin.SettingsBuilder {
 }
 
 public final class dev.thinkthen.kotlin.SetupException extends dev.thinkthen.kotlin.ThinkThenException {
-  public dev.thinkthen.kotlin.SetupException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable);
-  public dev.thinkthen.kotlin.SetupException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
+  public dev.thinkthen.kotlin.SetupException(dev.thinkthen.kotlin.RowError, java.lang.Throwable);
+  public dev.thinkthen.kotlin.SetupException(dev.thinkthen.kotlin.RowError, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
 }
 
 public final class dev.thinkthen.kotlin.Source {
@@ -1032,12 +848,12 @@ public final class dev.thinkthen.kotlin.ThinkThen implements java.lang.AutoClose
   public final <T> kotlinx.coroutines.flow.Flow<dev.thinkthen.kotlin.Row<java.lang.Long, T>> rankIterable(dev.thinkthen.kotlin.RankQuestion, java.lang.Iterable<? extends T>, kotlin.jvm.functions.Function0<? extends kotlinx.serialization.KSerializer<?>>);
   public final dev.thinkthen.kotlin.Settings getSettings();
   public final dev.thinkthen.kotlin.Usage getUsage();
+  public final kotlinx.coroutines.flow.Flow<kotlinx.serialization.json.JsonObject> call(kotlinx.serialization.json.JsonObject);
   public final kotlinx.serialization.json.Json getRecordJson();
   public void close();
 }
 
 public final class dev.thinkthen.kotlin.ThinkThenKt {
-  public static final <T> T translate(kotlin.jvm.functions.Function0<? extends T>);
   public static final <T> kotlinx.serialization.KSerializer<T> recordSerializer(dev.thinkthen.kotlin.ThinkThen);
 }
 
@@ -1147,12 +963,8 @@ public final class dev.thinkthen.kotlin.Usage {
 }
 
 public final class dev.thinkthen.kotlin.UsageException extends dev.thinkthen.kotlin.ThinkThenException {
-  public dev.thinkthen.kotlin.UsageException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable);
-  public dev.thinkthen.kotlin.UsageException(dev.thinkthen.kotlin.ErrorCode, java.lang.String, java.lang.Integer, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
-}
-
-public final class dev.thinkthen.kotlin.UsageKt {
-  public static final dev.thinkthen.kotlin.Usage kotlinUsage(dev.thinkthen.Usage);
+  public dev.thinkthen.kotlin.UsageException(dev.thinkthen.kotlin.RowError, java.lang.Throwable);
+  public dev.thinkthen.kotlin.UsageException(dev.thinkthen.kotlin.RowError, java.lang.Throwable, int, kotlin.jvm.internal.DefaultConstructorMarker);
 }
 
 public interface dev.thinkthen.kotlin.AnnotationQuestion<A, D> extends dev.thinkthen.kotlin.EntryQuestion<A, D> {

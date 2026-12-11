@@ -9,6 +9,7 @@ mod annotation;
 mod choose_execution;
 pub(crate) use choose_execution::complete_choice;
 mod choice;
+pub(crate) use choice::domain_mismatch;
 mod collection;
 mod domains;
 pub use choice::{Choice, Choices};
@@ -19,13 +20,14 @@ mod option;
 pub use option::AnswerOption;
 use option::OptionWire;
 mod predicates;
-#[cfg(feature = "native")]
-pub(crate) mod recording;
 mod relations;
 mod saved;
 mod selectors;
 #[cfg(feature = "command")]
 pub(crate) use saved::validate_saved_name;
+#[cfg(feature = "layer")]
+pub(crate) use selectors::{expect_domain, no_domain};
+pub(crate) use selectors::{missing_question, select_as};
 #[cfg(feature = "command")]
 pub(crate) mod command;
 mod threshold_input;
@@ -222,6 +224,11 @@ macro_rules! functions {
         impl From<SimpleQuestion> for Question {
             fn from(value: SimpleQuestion) -> Self { match value { $(SimpleQuestion::$variant(value) => Self::$variant(value),)+ } }
         }
+        impl SimpleQuestion {
+            /// The function this admitted question names.
+            #[must_use]
+            pub const fn function(&self) -> FunctionName { match self { $(Self::$variant(_) => FunctionName::$variant,)+ } }
+        }
         $(question_into!(Question, $variant); question_into!(SimpleQuestion, $variant);)+
         impl Question {
             /// The function this admitted question names.
@@ -232,7 +239,7 @@ macro_rules! functions {
                 match &mut question { $(Self::$variant(value) => value.field = None,)+ Self::Annotate(value) => value.field = None }
                 question
             }
-            #[cfg(feature="native")]
+            #[cfg(feature="layer")]
             pub(crate) fn field_override(&self)->Option<&Pointer>{match self{$(Self::$variant(value)=>value.field.as_ref(),)+Self::Annotate(value)=>value.field.as_ref()}}
             /// The admitted field selection for this question.
             #[must_use]
@@ -285,4 +292,21 @@ fn deserialize_field<'de, D: serde::Deserializer<'de>>(
 }
 fn admit_field(value: Option<String>) -> Result<Option<Pointer>, Error> {
     value.map(|pointer| pointer.parse()).transpose()
+}
+
+impl Question {
+    pub(crate) fn check_image(&self) -> Result<(), crate::core::Error> {
+        if matches!(
+            self,
+            Self::Decide(_) | Self::Choose(_) | Self::Tag(_) | Self::Score(_)
+        ) && self.field_pointer().is_root()
+        {
+            Ok(())
+        } else {
+            Err(crate::core::Error::from_contract(
+                crate::core::Code::RecordInvalid,
+                "image evidence requires decide, choose, tag or score without a field selection",
+            ))
+        }
+    }
 }

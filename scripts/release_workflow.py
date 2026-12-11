@@ -43,7 +43,7 @@ from release_metadata import version
 
 def resolve(tag):
     if not re.fullmatch(r'v[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?', tag):
-        raise ValueError('select a version tag, such as v0.2.0')
+        raise ValueError('select a version tag, such as v1.2.3')
     sha = output('git', 'rev-parse', 'HEAD')
     if tag != 'v' + version():
         raise ValueError('selected release version and Cargo workspace version must match')
@@ -209,7 +209,7 @@ def draft(source, tag, sha, dry_run):
 
 def main():
     if os.environ.get('GITHUB_ACTIONS') == 'true':
-        os.environ.setdefault('PM_JOB', 'release-' + os.environ['GITHUB_RUN_ID'])
+        os.environ.setdefault('RELAY_JOB_ID', 'release-' + os.environ['GITHUB_RUN_ID'])
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
     commands.add_parser('resolve').add_argument('tag')

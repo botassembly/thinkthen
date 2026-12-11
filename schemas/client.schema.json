@@ -12,7 +12,7 @@
       "writeOnly": true
     },
     "backend": {
-      "$ref": "#/$defs/BackendName"
+      "type": "string"
     },
     "batch": {
       "anyOf": [
@@ -55,33 +55,13 @@
   },
   "additionalProperties": false,
   "$defs": {
-    "BackendName": {
-      "description": "The backend selected by a caller, independent of its wire representation.",
-      "oneOf": [
-        {
-          "description": "systemone",
-          "type": "string",
-          "const": "systemone"
-        },
-        {
-          "description": "openai",
-          "type": "string",
-          "const": "openai"
-        },
-        {
-          "description": "stub",
-          "type": "string",
-          "const": "stub"
-        }
-      ]
-    },
     "Batch": {
       "type": "integer",
       "format": "uint",
       "minimum": 1
     },
     "Retry": {
-      "description": "The existing retry policy expressed in integer milliseconds at JSON boundaries.",
+      "description": "The retry policy. It is written out in whole milliseconds; a caller may give\neach duration in milliseconds or in seconds.",
       "type": "object",
       "properties": {
         "attempt_timeout_ms": {
@@ -90,10 +70,20 @@
           "default": 120000,
           "minimum": 1
         },
+        "attempt_timeout_seconds": {
+          "description": "Each attempt's time limit in seconds, instead of `attempt_timeout_ms`.",
+          "type": "number",
+          "minimum": 0
+        },
         "initial_backoff_ms": {
           "type": "integer",
           "format": "uint64",
           "default": 500,
+          "minimum": 0
+        },
+        "initial_backoff_seconds": {
+          "description": "The first back-off in seconds, instead of `initial_backoff_ms`.",
+          "type": "number",
           "minimum": 0
         },
         "max_retries": {

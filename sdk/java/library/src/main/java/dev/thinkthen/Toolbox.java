@@ -1,51 +1,52 @@
 package dev.thinkthen;
 
+import dev.thinkthen.internal.GeneralClient;
+import dev.thinkthen.internal.NativeError;
+
 /**
  * Saved, reusable typed questions admitted by the shared engine.
  */
 public final class Toolbox {
     private final java.util.Map<String,Question<?,?>> entries;
     private final String json;
-    private Toolbox(dev.thinkthen.internal.DriverToolbox admitted) { this(admitted,null); }
-    private Toolbox(dev.thinkthen.internal.DriverToolbox admitted, java.util.@org.jspecify.annotations.Nullable Map<String,Question<?,?>> originals) {
+    /** A toolbox operation's result: each question as the library admitted it, and the saved text. */
+    private Toolbox(com.fasterxml.jackson.databind.JsonNode admitted, java.util.@org.jspecify.annotations.Nullable Map<String,Question<?,?>> originals) {
         var entries = new java.util.LinkedHashMap<String,Question<?,?>>();
-        if (originals == null) Values.parse(admitted.definitions()).properties().forEach(entry -> {
+        if (originals == null) admitted.path("questions").properties().forEach(entry -> {
             var value = Questions.decode(entry.getValue());
             if (value != null) entries.put(entry.getKey(),value);
         });
         this.entries = Values.orderedMap(originals == null ? entries : originals);
-        this.json = admitted.json();
+        this.json = admitted.path("saved").asText();
     }
-    private static Toolbox admit(String json, boolean saved) {
-        try { return new Toolbox(saved ? dev.thinkthen.internal.DriverToolbox.load(json) : dev.thinkthen.internal.DriverToolbox.definitions(json)); }
-        catch (dev.thinkthen.internal.DriverException error) {
-            var translated=Values.error(error);
-            if (error.error().name().equals("usage.threshold") && filterBandContext(json,saved)) {
-                var diagnostic=error.error();
-                throw new UsageException(new RowError(ErrorCode.USAGE_THRESHOLD,diagnostic.message()+"; in Java use decideStream for a band",diagnostic.httpStatus()==null ? java.util.OptionalInt.empty() : java.util.OptionalInt.of(diagnostic.httpStatus())),error);
-            }
-            throw translated;
-        }
+    /** Run the toolbox operation with one member, saved text or named questions. */
+    private static com.fasterxml.jackson.databind.JsonNode admit(String member, com.fasterxml.jackson.databind.JsonNode value) {
+        var request = Values.JSON.createObjectNode();
+        request.put("operation","toolbox");
+        request.set(member,value);
+        return report(request);
     }
-    // This is syntax guidance after engine refusal, not a second admission rule.
-    private static boolean filterBandContext(String json,boolean saved) {
-        try {
-            var definitions=Values.parse(json);
-            if (saved) definitions=definitions.path("entries");
-            for (var entry:definitions) {
-                var question=saved ? entry.path("question") : entry;
-                if (question.path("function").asText().equals("filter") && question.path("threshold").isObject()
-                        && question.path("threshold").has("low") && question.path("threshold").has("high")) return true;
-            }
-        } catch (IllegalArgumentException ignored) { /* The engine already owns malformed JSON diagnostics. */ }
-        return false;
+    private static com.fasterxml.jackson.databind.JsonNode report(com.fasterxml.jackson.databind.node.ObjectNode request) {
+        // Naming Java lets the library word a refusal's hint with Java's methods.
+        request.put("language",Values.LANGUAGE);
+        try { return Values.parse(GeneralClient.report(request.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8),Values.LANGUAGE)); }
+        catch (NativeError error) { throw Values.error(error); }
+    }
+    /** The library selects the named question as one function, and refuses a missing name or another function in its own words. */
+    private Question<?,?> select(String name,String function) {
+        var request = Values.JSON.createObjectNode();
+        request.put("operation","toolbox");
+        request.put("saved",json);
+        request.putObject("select").put("name",name).put("function",function);
+        report(request);
+        return entries.get(name);
     }
     /**
      * Read the saved entries format as JSON.
      * @param json the JSON representation to read
      * @return the fromJson result
      */
-    public static Toolbox fromJson(String json) { return admit(json,true); }
+    public static Toolbox fromJson(String json) { return new Toolbox(admit("saved",Values.JSON.getNodeFactory().textNode(json)),null); }
     /** Load the saved entries format from a UTF-8 file.
      * @param path the path value
      * @return the load result
@@ -74,7 +75,10 @@ public final class Toolbox {
      * @return the fromDefinitions result
      */
     public static Toolbox fromDefinitions(String json) {
-        return admit(json,false);
+        com.fasterxml.jackson.databind.JsonNode definitions;
+        try { definitions = Values.parse(json); }
+        catch (IllegalArgumentException error) { throw Values.layer("usage.question"); }
+        return new Toolbox(admit("questions",definitions),null);
     }
     /**
      * Build a Toolbox value without changing an existing value.
@@ -96,8 +100,7 @@ public final class Toolbox {
         public Toolbox build() {
             var definitions = Values.JSON.createObjectNode();
             entries.forEach((name,question) -> definitions.set(name,Questions.definition(question)));
-            try { return new Toolbox(dev.thinkthen.internal.DriverToolbox.definitions(definitions.toString()),entries); }
-            catch (dev.thinkthen.internal.DriverException error) { throw Values.error(error); }
+            return new Toolbox(admit("questions",definitions),entries);
         }
     }
     /**
@@ -105,18 +108,15 @@ public final class Toolbox {
      * @param name the caller-visible name
      * @return the decide result
      */
-    public DecideQuestion decide(String name) { if (entries.get(name) instanceof DecideQuestion value) return value; throw missing(name,"decide"); }
+    public DecideQuestion decide(String name) { return (DecideQuestion) select(name,"decide"); }
     /**
      * Choose one label for the record.
      * @param name the caller-visible name
      * @return the choose result
      */
     public ChooseQuestion<String> choose(String name) {
-        var question = entries.get(name);
-        if (question instanceof ChooseQuestion<?> value) {
-            return new ChooseQuestion<>(value.definition(),value.name(),Domain.strings(value.domain().words()));
-        }
-        throw missing(name,"choose");
+        var value = (ChooseQuestion<?>) select(name,"choose");
+        return new ChooseQuestion<>(value.definition(),value.name(),Domain.strings(value.domain().words()));
     }
     /**
      * Select the matching labels for the record.
@@ -124,49 +124,43 @@ public final class Toolbox {
      * @return the tag result
      */
     public TagQuestion<String> tag(String name) {
-        var question = entries.get(name);
-        if (question instanceof TagQuestion<?> value) {
-            return new TagQuestion<>(value.definition(),value.name(),Domain.strings(value.domain().words()));
-        }
-        throw missing(name,"tag");
+        var value = (TagQuestion<?>) select(name,"tag");
+        return new TagQuestion<>(value.definition(),value.name(),Domain.strings(value.domain().words()));
     }
     /**
      * Score the record against the required levels.
      * @param name the caller-visible name
      * @return the score result
      */
-    public ScoreQuestion score(String name) { if (entries.get(name) instanceof ScoreQuestion value) return value; throw missing(name,"score"); }
+    public ScoreQuestion score(String name) { return (ScoreQuestion) select(name,"score"); }
     /**
      * Return the filter value.
      * @param name the caller-visible name
      * @return the filter result
      */
-    public FilterQuestion filter(String name) { if (entries.get(name) instanceof FilterQuestion value) return value; throw missing(name,"filter"); }
+    public FilterQuestion filter(String name) { return (FilterQuestion) select(name,"filter"); }
     /**
      * Return the rank value.
      * @param name the caller-visible name
      * @return the rank result
      */
-    public RankQuestion rank(String name) { if (entries.get(name) instanceof RankQuestion value) return value; throw missing(name,"rank"); }
+    public RankQuestion rank(String name) { return (RankQuestion) select(name,"rank"); }
     /**
      * Find a matching text span.
      * @param name the caller-visible name
      * @return the find result
      */
-    public FindQuestion find(String name) { if (entries.get(name) instanceof FindQuestion value) return value; throw missing(name,"find"); }
+    public FindQuestion find(String name) { return (FindQuestion) select(name,"find"); }
     /**
      * Recognize typed mentions in the record.
      * @param name the caller-visible name
      * @return the recognize result
      */
-    public RecognizeQuestion recognize(String name) { if (entries.get(name) instanceof RecognizeQuestion value) return value; throw missing(name,"recognize"); }
+    public RecognizeQuestion recognize(String name) { return (RecognizeQuestion) select(name,"recognize"); }
     /**
      * Find the allowed relations in the record.
      * @param name the caller-visible name
      * @return the relate result
      */
-    public RelateQuestion relate(String name) { if (entries.get(name) instanceof RelateQuestion value) return value; throw missing(name,"relate"); }
-    private UsageException missing(String name,String function) {
-        return new UsageException(new RowError(ErrorCode.USAGE_ARGUMENT,"No " + function + " question named " + name + "; available names: " + entries.keySet(),java.util.OptionalInt.empty()),null);
-    }
+    public RelateQuestion relate(String name) { return (RelateQuestion) select(name,"relate"); }
 }

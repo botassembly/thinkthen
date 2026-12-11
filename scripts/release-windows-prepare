@@ -18,7 +18,6 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
-import tarfile
 import zipfile
 
 from release_home import checked_home
@@ -65,10 +64,6 @@ def inputs():
         fetch(url, WINDOWS / name, digest)
     from duckdb_release import prepare_source as prepare_duckdb_source
     prepare_duckdb_source()
-    name = 'jansson-2.14.1'
-    if not (WINDOWS / name).exists():
-        with tarfile.open(WINDOWS / (name + '.tar.gz')) as archive:
-            archive.extractall(WINDOWS, filter='data')
     with zipfile.ZipFile(WINDOWS / 'sqlite-amalgamation-3410000.zip') as archive:
         folder = TOOLS / 'sqlite-3.41.0'
         folder.mkdir(exist_ok=True)

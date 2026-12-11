@@ -17,11 +17,12 @@ public sealed partial class ThinkThenClient : IDisposable, IAsyncDisposable
     private JsonSerializerOptions? reflectionSerializer;
     private readonly ILogger<ThinkThenClient> logger;
     private readonly object lifecycle = new();
-    private readonly HashSet<CallState> active = new();
+    // Open calls, held weakly so a stream the caller drops can still be collected and stopped.
+    private readonly ConditionalWeakTable<GeneralCall, object?> active = new();
     private Task? disposal;
     private Usage? finalUsage;
     /// <summary>Runs typed questions over records and owns active calls.</summary>
-    public ThinkThenClient(ThinkThenOptions? options = null, ILogger<ThinkThenClient>? logger = null)
+    public unsafe ThinkThenClient(ThinkThenOptions? options = null, ILogger<ThinkThenClient>? logger = null)
     {
         options ??= new();
         this.logger = logger ?? NullLogger<ThinkThenClient>.Instance;
@@ -29,26 +30,25 @@ public sealed partial class ThinkThenClient : IDisposable, IAsyncDisposable
         reflectionDefault = serializer.TypeInfoResolver is null;
         serializer.TypeInfoResolver ??= ContractJson.Default;
         serializer.MakeReadOnly();
-        JsonObject settings = ThinkThenOptionsConverter.Node(options, true);
-        if (options.Backend is null && Environment.GetEnvironmentVariable("THINKTHEN_BACKEND") is string backend)
-            settings["backend"] = Json.HostText(backend, settings: true);
-        byte[] bytes = Admission.Bytes(settings);
-        NativeError error = NativeError.Empty;
+        var opening = new JsonObject
+        {
+            ["language"] = "csharp", ["offsets"] = "utf16", ["settings"] = ThinkThenOptionsConverter.Node(options, true),
+        };
+        byte[] bytes = Json.Bytes(opening);
+        Native.Require();
+        var error = default(Buffer);
+        int status;
         nint pointer;
-        try { Check(Native.ClientOpen(bytes,(nuint)bytes.Length,out pointer,ref error),error); }
-        catch(ThinkThenException failure) when(failure.ErrorCode==ErrorCode.UsageAbi&&failure is not SetupException)
-        { throw new SetupException(new(failure.ErrorCode,failure.Message,failure.HttpStatus),failure); }
+        fixed (byte* data = bytes) status = Native.ClientOpen(data, (nuint)bytes.Length, out pointer, ref error);
+        if (status != Native.Ok) throw Logged(Errors.From(Native.Take(ref error)));
+        Native.BufferFree(ref error);
         client = new(pointer);
         this.logger.LogInformation("ThinkThen client opened");
     }
-    private void Check(int status, NativeError error)
+    private Exception Logged(Exception failure)
     {
-        try { Json.Check(status, error); }
-        catch (ThinkThenException failure)
-        {
-            logger.LogWarning("ThinkThen operation failed: {Code}", failure.Code);
-            throw;
-        }
+        if (failure is ThinkThenException known) logger.LogWarning("ThinkThen operation failed: {Code}", known.Code);
+        return failure;
     }
     /// <summary>Returns a copied cumulative snapshot, also available after disposal.</summary>
     public Usage Usage
@@ -57,173 +57,149 @@ public sealed partial class ThinkThenClient : IDisposable, IAsyncDisposable
     }
     private Usage ReadUsage(bool settled)
     {
-        NativeError error = NativeError.Empty;
-        Buffer output;
-        int status = settled ? Native.ClientUsageSettled(client, out output, ref error)
-            : Native.ClientUsage(client, out output, ref error);
-        try
-        {
-            Check(status, error);
-            return JsonSerializer.Deserialize(Native.Copy(output), ContractJson.Default.Usage) ?? throw Json.Abi();
-        }
-        finally { Native.BufferFree(ref output); }
+        var request = new JsonObject { ["operation"] = "usage", ["settled"] = settled };
+        return GeneralCall.Report(client, Json.Bytes(request)).Deserialize(ContractJson.Default.Usage) ?? throw Errors.Abi();
     }
-    /// <summary>Releases the owned native resource.</summary>
+    /// <summary>Cancels active calls, waits for each to stop and releases the native client.</summary>
     public void Dispose() => DisposeAsync().AsTask().GetAwaiter().GetResult();
-    /// <summary>Cancels active calls, waits for their cleanup and releases the native client.</summary>
+    /// <summary>Cancels active calls, waits for each to stop and releases the native client.</summary>
     public ValueTask DisposeAsync()
     {
         lock (lifecycle)
         {
             if (disposal is null)
             {
-                CallState[] calls = active.ToArray();
+                GeneralCall[] calls = active.Select(pair => pair.Key).ToArray();
                 disposal = Task.Run(() => DisposeCore(calls));
             }
             return new(disposal);
         }
     }
-    private async Task DisposeCore(CallState[] calls)
+    private async Task DisposeCore(GeneralCall[] calls)
     {
-        await Task.WhenAll(calls.Select(call => call.Close())).ConfigureAwait(false);
+        await Task.WhenAll(calls.Select(call => call.DisposeAsync().AsTask())).ConfigureAwait(false);
         try
         {
             Usage snapshot = ReadUsage(true);
-            lock (lifecycle) { finalUsage = snapshot; client.Dispose(); }
+            lock (lifecycle) { finalUsage = snapshot; client.Closing = true; client.Dispose(); }
         }
-        catch { lock (lifecycle) client.Dispose(); throw; }
+        catch { lock (lifecycle) { client.Closing = true; client.Dispose(); } throw; }
         logger.LogInformation("ThinkThen client closed");
     }
-    private unsafe CallState Open(QuestionHandle question, string? name, CancellationToken token)
+    // Open a general call on this client; closing the client stops it.
+    private GeneralCall Open(byte[] request, CancellationToken token)
     {
         lock (lifecycle)
         {
-            ObjectDisposedException.ThrowIf(disposal is not null, this);
+            if (disposal is not null) throw Errors.Layer("usage.closed");
             token.ThrowIfCancellationRequested();
-            byte[]? nameBytes = name is null ? null : Encoding.UTF8.GetBytes(Json.HostText(name));
-            NativeError error = NativeError.Empty;
-            nint pointer;
-            fixed (byte* data = nameBytes)
-            {
-                NativeText view = new() { Data = (nint)data, Length = (nuint)(nameBytes?.Length ?? 0) };
-                Check(Native.Open(client, question, name is null ? 0 : (nint)(&view), 1, out pointer, ref error), error);
-            }
-            var call = new CallState(new(pointer), token);
-            active.Add(call);
+            GeneralCall call;
+            try { call = GeneralCall.Open(client, request, token); }
+            catch (Exception failure) { throw Logged(failure); }
+            active.Add(call, null);
             return call;
         }
     }
-    private void Forget(CallState call) { lock (lifecycle) active.Remove(call); }
-    private sealed record Pull(int Status,ulong Position,byte[] Host,byte[] Saved);
-    private static Pull Next(CallHandle call,CancellationToken token)
+    private void Forget(GeneralCall call) { lock (lifecycle) active.Remove(call); }
+    private static byte[] AskRequest<A,D>(Question<A,D> question, string? name, bool keptAndFailed, byte[][]? records)
     {
-        NativeRow row=NativeRow.Empty;
-        NativeError error=NativeError.Empty;
-        int status=Native.Next(call,ref row,ref error);
-        try
-        {
-            if(status<0) { token.ThrowIfCancellationRequested(); var owned=error; error=NativeError.Empty; Json.Check(status,owned); }
-            if(status!=0) return new(status,0,[],[]);
-            int hostStatus=Native.RowHostJson(ref row,out Buffer host,ref error);
-            try
-            {
-                var owned=error; error=NativeError.Empty; Json.Check(hostStatus,owned);
-                int savedStatus=Native.RowToJson(ref row,out Buffer saved,ref error);
-                try
-                {
-                    owned=error; error=NativeError.Empty; Json.Check(savedStatus,owned);
-                    return new(status,row.Position,Native.Copy(host),Native.Copy(saved));
-                }
-                finally { Native.BufferFree(ref saved); }
-            }
-            finally { Native.BufferFree(ref host); }
-        }
-        finally { Native.RowFree(ref row); Native.ErrorFree(ref error); }
+        var request = new JsonObject { ["operation"] = "ask", ["question"] = question.Definition.DeepClone() };
+        if (name is not null) request["name"] = Json.HostText(name, "usage.argument");
+        // A filter gives its kept and failed rows, then one error naming every failed record.
+        if (keptAndFailed) request["kept_and_failed"] = true;
+        // Records already encoded as JSON values go into the request as they are.
+        return records is null ? Json.Bytes(request) : Encoding.UTF8.GetBytes(request.ToJsonString()[..^1] + ",\"records\":[" + string.Join(',', records.Select(record => Encoding.UTF8.GetString(record))) + "]}");
     }
-    private async IAsyncEnumerable<Row<A,T>> Run<T,A,D>(Question<A,D> question,IAsyncEnumerable<T> records,Func<T,byte[]> encode,string? name,[EnumeratorCancellation] CancellationToken cancellationToken)
+    // Encode records the caller already holds, or give null to send them one at a time when one
+    // will not encode, so that record fails in its own row with its cause.
+    private static byte[][]? Encoded<T>(T[] items, Func<T,byte[]> encode)
+    {
+        byte[][] encoded = items.Select(item => Records.Encode(item, encode, out _)).ToArray();
+        return encoded.Any(record => ReferenceEquals(record, Records.Invalid)) ? null : encoded;
+    }
+    private async IAsyncEnumerable<Row<A,T>> Run<T,A,D>(Question<A,D> question,IAsyncEnumerable<T> records,Func<T,byte[]> encode,string? name,[EnumeratorCancellation] CancellationToken cancellationToken,bool keptAndFailed=false)
     {
         cancellationToken.ThrowIfCancellationRequested();
         ArgumentNullException.ThrowIfNull(question); ArgumentNullException.ThrowIfNull(records);
-        CallState call;
-        using(var admitted=Admission.Admit(question.Definition)) call=Open(admitted,name,cancellationToken);
-        var lease=new CallLease(call,Forget);
+        // Records the caller already holds go in the request, so the library batches them whole;
+        // records sent one at a time are a stream, whose part-filled batch goes out when input idles.
+        T[]? held=(records as Held<T>)?.Items;
+        byte[][]? encoded=held is null ? null : Encoded(held,encode);
+        GeneralCall call=Open(AskRequest(question,name,keptAndFailed,encoded),cancellationToken);
         Source<T>? source=null;
         bool failed=false;
-        var originals=new Dictionary<ulong,T>();
-        var causes=new Dictionary<ulong,Exception>();
+        // Each record sent and still needed, by position, and a filter's failed records for its error.
+        var originals=new Dictionary<ulong,(T Item,Exception? Cause)>();
+        var failedRecords=new Dictionary<ulong,(T Item,Exception? Cause)>();
+        (ulong At,(T Item,Exception? Cause) Original) Take(JsonElement value,Dictionary<ulong,(T Item,Exception? Cause)> store)
+        { ulong at=value.GetProperty("position").GetUInt64(); store.Remove(at,out var original); return (at,original); }
+        Row<A,T> Pair(JsonElement value,(T Item,Exception? Cause) original)
+        {
+            var row=Codecs.Row(value,question,original.Item);
+            if(original.Cause is not null && row is Failed<A,T> invalid)
+                row=new Failed<A,T>(invalid.Function,invalid.Position,invalid.Id,invalid.Source,invalid.Item,invalid.Error with { Cause=original.Cause }) { Canonical=invalid.Canonical };
+            return row;
+        }
+        // Drop every record the call has settled, read after each step.
+        ulong settled=0;
+        void Settle() { for(;settled<call.Settled;settled++) originals.Remove(settled+1); }
         ulong position=0;
-        Task<bool>? input=null;
         try
         {
-            source=new(records,call.Token);
+            if(encoded is not null) foreach(T record in held!) originals.Add(++position,(record,null));
+            else source=new(records,call.Token);
             while(true)
             {
-                Pull pull; ulong version=0;
-                try { pull=await call.Dispatch(handle=> { version=call.Version(); return Next(handle,call.Token); }).ConfigureAwait(false); }
-                catch(OperationCanceledException) { failed=true; throw call.Cancelled(); }
-                catch { failed=true; throw; }
-                if(pull.Status==1) break;
-                if(pull.Status==2)
+                Step step;
+                try { step=await call.NextAsync().ConfigureAwait(false); }
+                catch(FailedException failure) when(failure.FailedRows is { Length: >0 } rows)
                 {
+                    failed=true;
+                    throw new FailedException(rows.Select(value=>(IFailed)Pair(value,Take(value,failedRecords).Original)));
+                }
+                catch { failed=true; throw; }
+                if(step.Status==Native.End) break;
+                if(step.Status==Native.NeedsInput)
+                {
+                    Settle();
                     try
                     {
-                        input ??=source.Advance();
-                        await call.WaitForInput(input,version).ConfigureAwait(false);
-                        if(!input.IsCompleted) continue;
-                        bool more=await input.ConfigureAwait(false); input=null;
-                        if(more)
+                        // The core asked for a record: wait for the caller's next one.
+                        if(source is not null && await source.Advance().ConfigureAwait(false))
                         {
-                            T record=source.Current; originals.Add(++position,record);
-                            byte[]? prepared=null;
-                            if(record is not null && record is not string && record is not JsonElement { ValueKind:JsonValueKind.String or JsonValueKind.Null or JsonValueKind.Undefined })
-                            {
-                                try { prepared=encode(record); }
-                                catch(Exception cause) when(cause is JsonException or NotSupportedException) { causes.Add(position,cause); }
-                            }
-                            await call.Dispatch(handle=>Send(handle,record,prepared)).ConfigureAwait(false);
+                            T record=source.Current;
+                            byte[] bytes=Records.Encode(record,encode,out var cause);
+                            originals.Add(++position,(record,cause));
+                            call.Send(bytes);
                         }
-                        else await call.Dispatch(handle=> { Native.EndInput(handle); return 0; }).ConfigureAwait(false);
+                        else call.EndInput();
                     }
                     catch(OperationCanceledException) { failed=true; throw call.Cancelled(); }
                     catch { failed=true; throw; }
+                    continue;
                 }
-                else if(pull.Status==0)
+                Row<A,T> row;
+                try
                 {
-                    Row<A,T> row;
-                    try
-                    {
-                        if(!originals.Remove(pull.Position,out var item)) throw Json.Abi();
-                        row=Codecs.Row(pull.Host,pull.Saved,question,item);
-                        if(causes.Remove(pull.Position,out var cause) && row is Failed<A,T> invalid)
-                            row=new Failed<A,T>(invalid.Function,invalid.Position,invalid.Id,invalid.Source,item,invalid.Error with { Cause=cause }) { Canonical=invalid.Canonical };
-                    }
-                    catch { failed=true; throw; }
-                    if(row is IFailed failure) logger.LogDebug("ThinkThen row failed: {Code}",failure.Error.Code);
-                    yield return row;
+                    using var document=JsonDocument.Parse(step.Json);
+                    // Take the row's record before the settled count frees it. A filter's failed row
+                    // keeps its record for the error and is not shown.
+                    var (at,original)=Take(document.RootElement,originals);
+                    Settle();
+                    if(keptAndFailed && document.RootElement.GetProperty("status").GetString()=="failed") { failedRecords.Add(at,original); continue; }
+                    row=Pair(document.RootElement,original);
                 }
-                else throw Json.Abi();
+                catch { failed=true; throw; }
+                if(row is IFailed failedRow) logger.LogDebug("ThinkThen row failed: {Code}",failedRow.Error.Code);
+                yield return row;
             }
         }
         finally
         {
-            GC.SuppressFinalize(lease);
             bool cancelled=call.Token.IsCancellationRequested;
-            await call.Close().ConfigureAwait(false); Forget(call); originals.Clear();
+            await call.DisposeAsync().ConfigureAwait(false); Forget(call); originals.Clear(); failedRecords.Clear();
             if(source is not null) await source.Finish(failed||cancelled,cancellationToken).ConfigureAwait(false);
         }
-    }
-    private static int Send<T>(CallHandle handle,T record,byte[]? prepared)
-    {
-        NativeError error=NativeError.Empty; int sent;
-        if(record is null || record is JsonElement { ValueKind:JsonValueKind.Null or JsonValueKind.Undefined }) sent=Native.SendMissing(handle,ref error);
-        else if(record is string || record is JsonElement { ValueKind:JsonValueKind.String })
-        {
-            string value=record is string text ? text : ((JsonElement)(object)record!).GetString()!;
-            sent=Native.SendText(handle,value.ToCharArray(),(nuint)value.Length,ref error);
-        }
-        else if(prepared is null) sent=Native.SendInvalid(handle,ref error);
-        else sent=Native.SendJson(handle,prepared,(nuint)prepared.Length,ref error);
-        Json.Check(sent,error); return sent;
     }
     [RequiresUnreferencedCode("Provide JsonTypeInfo for records in trimmed applications.")]
     [RequiresDynamicCode("Provide JsonTypeInfo for records in AOT applications.")]
@@ -254,16 +230,56 @@ public sealed partial class ThinkThenClient : IDisposable, IAsyncDisposable
     }
     private async Task<Row<A,T>> Single<T,A,D>(Question<A,D> question,T record,Func<T,byte[]> encode,string? name,CancellationToken token,Func<T,bool> collection)
     {
+        // One record has no place in the request for a collection, so the layer refuses it.
         if(record is Array || record is System.Collections.IList || record is IAsyncEnumerable<object> || record is JsonArray || record is JsonElement { ValueKind:JsonValueKind.Array } || collection(record))
-            throw new ArgumentException($"A single-record call cannot take a collection; use {question.Function}StreamAsync.",nameof(record));
+            throw Errors.Layer("usage.record-kind",function:Json.Name(question.Function));
         await foreach(var row in Run(question,One(record),encode,name,token).ConfigureAwait(false))
         {
             if(row is IFailed failed) throw new FailedException([failed]);
             return row;
         }
-        throw Json.Abi();
+        throw Errors.Abi();
     }
-    private static async IAsyncEnumerable<T> One<T>(T record) { yield return record; await Task.CompletedTask; }
-    private static async IAsyncEnumerable<T> Input<T>(IEnumerable<T> records)
+    private static IAsyncEnumerable<T> One<T>(T record) => new Held<T>([record]);
+    // A collection is held; any other sequence is read lazily, one record at a time.
+    private static IAsyncEnumerable<T> Input<T>(IEnumerable<T> records) => records switch
+    {
+        T[] array => new Held<T>(array),
+        ICollection<T> collection => new Held<T>([.. collection]),
+        IReadOnlyCollection<T> collection => new Held<T>([.. collection]),
+        _ => Lazy(records),
+    };
+    private static async IAsyncEnumerable<T> Lazy<T>(IEnumerable<T> records)
     { foreach(var record in records) yield return record; await Task.CompletedTask; }
+}
+
+// One record as the library reads it: a string is text, null is missing, anything else is JSON.
+internal static class Records
+{
+    // Bytes that are not UTF-8: the library fails such a record in its own row.
+    internal static readonly byte[] Invalid = [0xff];
+    private static readonly byte[] Missing = "null"u8.ToArray();
+    internal static byte[] Encode<T>(T record,Func<T,byte[]> encode,out Exception? cause)
+    {
+        cause=null;
+        switch(record)
+        {
+            case null: return Missing;
+            case JsonElement { ValueKind:JsonValueKind.Null or JsonValueKind.Undefined }: return Missing;
+            case string text: return Text(text);
+            case JsonElement { ValueKind:JsonValueKind.String } element: return Text(element.GetString()!);
+        }
+        try { return encode(record); }
+        catch(Exception error) when(error is JsonException or NotSupportedException) { cause=error; return Invalid; }
+    }
+    private static byte[] Text(string text) =>
+        Json.Encodable(text) ? JsonSerializer.SerializeToUtf8Bytes(text,ContractJson.Default.String) : Invalid;
+}
+
+// Records the caller already holds, which go in the request rather than one at a time.
+internal sealed class Held<T>(T[] items) : IAsyncEnumerable<T>
+{
+    internal T[] Items => items;
+    public async IAsyncEnumerator<T> GetAsyncEnumerator(CancellationToken cancellationToken = default)
+    { foreach (T item in items) yield return item; await Task.CompletedTask; }
 }

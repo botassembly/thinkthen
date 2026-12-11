@@ -10,6 +10,7 @@ use std::time::Duration;
 use thinkthen::{Cancel, Decide, Record, Settings};
 
 #[test]
+#[ignore = "waits out the 60-second cap; the release check runs it, and so should a change to retry.rs or transport.rs"]
 fn a_large_initial_backoff_is_capped_before_the_next_attempt() {
     let calls = AtomicUsize::new(0);
     let (attempt, observed) = std::sync::mpsc::channel();

@@ -5,7 +5,7 @@
 )]
 use crate::exports::{THINKTHEN_OK, operation};
 use crate::{ClientHandle, HostError};
-use thinkthen::{Code, TokenUsage, Usage, native};
+use thinkthen::{Code, TokenUsage, Usage, layer};
 
 /// Observed tokens; an unknown reported total denotes arithmetic overflow.
 #[repr(C)]
@@ -83,37 +83,22 @@ pub unsafe extern "C" fn thinkthen_client_usage_values(
         operation(error, || {
             let client = client
                 .as_ref()
-                .ok_or_else(|| native::argument_error(Code::UsageAbi))?;
+                .ok_or_else(|| layer::argument_error(Code::UsageAbi))?;
             if out.is_null() || (*out).struct_size < std::mem::size_of::<HostUsage>() as u32 {
-                return Err(native::argument_error(Code::UsageAbi));
+                return Err(layer::argument_error(Code::UsageAbi));
             }
-            out.write(client.0.usage().into());
+            out.write(totals(client)?.into());
             Ok(THINKTHEN_OK)
         })
     }
 }
-/// Wait for owned calls to settle and copy usage into a sized typed output.
-/// First stop admitting calls and cancel/free owned unfinished calls.
-/// # Safety
-/// client is live; no thread opens new calls or frees it during this function.
-/// out is writable with struct_size = sizeof(thinkthen_usage); error is NULL or initialized.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn thinkthen_client_usage_values_settled(
-    client: *const ClientHandle,
-    out: *mut HostUsage,
-    error: *mut HostError,
-) -> i32 {
-    /* SAFETY: the caller lends its live client and sized writable output. */
-    unsafe {
-        operation(error, || {
-            let client = client
-                .as_ref()
-                .ok_or_else(|| native::argument_error(Code::UsageAbi))?;
-            if out.is_null() || (*out).struct_size < std::mem::size_of::<HostUsage>() as u32 {
-                return Err(native::argument_error(Code::UsageAbi));
-            }
-            out.write(client.0.settled_usage().into());
-            Ok(THINKTHEN_OK)
-        })
-    }
+/// The client's running totals, read through the general call's usage operation.
+fn totals(client: &ClientHandle) -> Result<Usage, thinkthen::Error> {
+    let engine = || Ok(client.0.clone());
+    let request = r#"{"operation": "usage"}"#;
+    let mut call = thinkthen::call(request, engine, client.1, thinkthen::OffsetUnit::Utf8)?;
+    let thinkthen::Step::Result(totals) = call.next_step()? else {
+        return Err(layer::internal_error());
+    };
+    serde_json::from_value(totals).map_err(|_| layer::internal_error())
 }

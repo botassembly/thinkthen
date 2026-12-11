@@ -11,8 +11,9 @@ from testing import child_environment
 
 extension = Path(sys.argv[1]).resolve()
 shell = sys.argv[2]
-for document in ('extensions/sqlite/README.md',):
-    blocks = re.findall(r'^```sql\n(.*?)^```', (ROOT / document).read_text(), re.M | re.S)
+# The README the package carries beside the extension, written from the guide.
+for document in (extension.parent / 'README.md',):
+    blocks = re.findall(r'^```sql\n(.*?)^```', document.read_text(), re.M | re.S)
     assert blocks, document
     with tempfile.TemporaryDirectory() as scratch:
         home = Path(scratch)

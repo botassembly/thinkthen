@@ -519,7 +519,7 @@ One statement is all or nothing. If it is cancelled or fails, nothing it would h
 
 ## Settings
 
-The extension reads `THINKTHEN_API_KEY` and `THINKTHEN_BACKEND` from the environment of the SQLite process. To choose settings yourself, set them for the connection.
+The extension reads `THINKTHEN_API_KEY` and `THINKTHEN_BACKEND` from the environment of the SQLite process. It does not read your home configuration file. To give it backends of your own, set `THINKTHEN_SQL_CONFIG` in the environment of the SQLite process to the absolute path of a [configuration file](https://thinkthen.dev/configuration/); a relative path is a `usage.settings` error. To choose settings yourself, set them for the connection.
 
 ```sql
 SELECT thinkthen_set('model', '...');
@@ -559,17 +559,15 @@ A raised error is an ordinary SQLite error, and its message starts with the code
 
 When an error is raised for failed records, treat any rows your program had already read from that statement as not returned. SQLite hands rows over one step at a time, so a program that steps through the result gets rows before the error reaches it. The statement has still failed, and a `CREATE TABLE ... AS` around it saves nothing.
 
-## Upgrading from 0.1
+## Any operation
 
-The baseline is the database implementation in the [published 0.1.2 source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip).
+`thinkthen_call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as JSON in its `result` column. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes:
 
-| 0.1.2 | Now |
-| --- | --- |
-| Scalar calls return a bare answer or NULL | Table calls return an answer with `status`, probability and errors |
-| Keyed `_many` calls take JSON objects and return `key`/`value` | The query/table input and position/id/result columns shown above |
-| Separate details/probability functions | State and detail columns on each result |
-| find selects among supplied units | find returns a span within each record |
+```sql
+SELECT value ->> '$.name' AS operation
+FROM thinkthen_call('{"operation": "describe"}'), json_each(result, '$.operations');
+```
 
-Update stored queries and dependent views using this database’s calling convention. The public SQL driver ticket proves the shared contract; each database ticket proves these statements against its built extension.
+It runs only operations that read no file and start no program, and asks only the backend the connection's settings choose. Any other request fails with `usage.not-allowed` before it does anything. A request needs an `operation`: to ask a question this way, use `"ask"` and put the records in the request's `records`.
 
 ---

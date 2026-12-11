@@ -1,45 +1,78 @@
 #![cfg(test)]
-//! Saved-answer analysis through the public Rust SDK.
-use thinkthen::analysis::{AuditOptions, Gold, GoldCase, Manifest, Metric, audit, decode_row};
-use thinkthen::{BackendName, Decide, OffsetUnit, Question, RecordId, Settings};
+//! Grading saved answers through the general call's `audit` operation.
+use serde_json::{Value, json};
+use thinkthen::{BackendName, Decide, Error, Language, OffsetUnit, Question, Settings, Step};
 
-fn manifest() -> Manifest {
-    let question: Question = Decide::new("Is it a refund?").unwrap().into();
-    let engine = Settings::default()
+fn stub() -> thinkthen::Engine {
+    Settings::default()
         .with_backend(BackendName::Stub)
         .engine(|_| None)
-        .unwrap();
-    let row = engine
-        .run(&Decide::new("Is it a refund?").unwrap(), "refund")
-        .unwrap();
-    Manifest {
-        version: 1,
-        function: question.function(),
-        question,
-        name: None,
-        question_identity: row.source().question_identity().into(),
-        backend: BackendName::Stub,
-        model: row.source().model().into(),
-        input_representation: "text/v1".into(),
-        offset_unit: OffsetUnit::Utf8,
-        expected_cases: (1..=6).map(RecordId::Integer).collect(),
-    }
+        .unwrap()
 }
-fn row(manifest: &Manifest, id: i64, status: &str, rest: &str) -> thinkthen::AnyRow {
-    decode_row(&format!(r#"{{"function":"decide","position":1,"id":{id},"source":{{"question_identity":"{}","backend":"stub","model":"{}"}},"status":"{status}"{rest}}}"#,manifest.question_identity,manifest.model)).unwrap()
+
+/// A saved run's manifest for `question`, whose identity and model come from
+/// a row the stub answered for `text`.
+fn manifest_for(question: impl Into<Question>, sample: &thinkthen::AnyRow) -> Value {
+    let question: Question = question.into();
+    json!({
+        "version": 1,
+        "question": question,
+        "name": null,
+        "question_identity": sample.source().question_identity(),
+        "function": question.function(),
+        "backend": "stub",
+        "model": sample.source().model(),
+        "input_representation": "text/v1",
+        "offset_unit": "utf8",
+        "expected_cases": [1, 2, 3, 4, 5, 6],
+    })
 }
-fn gold(manifest: &Manifest, id: i64, value: bool) -> GoldCase {
-    GoldCase {
-        case_id: RecordId::Integer(id),
-        question_identity: manifest.question_identity.clone(),
-        gold: Some(Gold::Boolean(value)),
-        candidates: Vec::new(),
-    }
+
+fn manifest() -> Value {
+    let question = Decide::new("Is it a refund?").unwrap();
+    let sample = stub().run(&question, "refund").unwrap();
+    manifest_for(question, &thinkthen::AnyRow::Decide(sample))
 }
+
+/// One saved row as its line holds it.
+fn row(manifest: &Value, id: i64, status: &str, rest: &str) -> String {
+    format!(
+        r#"{{"function":{},"position":1,"id":{id},"source":{{"question_identity":{},"backend":"stub","model":{}}},"status":"{status}"{rest}}}"#,
+        manifest["function"], manifest["question_identity"], manifest["model"]
+    )
+}
+
+fn gold(manifest: &Value, id: i64, gold: Value) -> Value {
+    json!({"case_id": id, "question_identity": manifest["question_identity"], "gold": gold})
+}
+
+/// The audit report for saved `rows`, each as its line holds it, and `key`.
+fn audit(manifest: &Value, rows: &[String], key: &[Value]) -> Result<Value, Error> {
+    let request = format!(
+        r#"{{"operation": "audit", "manifest": {manifest}, "rows": [{}], "key": {}}}"#,
+        rows.join(","),
+        Value::from(key.to_vec())
+    );
+    let mut call = thinkthen::call(
+        &request,
+        || panic!("an audit needs no client"),
+        Language::Rust,
+        OffsetUnit::Utf8,
+    )?;
+    let Step::Result(report) = call.next_step()? else {
+        panic!("an audit gives one report");
+    };
+    Ok(report)
+}
+
+fn unavailable(metric: &Value) -> bool {
+    metric.get("reason").is_some()
+}
+
 #[test]
 fn offline_audit_keeps_denominators_and_binary_probability_meaning() {
     let manifest = manifest();
-    let rows = vec![
+    let rows = [
         row(&manifest, 3, "unsure", ",\"probability\":0.5"),
         row(
             &manifest,
@@ -66,26 +99,28 @@ fn offline_audit_keeps_denominators_and_binary_probability_meaning() {
             ",\"answer\":true,\"probability\":1.0",
         ),
     ];
-    let labels = vec![
-        gold(&manifest, 1, true),
-        gold(&manifest, 2, false),
-        gold(&manifest, 3, true),
-        gold(&manifest, 4, false),
-        gold(&manifest, 5, true),
+    let labels = [
+        gold(&manifest, 1, json!(true)),
+        gold(&manifest, 2, json!(false)),
+        gold(&manifest, 3, json!(true)),
+        gold(&manifest, 4, json!(false)),
+        gold(&manifest, 5, json!(true)),
     ];
-    let report = audit(&manifest, rows, labels, AuditOptions::default()).unwrap();
-    assert_eq!(report.counts.labeled_cases, 5);
-    assert_eq!(report.counts.correct, 2);
-    assert_eq!(report.counts.missing_results, 1);
-    assert_eq!(report.counts.unlabeled_results, 1);
-    assert_eq!(report.counts.unsure_labeled, 1);
-    assert_eq!(report.counts.failed_labeled, 1);
-    assert_eq!(report.coverage, Metric::Value(0.4));
-    assert_eq!(report.answered_accuracy, Metric::Value(1.0));
-    assert_eq!(report.auc, Metric::Value(1.0));
-    assert_eq!(report.bins[2].observed_rate, Metric::Value(0.0));
-    assert_eq!(report.bins[5].observed_rate, Metric::Value(1.0));
+    let report = audit(&manifest, &rows, &labels).unwrap();
+    let counts = &report["counts"];
+    assert_eq!(counts["labeled_cases"], 5, "{report}");
+    assert_eq!(counts["correct"], 2, "{report}");
+    assert_eq!(counts["missing_results"], 1, "{report}");
+    assert_eq!(counts["unlabeled_results"], 1, "{report}");
+    assert_eq!(counts["unsure_labeled"], 1, "{report}");
+    assert_eq!(counts["failed_labeled"], 1, "{report}");
+    assert_eq!(report["coverage"], 0.4, "{report}");
+    assert_eq!(report["answered_accuracy"], 1.0, "{report}");
+    assert_eq!(report["auc"], 1.0, "{report}");
+    assert_eq!(report["bins"][2]["observed_rate"], 0.0, "{report}");
+    assert_eq!(report["bins"][5]["observed_rate"], 1.0, "{report}");
 }
+
 #[test]
 fn exact_ids_duplicates_and_question_identity_are_checked() {
     let manifest = manifest();
@@ -95,28 +130,14 @@ fn exact_ids_duplicates_and_question_identity_are_checked() {
         "answered",
         ",\"answer\":true,\"probability\":0.9",
     );
-    assert!(audit(&manifest, [a.clone(), a], [], AuditOptions::default()).is_err());
+    assert!(audit(&manifest, &[a.clone(), a.clone()], &[]).is_err());
     let mut wrong = manifest.clone();
-    wrong.question_identity = "wrong".into();
-    assert!(audit(&wrong, [], [], AuditOptions::default()).is_err());
-    let a = row(
-        &manifest,
-        1,
-        "answered",
-        ",\"answer\":true,\"probability\":0.9",
-    );
-    let mut label = gold(&manifest, 1, true);
-    label.case_id = RecordId::String("1".into());
-    assert!(audit(&manifest, [a], [label], AuditOptions::default()).is_err());
-}
-#[test]
-fn explicit_null_gold_is_not_an_absent_label() {
-    let label: GoldCase =
-        serde_json::from_str(r#"{"case_id":1,"question_identity":"q","gold":null}"#).unwrap();
-    assert_eq!(label.gold, Some(Gold::None(())));
-    let missing: GoldCase =
-        serde_json::from_str(r#"{"case_id":1,"question_identity":"q"}"#).unwrap();
-    assert_eq!(missing.gold, None);
+    wrong["question_identity"] = json!("wrong");
+    assert!(audit(&wrong, &[], &[]).is_err());
+    // A string ID never joins an integer one.
+    let mut label = gold(&manifest, 1, json!(true));
+    label["case_id"] = json!("1");
+    assert!(audit(&manifest, &[a], &[label]).is_err());
 }
 
 #[test]
@@ -136,202 +157,145 @@ fn binary_auc_gives_half_credit_to_ties_and_no_value_for_one_class() {
             ",\"answer\":true,\"probability\":0.5",
         ),
     ];
-    let report = audit(
-        &manifest,
-        rows.clone(),
-        [gold(&manifest, 1, true), gold(&manifest, 2, false)],
-        AuditOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(report.auc, Metric::Value(0.5));
-    let report = audit(
-        &manifest,
-        rows,
-        [gold(&manifest, 1, true), gold(&manifest, 2, true)],
-        AuditOptions::default(),
-    )
-    .unwrap();
-    assert!(matches!(report.auc, Metric::Unavailable { .. }));
-    let report = audit(&manifest, [], [], AuditOptions::default()).unwrap();
-    assert!(matches!(report.coverage, Metric::Unavailable { .. }));
+    let both = [
+        gold(&manifest, 1, json!(true)),
+        gold(&manifest, 2, json!(false)),
+    ];
+    let report = audit(&manifest, &rows, &both).unwrap();
+    assert_eq!(report["auc"], 0.5, "{report}");
+    let one = [
+        gold(&manifest, 1, json!(true)),
+        gold(&manifest, 2, json!(true)),
+    ];
+    let report = audit(&manifest, &rows, &one).unwrap();
+    assert!(unavailable(&report["auc"]), "{report}");
+    let report = audit(&manifest, &[], &[]).unwrap();
+    assert!(unavailable(&report["coverage"]), "{report}");
 }
 
+/// A key entry's null gold labels a find-none case; a missing gold leaves the
+/// case unlabeled.
 #[test]
 fn find_none_false_none_and_unknown_winners_remain_distinct() {
     let question = thinkthen::Find::new("Which line fits?").unwrap();
-    let engine = Settings::default()
-        .with_backend(BackendName::Stub)
-        .engine(|_| None)
-        .unwrap();
-    let sample = engine.run(&question, "first\nsecond").unwrap();
-    let mut manifest = manifest();
-    manifest.question = question.into();
-    manifest.function = manifest.question.function();
-    manifest.question_identity = sample.source().question_identity().into();
-    // Find's explicit-null answer is intentionally distinct from missing answer.
-    let raw = |id, status, rest| {
-        decode_row(&format!(r#"{{"function":"find","position":1,"id":{id},"source":{{"question_identity":"{}","backend":"stub","model":"{}"}},"status":"{status}"{rest}}}"#,manifest.question_identity,manifest.model)).unwrap()
-    };
+    let sample = stub().run(&question, "first\nsecond").unwrap();
+    let manifest = manifest_for(question, &thinkthen::AnyRow::Find(sample));
     let rows = [
-        raw(1, "answered", ",\"answer\":null,\"probability\":0.9"),
-        raw(2, "answered", ",\"answer\":null,\"probability\":0.8"),
-        raw(3, "unsure", ",\"probability\":0.4"),
+        row(
+            &manifest,
+            1,
+            "answered",
+            ",\"answer\":null,\"probability\":0.9",
+        ),
+        row(
+            &manifest,
+            2,
+            "answered",
+            ",\"answer\":null,\"probability\":0.8",
+        ),
+        row(&manifest, 3, "unsure", ",\"probability\":0.4"),
     ];
-    let label = |id, gold| GoldCase {
-        case_id: RecordId::Integer(id),
-        question_identity: manifest.question_identity.clone(),
-        gold: Some(gold),
-        candidates: Vec::new(),
-    };
-    let report = audit(
-        &manifest,
-        rows,
-        [
-            label(1, Gold::None(())),
-            label(2, Gold::Span { start: 0, end: 5 }),
-            label(3, Gold::None(())),
-        ],
-        AuditOptions::default(),
-    )
-    .unwrap();
-    assert_eq!(report.counts.gold_none, 2);
-    assert_eq!(report.counts.correct_none, 1);
-    assert_eq!(report.counts.false_none, 1);
-    assert_eq!(report.counts.unsure_labeled, 1);
-    assert_eq!(report.counts.excluded_unknown_winner, 1);
-    assert_eq!(report.bins[8].observed_rate, Metric::Value(0.0));
-    assert_eq!(report.bins[9].observed_rate, Metric::Value(1.0));
+    let mut unlabeled = gold(&manifest, 4, Value::Null);
+    unlabeled.as_object_mut().unwrap().remove("gold");
+    let labels = [
+        gold(&manifest, 1, Value::Null),
+        gold(&manifest, 2, json!({"start": 0, "end": 5})),
+        gold(&manifest, 3, Value::Null),
+        unlabeled,
+    ];
+    let report = audit(&manifest, &rows, &labels).unwrap();
+    let counts = &report["counts"];
+    assert_eq!(counts["labeled_cases"], 3, "{report}");
+    assert_eq!(counts["gold_none"], 2, "{report}");
+    assert_eq!(counts["correct_none"], 1, "{report}");
+    assert_eq!(counts["false_none"], 1, "{report}");
+    assert_eq!(counts["unsure_labeled"], 1, "{report}");
+    assert_eq!(counts["excluded_unknown_winner"], 1, "{report}");
+    assert_eq!(report["bins"][8]["observed_rate"], 0.0, "{report}");
+    assert_eq!(report["bins"][9]["observed_rate"], 1.0, "{report}");
 }
 
 #[test]
-fn caller_items_are_admitted_and_retired_filter_envelopes_are_refused() {
+fn caller_items_and_a_filter_rows_kept_are_admitted_and_a_kept_that_disagrees_is_refused() {
     let question = thinkthen::Filter::new("Keep it?").unwrap();
-    let engine = Settings::default()
-        .with_backend(BackendName::Stub)
-        .engine(|_| None)
-        .unwrap();
-    let request = thinkthen::Request::new(question);
-    let call = engine
-        .open_request(&request, thinkthen::OffsetUnit::Utf8)
-        .unwrap();
+    let engine = stub();
+    let request = thinkthen::Request::new(question.clone());
+    let call = engine.open_request(&request, OffsetUnit::Utf8).unwrap();
     let sender = call.sender();
     sender.send(thinkthen::Record::text("first")).unwrap();
     sender.close();
     let sample = call.rows().next().unwrap().unwrap();
-    let kept = matches!(&sample, thinkthen::AnyRow::Filter(row) if row.answer().is_ok_and(|answer| answer));
-    let row = serde_json::to_string(&sample).unwrap();
-    let envelope = format!(
-        "{},\"item\":{{\"text\":\"first\"}},\"kept\":{}}}",
-        row.strip_suffix('}').unwrap(),
-        kept
-    );
-    assert!(decode_row(&envelope).is_err());
-    assert!(serde_json::from_str::<thinkthen::AnyRow>(&envelope).is_err());
-    let with_item = format!(
-        "{},\"item\":{{\"text\":\"first\"}}}}",
-        row.strip_suffix('}').unwrap()
-    );
-    assert!(decode_row(&with_item).is_ok());
+    let mut value = serde_json::to_value(&sample).unwrap();
+    value["id"] = json!(1);
+    let manifest = manifest_for(question, &sample);
+    let saved = value.to_string();
+    let saved = saved.strip_suffix('}').unwrap();
+    let with_item = format!("{saved},\"item\":{{\"text\":\"first\"}}}}");
     assert!(serde_json::from_str::<thinkthen::AnyRow>(&with_item).is_ok());
+    let report = audit(&manifest, &[with_item], &[]).unwrap();
+    assert_eq!(report["counts"]["unlabeled_results"], 1, "{report}");
+    // A filter row saved as a general call gives it says whether it was kept.
+    let kept = value["status"] == "answered" && value["answer"] == true;
+    let with_kept =
+        |kept: bool| format!("{saved},\"item\":{{\"text\":\"first\"}},\"kept\":{kept}}}");
+    assert!(serde_json::from_str::<thinkthen::AnyRow>(&with_kept(kept)).is_err());
+    assert!(audit(&manifest, &[with_kept(kept)], &[]).is_ok());
+    assert!(audit(&manifest, &[with_kept(!kept)], &[]).is_err());
 }
 
 #[test]
 fn explicit_candidate_map_grades_identity_without_matching_display_text() {
     let question = thinkthen::Find::new("Which line fits?").unwrap();
-    let engine = Settings::default()
-        .with_backend(BackendName::Stub)
-        .engine(|_| None)
-        .unwrap();
-    let sample = engine.run(&question, "same\nsame").unwrap();
-    let mut manifest = manifest();
-    manifest.question = question.into();
-    manifest.function = manifest.question.function();
-    manifest.question_identity = sample.source().question_identity().into();
-    let json = format!(
-        r#"{{"function":"find","position":1,"id":1,"source":{{"question_identity":"{}","backend":"stub","model":"{}"}},"status":"answered","answer":{{"text":"same","start":5,"end":9}},"probability":1.0}}"#,
-        manifest.question_identity, manifest.model
+    let sample = stub().run(&question, "same\nsame").unwrap();
+    let manifest = manifest_for(question, &thinkthen::AnyRow::Find(sample));
+    let line = row(
+        &manifest,
+        1,
+        "answered",
+        r#","answer":{"text":"same","start":5,"end":9},"probability":1.0"#,
     );
-    let row = decode_row(&json).unwrap();
-    let key = GoldCase {
-        case_id: RecordId::Integer(1),
-        question_identity: manifest.question_identity.clone(),
-        gold: Some(Gold::Candidate {
-            candidate_id: RecordId::String("second".into()),
-        }),
-        candidates: vec![
-            thinkthen::analysis::CandidateSpan {
-                id: RecordId::String("first".into()),
-                start: 0,
-                end: 4,
-            },
-            thinkthen::analysis::CandidateSpan {
-                id: RecordId::String("second".into()),
-                start: 5,
-                end: 9,
-            },
-        ],
-    };
+    let mut key = gold(&manifest, 1, json!({"candidate_id": "second"}));
+    key["candidates"] = json!([{"id": "first", "start": 0, "end": 4},
+        {"id": "second", "start": 5, "end": 9}]);
     let report = audit(
         &manifest,
-        [row.clone()],
-        [key.clone()],
-        AuditOptions::default(),
+        std::slice::from_ref(&line),
+        std::slice::from_ref(&key),
     )
     .unwrap();
-    assert_eq!(report.counts.correct, 1);
-    assert_eq!(report.bins[9].count, 1);
+    assert_eq!(report["counts"]["correct"], 1, "{report}");
+    assert_eq!(report["bins"][9]["count"], 1, "{report}");
     let mut ambiguous = key.clone();
-    ambiguous.candidates[1].start = ambiguous.candidates[0].start;
-    ambiguous.candidates[1].end = ambiguous.candidates[0].end;
-    assert!(
-        audit(
-            &manifest,
-            [row.clone()],
-            [ambiguous],
-            AuditOptions::default()
-        )
-        .is_err()
-    );
+    ambiguous["candidates"][1]["start"] = json!(0);
+    ambiguous["candidates"][1]["end"] = json!(4);
+    assert!(audit(&manifest, std::slice::from_ref(&line), &[ambiguous]).is_err());
     let mut duplicate = key;
-    duplicate.candidates.push(duplicate.candidates[0].clone());
-    assert!(audit(&manifest, [row], [duplicate], AuditOptions::default()).is_err());
-    let duplicate_field = json.replace("\"id\":1", "\"id\":2,\"id\":1");
-    assert!(decode_row(&duplicate_field).is_err());
+    let first = duplicate["candidates"][0].clone();
+    duplicate["candidates"].as_array_mut().unwrap().push(first);
+    assert!(audit(&manifest, std::slice::from_ref(&line), &[duplicate]).is_err());
+    let duplicate_field = line.replace("\"id\":1", "\"id\":2,\"id\":1");
+    assert!(audit(&manifest, &[duplicate_field], &[]).is_err());
 }
 
 #[test]
 fn choose_grades_only_labels_in_the_admitted_domain() {
     let question = thinkthen::Choose::with_strings("Which?", ["first", "second"]).unwrap();
-    let engine = Settings::default()
-        .with_backend(BackendName::Stub)
-        .engine(|_| None)
-        .unwrap();
-    let sample = engine.run(&question, "first").unwrap();
-    let mut manifest = manifest();
-    manifest.question = question.into();
-    manifest.function = manifest.question.function();
-    manifest.question_identity = sample.source().question_identity().into();
+    let sample = stub().run(&question, "first").unwrap();
     let mut value = serde_json::to_value(&sample).unwrap();
-    value["id"] = serde_json::json!(1);
-    value["answer"] = serde_json::json!("first");
-    value["probability"] = serde_json::json!(0.9);
-    let row = decode_row(&value.to_string()).unwrap();
-    let mut label = GoldCase {
-        case_id: RecordId::Integer(1),
-        question_identity: manifest.question_identity.clone(),
-        gold: Some(Gold::Choice("first".into())),
-        candidates: Vec::new(),
-    };
+    let manifest = manifest_for(question, &thinkthen::AnyRow::Choose(sample));
+    value["id"] = json!(1);
+    value["answer"] = json!("first");
+    value["probability"] = json!(0.9);
+    let line = value.to_string();
     let report = audit(
         &manifest,
-        [row.clone()],
-        [label.clone()],
-        AuditOptions::default(),
+        std::slice::from_ref(&line),
+        &[gold(&manifest, 1, json!("first"))],
     )
     .unwrap();
-    assert_eq!(report.counts.correct, 1);
-    assert_eq!(report.bins[9].observed_rate, Metric::Value(1.0));
-    assert!(matches!(report.auc, Metric::Unavailable { .. }));
-    label.gold = Some(Gold::Choice("not-an-option".into()));
-    assert!(audit(&manifest, [row], [label], AuditOptions::default()).is_err());
+    assert_eq!(report["counts"]["correct"], 1, "{report}");
+    assert_eq!(report["bins"][9]["observed_rate"], 1.0, "{report}");
+    assert!(unavailable(&report["auc"]), "{report}");
+    let outside = gold(&manifest, 1, json!("not-an-option"));
+    assert!(audit(&manifest, &[line], &[outside]).is_err());
 }

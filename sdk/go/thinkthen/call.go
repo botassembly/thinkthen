@@ -4,6 +4,7 @@ package thinkthen
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"iter"
 	"sync"
@@ -19,7 +20,11 @@ type Client struct {
 
 // New opens a client using cfg, with zero values selecting engine defaults.
 func New(cfg Config) (*Client, error) {
-	native, err := newNative(cfg)
+	options, err := json.Marshal(map[string]any{"settings": cfg.settings(), "language": "go", "offsets": "utf8"})
+	if err != nil {
+		return nil, layerError("usage.settings", "")
+	}
+	native, err := openClient(options)
 	if err != nil {
 		return nil, err
 	}
@@ -44,32 +49,57 @@ func (c *Client) Close() error {
 	}
 	return c.usageError
 }
-func (c *Client) open(ctx context.Context, q question) (nativeCall, error) {
+
+func closedError() error {
+	err := layerError("usage.closed", "")
+	if native, ok := err.(*Error); ok {
+		native.closed = true
+	}
+	return err
+}
+
+func (c *Client) open(ctx context.Context, request []byte) (nativeCall, error) {
 	if ctx == nil {
-		return nativeCall{}, &Error{code: CodeUsageArgument, message: "context must not be nil"}
+		return nativeCall{}, layerError("usage.argument", "")
 	}
 	if c == nil {
-		return nativeCall{}, &Error{code: CodeUsageClosed, message: "thinkthen: closed"}
+		return nativeCall{}, closedError()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.native == nil {
-		return nativeCall{}, &Error{code: CodeUsageClosed, message: "thinkthen: closed"}
+		return nativeCall{}, closedError()
 	}
-	return c.native.open(q)
+	return openCall(c.native, request)
 }
 
-// drive owns every native driving operation; the watcher only cancels.
-func drive[R any](c *Client, ctx context.Context, q question, input inputValue, convert func(wireRow) (R, error)) iter.Seq2[R, error] {
-	return func(yield func(R, error) bool) {
-		var zero R
-		if input.sequence == nil {
-			yield(zero, &Error{code: CodeUsageArgument, message: "input must be an iterator"})
+// Call runs any operation the library offers, from a request such as
+// map[string]any{"operation": "ask", "question": ..., "records": ...}, and yields
+// each result as the library's JSON. Records go in the request. Cancelling ctx
+// stops the call.
+func (c *Client) Call(ctx context.Context, request any) iter.Seq2[json.RawMessage, error] {
+	return func(yield func(json.RawMessage, error) bool) {
+		data, err := json.Marshal(request)
+		if err != nil {
+			yield(nil, layerError("usage.argument", ""))
 			return
 		}
-		native, err := c.open(ctx, q)
+		for result, err := range c.drive(ctx, data, nil, nil) {
+			if !yield(result, err) {
+				return
+			}
+		}
+	}
+}
+
+// drive owns every native driving operation; the watcher goroutine only cancels,
+// and it ends before the call is freed. Records come from input, already JSON.
+// After every read, a non-nil settled holds the call's settled count.
+func (c *Client) drive(ctx context.Context, request []byte, input iter.Seq[[]byte], settled *uint64) iter.Seq2[json.RawMessage, error] {
+	return func(yield func(json.RawMessage, error) bool) {
+		native, err := c.open(ctx, request)
 		if err != nil {
-			yield(zero, err)
+			yield(nil, err)
 			return
 		}
 		if ctx.Err() != nil {
@@ -86,34 +116,22 @@ func drive[R any](c *Client, ctx context.Context, q question, input inputValue, 
 			}
 		}()
 		defer func() { native.cancel(); close(done); <-joined; native.free() }()
-		next, stop := iter.Pull(input.sequence)
-		defer stop()
-		terminal := func(err error) {
-			if native, ok := err.(*Error); ok && native.code == CodeLocalCancelled && ctx.Err() != nil {
-				native.cause = ctx.Err()
-				if cause := context.Cause(ctx); cause != ctx.Err() {
-					native.cause = errors.Join(ctx.Err(), cause)
-				}
-			}
-			yield(zero, err)
+		next, stop := func() ([]byte, bool) { return nil, false }, func() {}
+		if input != nil {
+			next, stop = iter.Pull(input)
 		}
+		defer stop()
 		for {
-			row, ok, needsInput, err := native.next()
+			row, needsInput, err := native.next()
+			if settled != nil {
+				*settled = native.settled()
+			}
 			if err != nil {
-				terminal(err)
+				yield(nil, terminal(ctx, err))
 				return
 			}
-			if ok {
-				if row.function != uint32(q.function) {
-					terminal(abiError())
-					return
-				}
-				value, err := convert(row)
-				if err != nil {
-					terminal(err)
-					return
-				}
-				if !yield(value, nil) {
+			if row != nil {
+				if !yield(row, nil) {
 					return
 				}
 				continue
@@ -124,31 +142,25 @@ func drive[R any](c *Client, ctx context.Context, q question, input inputValue, 
 			record, more := next()
 			if ctx.Err() != nil {
 				native.cancel()
-				continue
-			}
-			if !more {
+			} else if !more {
 				native.end()
-				continue
-			}
-			if err = native.send(serialize(record)); err != nil {
-				terminal(err)
+			} else if err = native.send(record); err != nil {
+				yield(nil, err)
 				return
 			}
 		}
 	}
 }
-func single[R interface{ Err() error }](seq iter.Seq2[R, error]) (R, error) {
-	var result R
-	var failure error
-	for row, err := range seq {
-		if err != nil {
-			failure = err
-		} else {
-			result = row
-		}
+
+// terminal attaches the context's reason to a cancellation.
+func terminal(ctx context.Context, err error) error {
+	native, ok := err.(*Error)
+	if !ok || !errors.Is(err, ErrCancelled) || ctx.Err() == nil {
+		return err
 	}
-	if failure == nil {
-		failure = result.Err()
+	native.cause = ctx.Err()
+	if cause := context.Cause(ctx); cause != ctx.Err() {
+		native.cause = errors.Join(ctx.Err(), cause)
 	}
-	return result, failure
+	return native
 }

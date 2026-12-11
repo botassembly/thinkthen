@@ -3,7 +3,7 @@
 #define THINKTHEN_CPP_CODES_HPP
 #include <thinkthen.h>
 #include <cstdint>
-namespace thinkthen { inline namespace v0_2 {
+namespace thinkthen { inline namespace v0_3 {
 /// Stable error codes from the engine registry.
 enum class errc : std::int32_t {
     /** usage.threshold: A cut or band is out of range or not allowed for this function. */
@@ -32,7 +32,7 @@ enum class errc : std::int32_t {
     usage_abi = THINKTHEN_CODE_USAGE_ABI,
     /** usage.closed: The client or call was used after it was closed. */
     usage_closed = THINKTHEN_CODE_USAGE_CLOSED,
-    /** usage.function: This function does not fit the question's or value's function. */
+    /** usage.function: This function does not fit the question's or row's function. */
     usage_function = THINKTHEN_CODE_USAGE_FUNCTION,
     /** usage.record-kind: The record kind is unknown. */
     usage_record_kind = THINKTHEN_CODE_USAGE_RECORD_KIND,
@@ -50,6 +50,18 @@ enum class errc : std::int32_t {
     usage_output = THINKTHEN_CODE_USAGE_OUTPUT,
     /** usage.table: The table input file cannot be used as it is. */
     usage_table = THINKTHEN_CODE_USAGE_TABLE,
+    /** usage.experiment: The experiment file, or a file it names, is not valid. */
+    usage_experiment = THINKTHEN_CODE_USAGE_EXPERIMENT,
+    /** usage.held-out-spent: The experiment's held-out part was already scored; scoring again needs new reviewed records. */
+    usage_held_out_spent = THINKTHEN_CODE_USAGE_HELD_OUT_SPENT,
+    /** usage.saved-answers: An offline experiment lacks the saved answers or measured costs it needs; run it online. */
+    usage_saved_answers = THINKTHEN_CODE_USAGE_SAVED_ANSWERS,
+    /** usage.shell: The experiment's eval program was not allowed to run. */
+    usage_shell = THINKTHEN_CODE_USAGE_SHELL,
+    /** usage.price: A routing candidate has no configured price. */
+    usage_price = THINKTHEN_CODE_USAGE_PRICE,
+    /** usage.not-allowed: The client does not allow this operation, a program, or a backend other than its own. */
+    usage_not_allowed = THINKTHEN_CODE_USAGE_NOT_ALLOWED,
     /** record.json: The record is not valid JSON. A record error: that record's row fails and the call goes on. */
     record_json = THINKTHEN_CODE_RECORD_JSON,
     /** record.missing: The record is a missing value. A record error: that record's row fails and the call goes on. */
@@ -76,6 +88,8 @@ enum class errc : std::int32_t {
     local_accounting = THINKTHEN_CODE_LOCAL_ACCOUNTING,
     /** local.request-limit: The client request allowance is exhausted; no further request was sent. */
     local_request_limit = THINKTHEN_CODE_LOCAL_REQUEST_LIMIT,
+    /** local.eval: The experiment's eval program failed, ran past its time limit or printed something other than one JSON value. */
+    local_eval = THINKTHEN_CODE_LOCAL_EVAL,
     /** internal.bug: A bug in this library; please report it. */
     internal_bug = THINKTHEN_CODE_INTERNAL_BUG,
 };
@@ -104,6 +118,12 @@ inline bool known_code(std::int32_t value) noexcept {
         case THINKTHEN_CODE_USAGE_SHEET: return true;
         case THINKTHEN_CODE_USAGE_OUTPUT: return true;
         case THINKTHEN_CODE_USAGE_TABLE: return true;
+        case THINKTHEN_CODE_USAGE_EXPERIMENT: return true;
+        case THINKTHEN_CODE_USAGE_HELD_OUT_SPENT: return true;
+        case THINKTHEN_CODE_USAGE_SAVED_ANSWERS: return true;
+        case THINKTHEN_CODE_USAGE_SHELL: return true;
+        case THINKTHEN_CODE_USAGE_PRICE: return true;
+        case THINKTHEN_CODE_USAGE_NOT_ALLOWED: return true;
         case THINKTHEN_CODE_RECORD_JSON: return true;
         case THINKTHEN_CODE_RECORD_MISSING: return true;
         case THINKTHEN_CODE_RECORD_TOO_LARGE: return true;
@@ -117,6 +137,7 @@ inline bool known_code(std::int32_t value) noexcept {
         case THINKTHEN_CODE_LOCAL_TOOLBOX: return true;
         case THINKTHEN_CODE_LOCAL_ACCOUNTING: return true;
         case THINKTHEN_CODE_LOCAL_REQUEST_LIMIT: return true;
+        case THINKTHEN_CODE_LOCAL_EVAL: return true;
         case THINKTHEN_CODE_INTERNAL_BUG: return true;
         default: return false;
     }

@@ -2,6 +2,112 @@
 use super::*;
 use crate::questions::Filter;
 use crate::results::Outcome;
+/// Whether a filter keeps this row: only an answered yes.
+pub(crate) fn keeps(row: &AnyRow) -> bool {
+    matches!(row, AnyRow::Filter(row) if matches!(row.outcome(), Outcome::Answered { answer: true, .. }))
+}
+
+/// Filter's kept-only view over a call's rows: the kept rows, then, if any
+/// record failed, one error naming the failures. Every host that offers the
+/// view reads its rows through this one rule. [`KeptRows::and_failed`] also
+/// gives each failed row in its place.
+#[non_exhaustive]
+#[derive(Debug, Default)]
+pub struct KeptRows {
+    /// Whether a failed row is also given back where it falls in input order.
+    and_failed: bool,
+    failed: std::collections::VecDeque<AnyRow>,
+    first: Option<(Error, u64)>,
+    failures: usize,
+    total: u64,
+    finished: bool,
+    /// The positions of the kept row before the last one given back, and of that last one.
+    kept: (u64, u64),
+}
+impl KeptRows {
+    /// The view that also gives each failed row back in input order, so the
+    /// reader of a row knows every record below it had its row or was declined.
+    /// The failed rows are still held for the one error.
+    pub(crate) fn and_failed() -> Self {
+        Self {
+            and_failed: true,
+            ..Self::default()
+        }
+    }
+    /// Take one row of the call: the row back when the filter keeps it, or
+    /// `None` when it drops the row or only holds it as a failure.
+    pub fn accept(&mut self, row: AnyRow) -> Option<AnyRow> {
+        self.total = row.position();
+        if let Some(error) = row.failure() {
+            self.failures = self.failures.saturating_add(1);
+            if self.first.is_none() {
+                self.first = Some((error.clone(), row.position()));
+            }
+            let given = self.and_failed.then(|| row.clone());
+            self.failed.push_back(row);
+            given
+        } else if keeps(&row) {
+            self.kept = (self.kept.1, row.position());
+            Some(row)
+        } else {
+            None
+        }
+    }
+    /// Whether every row taken so far was given back or dropped: the view that
+    /// gives failed rows back always, the kept-only view until a record fails.
+    pub(crate) fn holds_no_row_back(&self) -> bool {
+        self.and_failed || self.failed.is_empty()
+    }
+    /// The positions of the records that failed since the kept row before the
+    /// one [`KeptRows::accept`] last gave back, in input order. Rows come in
+    /// input order, so every other position below that row was declined.
+    pub(crate) fn failed_before(&self) -> Vec<u64> {
+        if self.and_failed {
+            return Vec::new();
+        }
+        let mut positions: Vec<u64> = self
+            .failed
+            .iter()
+            .rev()
+            .map(AnyRow::position)
+            .take_while(|position| *position > self.kept.0)
+            .collect();
+        positions.reverse();
+        positions
+    }
+    /// End the view after the call's last row.
+    /// # Errors
+    /// The first time, returns the one error naming every failed record, if any
+    /// failed; later ends return nothing.
+    pub fn finish(&mut self) -> Result<(), Error> {
+        let first = if self.finished {
+            None
+        } else {
+            self.first.take()
+        };
+        self.finished = true;
+        match first {
+            Some((error, position)) => {
+                Err(error.records_failed(self.failures, self.total, position))
+            }
+            None => Ok(()),
+        }
+    }
+    /// Whether the view has ended.
+    #[must_use]
+    pub const fn finished(&self) -> bool {
+        self.finished
+    }
+    /// The failed rows still held, in input order.
+    pub fn failed(&self) -> impl Iterator<Item = &AnyRow> {
+        self.failed.iter()
+    }
+    /// Hand over the first failed row still held.
+    pub fn take_failed(&mut self) -> Option<AnyRow> {
+        self.failed.pop_front()
+    }
+}
+
 /// Only the items a filter keeps, in input order, from [`Engine::filter`].
 ///
 /// A single cut decides every successful record. All kept items arrive first;

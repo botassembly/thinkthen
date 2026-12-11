@@ -8,11 +8,11 @@ func selectAnnotation[A Annotation](a Annotations, name string) (A, error) {
 	var zero A
 	child, present := a.Get(name)
 	if !present {
-		return zero, &Error{code: CodeUsageName, message: "annotation entry not found: " + name}
+		return zero, siteError("usage.name", "form_name", name)
 	}
 	result, ok := child.(A)
 	if !ok {
-		return zero, &Error{code: CodeUsageFunction, message: "annotation entry has a different function: " + name}
+		return zero, siteError("usage.function", "form_function", name)
 	}
 	return result, nil
 }
@@ -28,8 +28,7 @@ func (a Annotations) Choose[C ~string](name string) (ChooseAnnotation[C], error)
 	if err != nil {
 		return ChooseAnnotation[C]{}, err
 	}
-	entry, err := typedEntry[C, LabelsDetail](original.row)
-	return ChooseAnnotation[C]{entry}, err
+	return ChooseAnnotation[C]{Entry[C, LabelsDetail]{original.row}}, nil
 }
 
 // Tag selects a tag child for tt.Answer.
@@ -38,8 +37,7 @@ func (a Annotations) Tag[C ~string](name string) (TagAnnotation[C], error) {
 	if err != nil {
 		return TagAnnotation[C]{}, err
 	}
-	entry, err := typedEntry[[]C, LabelsDetail](original.row)
-	return TagAnnotation[C]{entry}, err
+	return TagAnnotation[C]{Entry[[]C, LabelsDetail]{original.row}}, nil
 }
 
 // Score selects a score child for tt.Answer.

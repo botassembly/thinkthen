@@ -20,6 +20,7 @@ from urllib.parse import urlparse
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / 'scripts'))
 from release_downloads import fetch
+from release_metadata import version
 import release_installed_prepare
 import release_windows_r
 
@@ -160,8 +161,7 @@ class DownloadCache(unittest.TestCase):
         for name in ('scripts/jvm-prepare', 'scripts/release_downloads.py', 'sdk/java/pom.xml', 'sdk/kotlin/pom.xml'):
             (checkout / name).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(ROOT / name, checkout / name)
-        for name in ('scripts/jvm-generated', 'scripts/kotlin_compiler.py'):
-            (checkout / name).touch()
+        (checkout / 'scripts/kotlin_compiler.py').touch()
         (checkout / 'scripts/release-downloads.json').write_text(json.dumps(
             {url: digest for url in pins if url.endswith('/apache-maven-3.9.11-bin.tar.gz')}))
         tools = self.root / 'bin'
@@ -212,10 +212,10 @@ shutil.copy(os.environ['MAVEN_ARCHIVE'], target)
         self.assertFalse(list(self.root.glob('*.partial')))
 
     def test_windows_site_replay_uses_the_validated_final_installer_binary(self):
-        package = self.root / '0.2.0/windows-x86_64'
+        package = self.root / f'{version()}/windows-x86_64'
         package.mkdir(parents=True)
         import zipfile
-        with zipfile.ZipFile(package / 'thinkthen-0.2.0-windows-x86_64.zip', 'w') as archive:
+        with zipfile.ZipFile(package / f'thinkthen-{version()}-windows-x86_64.zip', 'w') as archive:
             archive.writestr('thinkthen.exe', b'final candidate executable')
         source = 'a' * 40
         def execute(*arguments):
@@ -225,7 +225,7 @@ shutil.copy(os.environ['MAVEN_ARCHIVE'], target)
             self.assertEqual(arguments[4:], ('--source', source, '--cache',
                 ROOT / 'site/examples/start/decide-branch-ps/replay-cache.json', '--evidence',
                 ROOT / 'target/windows-cli-diagnostics/site-example'))
-        with patch('release_workflow.version', return_value='0.2.0'), \
+        with patch('release_workflow.version', return_value=version()), \
              patch('release_workflow.validate') as validate, \
              patch('release_workflow.run', side_effect=execute) as run, \
              patch.object(sys, 'argv', ['release-installer-check', 'windows-x86_64', str(self.root), source, '--site-replay']):

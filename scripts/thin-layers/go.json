@@ -1,0 +1,41 @@
+{
+  "about": "What Go's layer may name, for scripts/thin-layer-check. Sources are the package's own files; its tests are outside the rules.",
+  "sources": ["sdk/go/thinkthen/*.go", "sdk/go/thinkthen/*.c", "sdk/go/thinkthen/*.h"],
+  "exclude": ["sdk/go/thinkthen/*_test.go"],
+  "native": {
+    "thinkthen_abi_version": "general: the loaded interface version",
+    "thinkthen_abi_compatible": "general: refuse a library of another major or an older minor",
+    "thinkthen_general_client_open": "general",
+    "thinkthen_client_free": "general",
+    "thinkthen_general_open": "general",
+    "thinkthen_general_send": "general",
+    "thinkthen_general_end_input": "general",
+    "thinkthen_general_next": "general",
+    "thinkthen_general_cancel": "general",
+    "thinkthen_general_free": "general",
+    "thinkthen_general_error": "general",
+    "thinkthen_general_settled": "general: free each held record the call has settled",
+    "thinkthen_general_row_string": "general: a row's text, as the core prints it",
+    "thinkthen_buffer_free": "general"
+  },
+  "layer_error_codes": {
+    "usage.settings": "asked of thinkthen_general_error for settings Go cannot write as JSON",
+    "usage.question": "asked of thinkthen_general_error for a question Go cannot write as JSON",
+    "usage.closed": "asked of thinkthen_general_error for a closed client",
+    "usage.argument": "asked of thinkthen_general_error for a nil context, a nil input or a request Go cannot write as JSON",
+    "usage.name": {
+      "reason": "asked of thinkthen_general_error, at the form_name site, for a name an answered form does not hold; a toolbox's missing name is the toolbox operation's own refusal",
+      "sites": ["form_name"]
+    },
+    "usage.function": {
+      "reason": "asked of thinkthen_general_error, at the form_function site, for a form entry read as another function; a toolbox entry of another function is the toolbox operation's own refusal",
+      "sites": ["form_function"]
+    },
+    "usage.record-kind": "asked of thinkthen_general_error for a collection given to a one-record call",
+    "usage.threshold": {
+      "reason": "asked of thinkthen_general_error, at the nonfinite_threshold site, for an infinite or NaN threshold, which Go's JSON writer cannot carry",
+      "sites": ["nonfinite_threshold"]
+    },
+    "local.io": "the library did not load, so it cannot word the error"
+  }
+}

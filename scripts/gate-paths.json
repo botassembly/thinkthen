@@ -1,0 +1,210 @@
+{
+  "about": "Which checks the every-ticket gate adds for a change, from the paths it changed against its merge base with main. A path runs every check of every rule that matches it; checks [] means only the cheap checks every run makes. A path no rule matches fails the gate. In a pattern, ** matches any characters including /, * and ? match within one folder name. scripts/interface-source-gate --release runs every check, at release only (sdlc/decisions/2026-12-04-test-what-you-change-full-check-at-release.md).",
+  "checks": {
+    "rust": "lint, the core-alone build, schema and header drift, the Rust tests with the compiled C programs, and the command-line, C, Rust and service examples",
+    "rust-lint": "Rust lint, for the Rust inside a language layer",
+    "python": "Python's check",
+    "go": "Go's check",
+    "jvm": "the one Java and Kotlin check, because Kotlin rides Java's internals",
+    "csharp": "C#'s check",
+    "ruby": "Ruby's check",
+    "swift": "Swift's check",
+    "r": "R's check",
+    "typescript": "TypeScript's check",
+    "c-sdk": "the C package's check",
+    "cpp-sdk": "the C++ package's check",
+    "zig": "Zig's check",
+    "sqlite": "the SQLite extension's check",
+    "postgres": "the PostgreSQL extension's check, on Linux",
+    "duckdb": "the DuckDB extension's check",
+    "gate-rule": "the path rule's own tests",
+    "source-checkers": "the test of how the Cargo checkers are prepared",
+    "site": "the site's check, scripts/site-check: it builds the site without the program, so it compiles no Rust"
+  },
+  "linuxRelease": {
+    "about": "The release check on the Linux build machine, as jobs that each fit in 60 minutes: scripts/interface-source-gate --linux-release JOB. Every check sits in exactly one job or in hosted: the languages the hosted release workflow builds and tests on Linux, and the site, which the hosted Pages workflow builds on Linux before it publishes. The Mac build machine's --release runs every check but the site's, whose full build and page-layout check are release commands of their own (AGENTS.md; tickets 0892, 0900).",
+    "jobs": {"rust": ["rust", "rust-lint", "gate-rule", "source-checkers"], "databases": ["sqlite", "postgres", "duckdb"]},
+    "hosted": ["python", "go", "jvm", "csharp", "ruby", "swift", "r", "typescript", "c-sdk", "cpp-sdk", "zig", "site"]
+  },
+  "handRun": {
+    "about": "Job scripts a person starts by hand through relay-job. Their own check runs them only with stand-in scripts, if at all, so the scripts they run need not carry that check; a document must name each (ticket 0906).",
+    "paths": ["site/scripts/source-job.sh", "site/scripts/prepare-packages.sh"]
+  },
+  "rules": [
+    {
+      "why": "Plans, tickets and decisions, which run nothing",
+      "paths": ["sdlc/**"],
+      "checks": []
+    },
+    {
+      "why": "The site and the guides its pages are written from",
+      "paths": ["site/**", "docs/surfaces/**", ".github/workflows/pages.yml", "scripts/site-check"],
+      "checks": ["site"]
+    },
+    {"why": "Run, sourced, read or imported by the site's scripts", "paths": ["scripts/build-folder-remove", "scripts/build_targets.py", "scripts/floors/Dockerfile", "scripts/floors/prepare-image", "scripts/jvm-env", "scripts/long_path_scratch.py", "scripts/native-build-env", "scripts/native-tools-env", "scripts/native_platform.py", "scripts/public_export_gate.py", "scripts/release-tools.json", "scripts/release_images.py", "scripts/release_metadata.py", "scripts/release_windows_cache.py", "scripts/runtime-floor-build", "scripts/runtime-floors.json", "scripts/runtime_floors.py", "scripts/sqlite-prepare", "scripts/tomllib.py", "scripts/windows_caller_process.py"], "checks": ["site"]},
+    {
+      "why": "Text, licences and repository settings; the cheap checks read them",
+      "paths": ["README.md", "AGENTS.md", "LICENSE", "licenses/**", "docs/resource-observations.md", ".gitignore", ".gitattributes", ".gitleaks.toml", ".dockerignore"],
+      "checks": []
+    },
+    {
+      "why": "Release workflows and installers; checked by the release run",
+      "paths": [".github/**", "install.sh", "install.ps1"],
+      "checks": []
+    },
+    {
+      "why": "The DuckDB community build inputs, which DuckDB's check builds from and scans",
+      "paths": [".gitmodules", "duckdb", "extension-ci-tools", "extension_config.cmake", "Makefile"],
+      "checks": ["duckdb"]
+    },
+    {
+      "why": "Fuzz targets are their own workspace, run by hand",
+      "paths": ["fuzz/**"],
+      "checks": []
+    },
+    {
+      "why": "The admission fuzz support and corpus, which a Rust test includes and replays",
+      "paths": ["fuzz/support/**", "fuzz/corpus/**"],
+      "checks": ["rust"]
+    },
+    {
+      "why": "The Rust core, its shared interface and the cases every layer shares",
+      "paths": ["crates/**", "Cargo.toml", "Cargo.lock", ".cargo/config.toml", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml", "schemas/**", "conformance/**", "construction/**", "quality/**"],
+      "checks": ["rust"]
+    },
+    {
+      "why": "Guides of the command line, Rust, the service and C, run by the Rust set",
+      "paths": ["docs/surfaces/bash.md", "docs/surfaces/rust.md", "docs/surfaces/service.md", "docs/surfaces/c.md"],
+      "checks": ["rust"]
+    },
+    {"why": "Python's layer and guides", "paths": ["sdk/python/**", "docs/surfaces/python.md", "docs/surfaces/pandas.md", "docs/surfaces/polars.md"], "checks": ["python"]},
+    {"why": "Go's layer and guide", "paths": ["sdk/go/**", "docs/surfaces/go.md"], "checks": ["go"]},
+    {"why": "Java and Kotlin, one check", "paths": ["sdk/java/**", "sdk/kotlin/**", "docs/surfaces/java.md", "docs/surfaces/kotlin.md"], "checks": ["jvm"]},
+    {"why": "C#'s layer and guide", "paths": ["sdk/csharp/**", "docs/surfaces/csharp.md"], "checks": ["csharp"]},
+    {"why": "Ruby's layer and guide", "paths": ["sdk/ruby/**", "docs/surfaces/ruby.md"], "checks": ["ruby"]},
+    {"why": "Swift's layer and guide", "paths": ["sdk/swift/**", "docs/surfaces/swift.md"], "checks": ["swift"]},
+    {"why": "R's layer, guide and thin-layer rules", "paths": ["sdk/r/**", "docs/surfaces/r.md", "scripts/thin-layers/r.json"], "checks": ["r"]},
+    {"why": "TypeScript's layer and guide", "paths": ["sdk/typescript/**", "docs/surfaces/typescript.md"], "checks": ["typescript"]},
+    {"why": "The C package and its guide", "paths": ["sdk/c/**", "docs/surfaces/c.md", "docs/surfaces/c-cpp.md"], "checks": ["c-sdk"]},
+    {"why": "The C++ package and its guide", "paths": ["sdk/cpp/**", "docs/surfaces/cpp.md", "docs/surfaces/c-cpp.md"], "checks": ["cpp-sdk"]},
+    {"why": "Zig's layer and guide", "paths": ["sdk/zig/**", "docs/surfaces/zig.md", "scripts/thin-layers/zig.json"], "checks": ["zig"]},
+    {"why": "The Rust inside Python, TypeScript and R is in the Cargo workspace", "paths": ["sdk/*/native/**"], "checks": ["rust-lint"]},
+    {"why": "The SQLite extension and its guide", "paths": ["extensions/sqlite/**", "extensions/rules.py", "docs/surfaces/sqlite.md"], "checks": ["sqlite"]},
+    {"why": "The PostgreSQL extension and its guide", "paths": ["extensions/postgres/**", "docs/surfaces/postgresql.md"], "checks": ["postgres"]},
+    {"why": "The DuckDB extension and the SQL guide it runs", "paths": ["databases/duckdb/**", "docs/surfaces/duckdb.md", "docs/surfaces/sql.md"], "checks": ["duckdb"]},
+    {"why": "Shared database test helpers", "paths": ["databases/*.py"], "checks": ["rust", "sqlite", "postgres", "duckdb"]},
+    {
+      "why": "Layer files the Rust set checks: the header drift check compares the generated contract files and reads the native module lists; the schema check runs Python's contract check; the C guide compiles a C test; the SQL bridge runs a DuckDB test",
+      "paths": ["sdk/java/library/src/main/java/dev/thinkthen/internal/Contract.java", "sdk/ruby/lib/thinkthen/contract.rb", "sdk/cpp/include/thinkthen/codes.hpp", "sdk/python/check_contract.py", "sdk/c/tests/ideal_rows.c", "databases/duckdb/tests/bridge.py"],
+      "checks": ["rust"]
+    },
+    {"why": "Swift's check lints this C test", "paths": ["sdk/c/tests/admission.py"], "checks": ["swift"]},
+    {"why": "The fixture the command-line guide's fitting examples read", "paths": ["site/examples/audit-fitting/**"], "checks": ["rust"]},
+    {"why": "Site pages a Rust test reads", "paths": ["site/src/content/docs/how-tos/improve-a-weak-question-with-side-questions.mdx", "site/src/content/docs/command-line/experiment-skill.mdx", "site/examples/side-questions-civic/**"], "checks": ["rust"]},
+    {"why": "Python's check runs the day-one documentation test, which reads these", "paths": ["README.md", "sdk/java/README.md", "sdk/kotlin/README.md", "docs/surfaces/bash.md"], "checks": ["python"]},
+    {"why": "The C package, which the C++ check builds on and Go's check installs", "paths": ["sdk/c/**"], "checks": ["cpp-sdk", "go"]},
+    {"why": "Go's check takes its Zig version from here", "paths": ["sdk/zig/build.zig.zon"], "checks": ["go"]},
+    {"why": "DuckDB's shared SQL cases and test files, which the SQLite and PostgreSQL checks import, run or compile", "paths": ["databases/duckdb/tests/migration_cases.py", "databases/duckdb/tests/admission_cases.py", "databases/duckdb/tests/ideal_guides.py", "databases/duckdb/tests/typed_api.py", "databases/duckdb/tests/cases.py", "databases/duckdb/tests/package-safety.py", "databases/duckdb/tests/routes.c"], "checks": ["sqlite", "postgres"]},
+    {"why": "The SQL function rules every database extension generates from", "paths": ["extensions/rules.py"], "checks": ["sqlite", "postgres", "duckdb"]},
+    {"why": "Schemas extensions/rules.py reads for every database's settings and arguments, and the row schema DuckDB's types and the shared migration cases read", "paths": ["schemas/client.schema.json", "schemas/request.schema.json", "schemas/row.schema.json"], "checks": ["sqlite", "postgres", "duckdb"]},
+    {"why": "The contract DuckDB's types and PostgreSQL's package and tests read", "paths": ["schemas/contract.json"], "checks": ["postgres", "duckdb"]},
+    {"why": "The contract the site check compares the error-code lists with, so a new code fails the ticket that adds it", "paths": ["schemas/contract.json"], "checks": ["site"]},
+    {"why": "The ABI version the SQLite and DuckDB check scripts read", "paths": ["schemas/abi.json"], "checks": ["sqlite", "duckdb"]},
+    {"why": "The general call's contract, which Python meets every ticket as the first layer on the general call; the other languages meet it at release", "paths": ["schemas/operations.json"], "checks": ["python"]},
+    {"why": "Go's tests read the functions Go binds from its thin-layer rules", "paths": ["scripts/thin-layers/go.json"], "checks": ["go"]},
+    {"why": "C's thin-layer rules name its typed set", "paths": ["scripts/thin-layers/c.json"], "checks": ["c-sdk"]},
+    {"why": "C++'s thin-layer rules name the functions its headers call; its ABI step reads them", "paths": ["scripts/thin-layers/cpp.json"], "checks": ["cpp-sdk"]},
+    {"why": "Ruby's tests read the functions Ruby binds from its thin-layer rules", "paths": ["scripts/thin-layers/ruby.json"], "checks": ["ruby"]},
+    {"why": "Swift's check reads the functions Swift binds from its thin-layer rules", "paths": ["scripts/thin-layers/swift.json"], "checks": ["swift"]},
+    {"why": "TypeScript's tests read the names its native module registers from its thin-layer rules", "paths": ["scripts/thin-layers/typescript.json"], "checks": ["typescript"]},
+    {"why": "Java's and Kotlin's thin-layer rules; the JVM's ABI cases read the functions Java binds from them", "paths": ["scripts/thin-layers/java.json", "scripts/thin-layers/kotlin.json"], "checks": ["jvm"]},
+    {"why": "C#'s thin-layer rules name the functions C# binds", "paths": ["scripts/thin-layers/csharp.json"], "checks": ["csharp"]},
+
+    {
+      "why": "The gate's own machinery and the cheap checks, which every run executes",
+      "paths": ["scripts/interface-source-gate", "scripts/build-folder-remove", "scripts/gate-report", "scripts/gate-stage", "scripts/test_home.py", "scripts/test-home-test", "scripts/native-tools-env", "scripts/words", "scripts/secrets", "scripts/notices", "scripts/release_metadata.py", "scripts/release-tools.json", "scripts/release-workflow-check", "scripts/rust-dependencies", "scripts/rust-advisories", "scripts/tomllib.py", "scripts/thin-layer-check", "scripts/thin-layers/**", "scripts/tracked-build-folders"],
+      "checks": []
+    },
+    {"why": "The path rule", "paths": ["scripts/gate-paths", "scripts/gate-paths.json", "scripts/gate-paths-test"], "checks": ["gate-rule"]},
+    {"why": "The Cargo checkers' preparation and its test", "paths": ["scripts/source_checkers.py", "scripts/source-checkers-test", "scripts/rust-dependencies", "scripts/rust-advisories"], "checks": ["source-checkers"]},
+    {"why": "Read or imported by the Cargo checkers' scripts", "paths": ["scripts/tomllib.py", "scripts/runtime_floors.py", "scripts/runtime-floors.json"], "checks": ["source-checkers"]},
+    {
+      "why": "Release, qualification, machine setup and hand-run tools; the release run checks them",
+      "paths": ["scripts/release*", "scripts/release/**", "scripts/qualification*", "scripts/installer*", "scripts/windows*", "scripts/long-path-scratch*", "scripts/long_path_scratch.py", "scripts/crate*", "scripts/registry-site-check", "scripts/source-install-check", "scripts/runtime-floor-check", "scripts/runtime_floor_macos.py", "scripts/floors/**", "scripts/build-machine", "scripts/build_machine.py", "scripts/build_targets.py", "scripts/native-producer", "scripts/native_producer.py", "scripts/native-test-assets", "scripts/native_test_identity.py", "scripts/linux-store-trust-check", "scripts/public-export*", "scripts/public_export_gate.py", "scripts/fixture-routing-check", "scripts/leak-check", "scripts/unreached", "scripts/test_control.py", "scripts/production_native.py", "scripts/library_trace.py"],
+      "checks": []
+    },
+    {
+      "why": "The Rust set's own scripts",
+      "paths": ["scripts/core-check", "scripts/bindings-schema", "scripts/contract-schema-check", "scripts/contract-version-check", "scripts/contract-regenerate", "scripts/construction-check", "scripts/contract-doc-check", "scripts/header_contract.py", "scripts/c-gate", "scripts/c-guide-examples", "scripts/c_guide_examples.py", "scripts/bash-guide", "scripts/bash_guide_examples.py", "scripts/rust-guide-examples", "scripts/rust_guide_examples.py", "scripts/rust_guide_support.py", "scripts/service-guide-examples", "scripts/service_guide_examples.py", "scripts/service-guide-consumer.rs", "scripts/sql-bridge-gate", "scripts/live", "scripts/quality"],
+      "checks": ["rust"]
+    },
+    {"why": "The header drift check, used by the C build and three packages", "paths": ["scripts/header-contract-check"], "checks": ["rust", "c-sdk", "cpp-sdk", "duckdb", "go"]},
+    {
+      "why": "The guide runner and its shared helper, used by every surface",
+      "paths": ["scripts/guide-examples", "scripts/guide_examples.py"],
+      "checks": ["rust", "python", "go", "jvm", "csharp", "ruby", "swift", "r", "typescript", "c-sdk", "cpp-sdk", "zig", "sqlite", "postgres", "duckdb"]
+    },
+    {
+      "why": "Native fixtures and tools the gate prepares for every language but Python",
+      "paths": ["scripts/native-fixtures", "scripts/abi-minor-check", "scripts/native-row-cleanup.c", "scripts/source-linux-tools", "scripts/native_platform.py", "scripts/native-prepare", "scripts/native-build-env", "scripts/native-frameworks", "scripts/runtime-floor-build", "scripts/runtime_floors.py", "scripts/runtime-floors.json"],
+      "checks": ["go", "jvm", "csharp", "ruby", "swift", "r", "typescript", "c-sdk", "cpp-sdk", "zig", "sqlite", "postgres", "duckdb"]
+    },
+    {"why": "Python's scripts", "paths": ["scripts/python-*", "scripts/python_checkers.py", "scripts/python_guide_examples.py", "scripts/pandas_guide_examples.py", "scripts/polars_guide_examples.py", "scripts/release_host_tools.py", "scripts/release/python.py"], "checks": ["python"]},
+    {"why": "Used by Python's and the JVM's checks", "paths": ["scripts/python_guide_examples.py", "scripts/day-one-docs-test"], "checks": ["python", "jvm"]},
+    {"why": "Writes the README of each package whose README is its guide and a tail", "paths": ["scripts/package_readme.py"], "checks": ["rust", "python", "go", "jvm", "csharp", "swift", "typescript", "ruby", "r", "c-sdk", "cpp-sdk", "zig", "sqlite", "postgres", "duckdb"]},
+    {"why": "Used by Python's and TypeScript's checks", "paths": ["scripts/module-abi-fixtures"], "checks": ["python", "typescript"]},
+    {"why": "Go's scripts", "paths": ["scripts/go-*", "scripts/go_guide_examples.py", "scripts/release_go.py", "scripts/release_host_tools.py", "scripts/package_inventory.py"], "checks": ["go"]},
+    {"why": "Used by Go's and Zig's checks", "paths": ["scripts/zig-env"], "checks": ["go", "zig"]},
+    {"why": "README examples of C and Go", "paths": ["scripts/readme-example"], "checks": ["c-sdk", "go"]},
+    {"why": "Java and Kotlin scripts", "paths": ["scripts/jvm-*", "scripts/jvm_repository.py", "scripts/java-*", "scripts/kotlin-*", "scripts/kotlin_compiler.py", "scripts/guide_java.py", "scripts/guide_kotlin.py", "scripts/release_downloads.py"], "checks": ["jvm"]},
+    {"why": "README examples of Java and Ruby", "paths": ["scripts/sdk-readme-examples"], "checks": ["jvm", "ruby"]},
+    {"why": "Native library lookup, shared by Go, Java and C#", "paths": ["scripts/native-lookup-check"], "checks": ["go", "jvm", "csharp"]},
+    {"why": "Loader cache check, shared by Go and Java", "paths": ["scripts/loader-cache-check"], "checks": ["go", "jvm"]},
+    {"why": "Loader failure check, shared by C, C#, Java, Ruby and Swift", "paths": ["scripts/loader-failure-check"], "checks": ["c-sdk", "csharp", "jvm", "ruby", "swift"]},
+    {"why": "C#'s scripts", "paths": ["scripts/csharp-*", "scripts/csharp_*.py", "scripts/guide_csharp.py"], "checks": ["csharp"]},
+    {"why": "Ruby's scripts", "paths": ["scripts/ruby-*", "scripts/ruby_guide_examples.py"], "checks": ["ruby"]},
+    {"why": "Swift's scripts, and the Linux runner Swift's check uses", "paths": ["scripts/swift-*", "scripts/swift_guide_examples.py", "scripts/linux-binding-gate", "scripts/release/filter_contract.py"], "checks": ["swift"]},
+    {"why": "Used by Swift's and TypeScript's thread checks", "paths": ["scripts/tests/thread-start-audit.c"], "checks": ["swift", "typescript"]},
+    {"why": "R's scripts", "paths": ["scripts/r-gate", "scripts/r-package", "scripts/r_guide_examples.py"], "checks": ["r"]},
+    {"why": "Package profile, shared by the C, C++ and R packages", "paths": ["scripts/package-profile"], "checks": ["c-sdk", "cpp-sdk", "r"]},
+    {"why": "TypeScript's scripts", "paths": ["scripts/typescript-*", "scripts/typescript_guide_examples.py"], "checks": ["typescript"]},
+    {"why": "The C package's scripts", "paths": ["scripts/c-sdk-gate", "scripts/c-doc-examples"], "checks": ["c-sdk"]},
+    {"why": "The C package, which the C++ package builds on", "paths": ["scripts/c-package"], "checks": ["c-sdk", "cpp-sdk"]},
+    {"why": "The C++ package's scripts", "paths": ["scripts/cpp-*", "scripts/cpp_guide_examples.py"], "checks": ["cpp-sdk"]},
+    {"why": "Zig's scripts", "paths": ["scripts/zig-*", "scripts/zig_guide_examples.py"], "checks": ["zig"]},
+    {"why": "The SQLite extension's scripts", "paths": ["scripts/sqlite-*", "scripts/sqlite_guide_examples.py"], "checks": ["sqlite"]},
+    {"why": "The PostgreSQL extension's scripts", "paths": ["scripts/postgres-*", "scripts/postgres_guide_examples.py"], "checks": ["postgres"]},
+    {"why": "The DuckDB extension's scripts", "paths": ["scripts/duckdb-*", "scripts/duckdb_*.py"], "checks": ["duckdb"]},
+    {"why": "Image builds the DuckDB and PostgreSQL packages use", "paths": ["scripts/release_images.py"], "checks": ["duckdb", "postgres"]},
+
+    {"why": "Shared helpers that most checks run, read or import, so a change runs every check", "paths": ["scripts/build_targets.py", "scripts/floors/Dockerfile", "scripts/floors/prepare-image", "scripts/header_contract.py", "scripts/jvm-env", "scripts/native-prepare", "scripts/native-tools-env", "scripts/native_producer.py", "scripts/package_inventory.py", "scripts/production_native.py", "scripts/release_images.py", "scripts/release_notice_check.py", "scripts/tomllib.py"], "checks": ["rust", "python", "go", "jvm", "csharp", "ruby", "swift", "r", "typescript", "c-sdk", "cpp-sdk", "zig", "sqlite", "postgres", "duckdb"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/release-tools.json", "scripts/release_metadata.py", "scripts/sqlite-prepare"], "checks": ["rust", "python", "go", "jvm", "csharp", "swift", "r", "typescript", "duckdb"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/bash_guide_examples.py"], "checks": ["python", "go", "jvm", "csharp", "swift", "typescript", "c-sdk", "cpp-sdk"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/release_downloads.py"], "checks": ["rust", "python", "go", "csharp", "swift", "typescript", "postgres", "duckdb"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/test_control.py"], "checks": ["rust", "python", "swift", "r", "zig", "sqlite", "postgres", "duckdb"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/release_notices.py"], "checks": ["rust", "python", "go", "jvm", "csharp", "swift", "r", "typescript", "zig", "duckdb", "site"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/csharp_dependencies.py", "scripts/duckdb_release.py", "scripts/floors/prepare-swift", "scripts/long_path_scratch.py", "scripts/notices", "scripts/r-package", "scripts/release-candidate", "scripts/release-check", "scripts/release-downloads.json", "scripts/release-python-hashes.json", "scripts/release-windows-prepare", "scripts/release/node.mjs", "scripts/release_crates.py", "scripts/release_home.py", "scripts/release_install.py", "scripts/release_installed_prepare.py", "scripts/release_jvm_notices.py", "scripts/release_native.py", "scripts/release_notice_packages.py", "scripts/release_prepare_common.py", "scripts/release_python_dependencies.py", "scripts/release_r_dependencies.py", "scripts/release_readme.py", "scripts/release_records.py", "scripts/release_registry.py", "scripts/release_registry_check.py", "scripts/release_registry_prepare.py", "scripts/release_retry.py", "scripts/release_rust.py", "scripts/release_sites.py", "scripts/release_source.py", "scripts/release_upload.py", "scripts/release_wheel.py", "scripts/release_windows.py", "scripts/release_windows_cache.py", "scripts/release_windows_check.py", "scripts/release_windows_frames.py", "scripts/release_windows_host.py", "scripts/release_windows_native.py", "scripts/release_windows_r.py", "scripts/release_windows_sdks.py", "scripts/release_workflow.py", "scripts/release_workflow_prepare.py", "scripts/windows_caller_process.py"], "checks": ["rust", "python", "go", "jvm", "swift", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/loader-failure-check"], "checks": ["rust", "python", "go", "r", "typescript", "cpp-sdk"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/module-abi-fixtures"], "checks": ["rust", "go", "jvm", "swift", "r"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/pandas_guide_examples.py", "scripts/polars_guide_examples.py", "scripts/python_checkers.py", "scripts/python-guide-examples", "scripts/release/python.py"], "checks": ["rust", "go", "jvm", "swift", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/typescript-prepare"], "checks": ["rust", "python", "go", "jvm", "swift"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/swift-consumer-stage"], "checks": ["rust", "python", "go", "jvm", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/jvm_repository.py"], "checks": ["rust", "python", "go", "swift", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/go-build", "scripts/release_go.py"], "checks": ["rust", "python", "jvm", "swift", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/native-lookup-check"], "checks": ["rust", "python", "ruby", "swift", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/python_guide_examples.py"], "checks": ["rust", "go", "swift", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/release_host_tools.py"], "checks": ["rust", "jvm", "swift", "typescript"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/header-contract-check"], "checks": ["swift", "sqlite", "postgres"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/rust_guide_support.py"], "checks": ["c-sdk", "cpp-sdk"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/words"], "checks": ["go", "jvm"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/release/ruby.rb"], "checks": ["ruby", "swift"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/native-build-env", "scripts/native-frameworks", "scripts/native_platform.py", "scripts/runtime-floor-build", "scripts/runtime-floors.json", "scripts/runtime_floors.py"], "checks": ["rust", "python"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/c-gate"], "checks": ["swift", "duckdb"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/native-test-assets", "scripts/native_test_identity.py"], "checks": ["swift", "postgres"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/c_guide_examples.py"], "checks": ["c-sdk"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/ruby_guide_examples.py"], "checks": ["jvm"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/kotlin_compiler.py"], "checks": ["ruby"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/duckdb_ideal_guide.py"], "checks": ["sqlite"]},
+    {"why": "Run, read or imported by the scripts of these checks", "paths": ["scripts/bindings-schema", "scripts/construction-check", "scripts/gate-report", "scripts/release/swift.py", "scripts/release/zig.py", "scripts/source-install-check"], "checks": ["swift"]}
+  ]
+}

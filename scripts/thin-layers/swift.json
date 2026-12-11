@@ -1,0 +1,56 @@
+{
+  "about": "What Swift's layer may name, for scripts/thin-layer-check. Sources are the package's own files; its tests are outside the rules.",
+  "sources": [
+    "sdk/swift/Package.swift",
+    "sdk/swift/Sources/ThinkThen/*.swift"
+  ],
+  "exclude": [],
+  "native": {
+    "thinkthen_abi_version": "general: the loaded interface version",
+    "thinkthen_abi_compatible": "general: refuse a library of another major or an older minor",
+    "thinkthen_general_client_open": "general",
+    "thinkthen_client_free": "general",
+    "thinkthen_general_open": "general",
+    "thinkthen_general_send": "general",
+    "thinkthen_general_end_input": "general",
+    "thinkthen_general_next": "general",
+    "thinkthen_general_cancel": "general",
+    "thinkthen_general_free": "general",
+    "thinkthen_general_error": "general",
+    "thinkthen_general_settled": "general: free each held record the call has settled",
+    "thinkthen_general_row_string": "general: a row's text, as the core prints it",
+    "thinkthen_buffer_free": "general"
+  },
+  "layer_error_codes": {
+    "local.io": "worded here for a library that cannot be found or opened, before the core is loaded to word it, and for a toolbox file Swift cannot read or write",
+    "usage.abi": "for a library thinkthen_abi_compatible refuses, with the header's message, and worded here for one missing a general function, which the layer must not call",
+    "internal.bug": "worded here for a result Swift cannot read, which only a fault in ThinkThen gives",
+    "usage.argument": "asked of thinkthen_general_error, whose message is a supported argument value, for a stream read twice or by two tasks at once, a request Swift cannot write as JSON, a value Record.encoding cannot encode, saved names Swift would merge, and a saved question of another function given to a call",
+    "usage.question": {
+      "reason": "asked of thinkthen_general_error, whose message is a JSON-representable question object, for a question Swift cannot write as JSON or saved question text that is not JSON; and with a site, worded as the core's enum checks, for a form entry whose saved words are not the enum's cases in order, or an answer word outside the enum",
+      "sites": [
+        "answer_label",
+        "saved_domain"
+      ]
+    },
+    "usage.name": {
+      "reason": "asked of thinkthen_general_error with a site, worded as the core's form lookup, for a form entry name the answer does not hold; a toolbox name is refused by the toolbox operation's select",
+      "sites": [
+        "form_name"
+      ]
+    },
+    "usage.function": {
+      "reason": "asked of thinkthen_general_error with a site, worded as the core's form lookup, for a form entry of another function; a toolbox entry is refused by the toolbox operation's select",
+      "sites": [
+        "form_function"
+      ]
+    },
+    "usage.record-kind": "asked of thinkthen_general_error for an array given to a one-record call",
+    "usage.threshold": {
+      "reason": "asked of thinkthen_general_error, at the nonfinite_threshold site, for an infinite or NaN threshold, which Swift's JSON encoder cannot carry",
+      "sites": [
+        "nonfinite_threshold"
+      ]
+    }
+  }
+}

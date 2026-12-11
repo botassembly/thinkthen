@@ -6,6 +6,40 @@ pub mod loopback;
 mod support;
 
 #[test]
+fn verbose_reports_the_failed_attempt_and_elapsed_time_on_stderr() {
+    let (server, _, _) = loopback::Loopback::holding(loopback::HeldReply::Close).unwrap();
+    let input = tempfile::tempdir().unwrap();
+    let path = input.path().join("record.txt");
+    std::fs::write(&path, "evidence").unwrap();
+    let run = |verbosity: &[&str]| {
+        support::command()
+            .args(["decide", "Ready?", "--json"])
+            .args(verbosity)
+            .env("THINKTHEN_BASE_URL", server.base())
+            .env("THINKTHEN_API_KEY", loopback::KEY)
+            .stdin(std::fs::File::open(&path).unwrap())
+            .output()
+            .unwrap()
+    };
+    let normal = run(&[]);
+    let verbose = run(&["--verbose"]);
+    assert_eq!(normal.status.code(), Some(6));
+    assert_eq!(verbose.status.code(), Some(6));
+    assert_eq!(verbose.stdout, normal.stdout);
+    assert_eq!(server.count(), 2);
+    assert!(!String::from_utf8_lossy(&normal.stderr).contains("attempt "));
+    let stderr = String::from_utf8_lossy(&verbose.stderr);
+    assert!(!stderr.contains(loopback::KEY));
+    let (elapsed, diagnostic) = stderr
+        .lines()
+        .find_map(|line| line.strip_prefix("thinkthen: attempt 1 after "))
+        .and_then(|line| line.split_once(" ms: "))
+        .unwrap_or_else(|| panic!("{stderr}"));
+    assert!(elapsed.parse::<u128>().is_ok(), "{stderr}");
+    assert!(diagnostic.starts_with("backend.transport: "), "{stderr}");
+}
+
+#[test]
 fn rejected_key_stops_a_thousand_record_call() {
     let server = loopback::Loopback::start(|_| {
         loopback::Reply::json(401, &serde_json::json!({"error":loopback::KEY}))

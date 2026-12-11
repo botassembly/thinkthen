@@ -1,6 +1,7 @@
 //! One private host driver reserves input and waits on the shared queue signal.
 use super::signal::Signal;
 use super::*;
+#[cfg(any(feature = "layer", feature = "command"))]
 use std::time::Duration;
 /// Native driver event; record failures remain ordinary rows.
 #[non_exhaustive]
@@ -25,6 +26,8 @@ pub(crate) struct Driver {
     rows: AnyRows,
     signal: Arc<Signal>,
     waiting: bool,
+    #[cfg(feature = "command")]
+    capture: Option<Box<crate::analysis::capture::RunCapture>>,
 }
 impl Driver {
     /// Admit and open a dynamic call without creating another producer.
@@ -35,7 +38,15 @@ impl Driver {
         request: &Request,
         offsets: OffsetUnit,
     ) -> Result<Self, Error> {
-        Ok(Self::from_call(engine.open_request(request, offsets)?))
+        let call = engine.open_any(
+            request.question().clone(),
+            request.name().map(str::to_owned),
+            request.initial_records(),
+            offsets,
+            InputKind::Asked,
+            HOST_INPUT,
+        )?;
+        Ok(Self::from_call(call))
     }
     /// Open a finite source whose host sends records while draining results.
     /// Host work between sends does not end its pending batch.
@@ -48,21 +59,21 @@ impl Driver {
         let call = engine.open_any(
             request.question().clone(),
             request.name().map(str::to_owned),
-            request.records().iter().map(Record::json).collect(),
+            request.initial_records(),
             offsets,
             InputKind::Finite,
             HOST_INPUT,
         )?;
         Ok(Self::from_call(call))
     }
-    #[cfg(feature = "native")]
+    #[cfg(feature = "layer")]
     pub(crate) fn open_records(
         engine: &Engine,
         request: &Request,
         records: Vec<Record>,
         offsets: OffsetUnit,
     ) -> Result<Self, Error> {
-        if !request.records().is_empty() {
+        if request.has_initial_records() {
             return Err(abi_error());
         }
         let call = engine.open_any(
@@ -86,8 +97,36 @@ impl Driver {
             rows,
             signal,
             waiting: false,
+            #[cfg(feature = "command")]
+            capture: None,
         }
     }
+    #[cfg(feature = "command")]
+    pub(crate) fn capture_run(
+        &mut self,
+        output: Option<crate::analysis::capture::RunOutput>,
+        engine: &Engine,
+        request: &Request,
+        representation: impl FnOnce() -> String,
+    ) -> Result<(), Error> {
+        self.capture = output
+            .map(|output| {
+                output
+                    .start(engine, request, representation())
+                    .map(Box::new)
+            })
+            .transpose()?;
+        Ok(())
+    }
+
+    #[cfg(feature = "command")]
+    pub(crate) fn save_run(&mut self, cancel: &Cancel) -> Result<(), Error> {
+        if let Some(capture) = self.capture.take() {
+            capture.finish(cancel)?;
+        }
+        Ok(())
+    }
+
     /// Transfer a record into the slot reserved by NeedsInput.
     /// # Errors
     /// Returns usage.abi for a driver protocol error. A concurrently stopped
@@ -97,6 +136,11 @@ impl Driver {
             return Err(abi_error());
         }
         self.waiting = false;
+        #[cfg(feature = "command")]
+        let record = match &mut self.capture {
+            Some(capture) => capture.record(record)?,
+            None => record,
+        };
         self.sender.0.queue.send_reserved(record)
     }
     /// Close input without waiting for any output or worker.
@@ -104,19 +148,17 @@ impl Driver {
         self.waiting = false;
         self.sender.close();
     }
-    /// Request cancellation from the owning host.
-    pub(crate) fn cancel(&self) {
-        self.rows.cancel();
-    }
     /// Retain the token for a host's concurrent cancellation entry point.
     #[must_use]
-    #[cfg(feature = "native")]
     pub(crate) fn cancellation(&self) -> Cancel {
         self.rows.cancel.clone()
     }
-    #[cfg(feature = "native")]
-    pub(super) fn events(&self) -> Arc<Signal> {
-        self.signal.clone()
+    /// Whether the host cancelled the call before it ended. A call that stops
+    /// itself after an error still holds that error for the reader.
+    pub(crate) fn cancelled(&self) -> bool {
+        self.rows.state.terminal().is_none()
+            && self.rows.cancel.is_cancelled()
+            && !self.rows.output.holds(Result::is_err)
     }
     fn ready(&mut self) -> Result<Option<Event>, Error> {
         if let Some(terminal) = self.rows.state.terminal() {
@@ -153,6 +195,7 @@ impl Driver {
     /// Wait at most timeout for a driver event on the calling host thread.
     /// # Errors
     /// Yields only call-level errors; record failures are Row events.
+    #[cfg(any(feature = "layer", feature = "command"))]
     pub(crate) fn poll(&mut self, timeout: Duration) -> Result<Option<Event>, Error> {
         let version = self.signal.version();
         if let Some(event) = self.ready()? {

@@ -1,13 +1,13 @@
 #!/bin/sh
 # Stage the language packages and database extensions the site's examples load.
-# Run through pm job from the source tree. Everything lands in target/site-packages.
+# Run through relay-job from the source tree. Everything lands in target/site-packages.
 # Shared native inputs use the ordinary development profile from this same tree.
 # Prepare the pinned DuckDB prerequisites with scripts/duckdb-prepare first.
 #
 #   cargo fetch --locked               # every crate of the workspace lock, for the R package
 #
 # Host tools: python3, ruby with the ffi gem, go, cc, c++, cmake, patchelf, pkg-config,
-# node, sqlite3 with libsqlite3 and libjansson headers, Maven, the .NET 10 SDK, and R 4.2.0 or
+# node, sqlite3 with libsqlite3 headers, Maven, the .NET 10 SDK, and R 4.2.0 or
 # later with jsonlite, vctrs, rlang, cli and tibble, and PostgreSQL 18 with its server headers
 # (on Ubuntu, postgresql-18 and postgresql-server-dev-18 from apt.postgresql.org; set PG_CONFIG
 # when the PostgreSQL 18 pg_config is not /usr/lib/postgresql/18/bin/pg_config). In $THINKTHEN_BUILD_TOOLS (default
@@ -77,7 +77,6 @@ if [ "${1:-}" = --check ]; then
     "$tools/swift/6.3.2-ubuntu22.04/usr/bin/swift" --version || status=1
     "$out/postgres/runtime/bin/pg_config" --version || status=1
     R --version || status=1
-    pkg-config --exists jansson || status=1
     python3 scripts/release_images.py floor || status=1
     python3 scripts/release_images.py swift || status=1
     uv python find --offline 3.10 || status=1
@@ -212,7 +211,7 @@ THINKTHEN_DUCKDB_DEPS=$deps THINKTHEN_SQL_ARCHIVE=$native/libthinkthen_ffi.a \
 cp "$deps/cli/duckdb" "$out/bin/duckdb"
 cp "$THINKTHEN_RUNTIME_PREFIX/bin/sqlite3" "$out/bin/"
 
-# SQLite: the extension compiled against the host's SQLite headers and jansson.
+# SQLite: the extension compiled against the host's SQLite headers.
 rm -rf "$out/sqlite"
 mkdir -p "$out/sqlite"
 stage_sqlite "$out/sqlite"
@@ -238,7 +237,6 @@ mkdir -p "$out/jvm/lib" "$scratch/kotlinc"
 cp -R sdk/java "$scratch/java"
 cp -R sdk/kotlin "$scratch/kotlin"
 rm -rf "$scratch/java/library/target" "$scratch/kotlin/target"
-python3 -B scripts/jvm-generated "$scratch/java"
 mkdir -p "$scratch/java/library/target/classes/io/thinkthen/native/linux-amd64"
 cp "$native/libthinkthen_ffi.so" "$scratch/java/library/target/classes/io/thinkthen/native/linux-amd64/"
 m2=$root/target/site-m2

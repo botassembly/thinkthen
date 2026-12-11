@@ -30,6 +30,10 @@ No: the message asks about a delivery, so `--check` exits 1. The answer still pr
 
 A failed line wins over every `--check` answer, so 6 beats 0, 1 and 3.
 
+Here `head` keeps the first answer and closes the pipe, so the next answer has nowhere to go and the pipeline ends with 141 under `set -o pipefail`:
+
+<Example id="exit-pipe" />
+
 ## Which functions take `--check`
 
 | Function | 0 | 1 | 3 |

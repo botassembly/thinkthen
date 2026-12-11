@@ -6,12 +6,17 @@ import { functions } from './function-surfaces.mjs';
 import { sections } from './help.mjs';
 import { inlineCode } from './examples.mjs';
 
+// The fixed row a build without the program shows in place of the program's help.
+const leftOut = (command) => [{ option: '--help', origin: 'Command option', variable: 'none',
+  description: `This build left out the program's help; run ${product.binary} ${command} --help.` }];
+
 const cache = new Map();
 export function functionOptions(name, scope = 'function') {
   if (!['function', 'command'].includes(scope)) throw new Error(`Unknown help scope: ${scope}`);
   const complete = scope === 'command';
   if (!complete && !functions.includes(name)) throw new Error(`Unknown function options: ${name}`);
   const key = `${scope}:${name}`;
+  if (product.withoutProgram) return leftOut(name);
   if (!cache.has(key)) {
     const help = (...args) => sections(execFileSync(path.resolve(product.binDir, product.binary), args, {
       encoding: 'utf8', timeout: 30000, env: { ...process.env, NO_COLOR: '1', COLUMNS: '200' },
@@ -41,6 +46,7 @@ export function functionOptionsMarkdown(name, scope = 'function') {
 // The Options reference lists only arguments/options admitted by every function.
 let shared;
 export function sharedOptions() {
+  if (product.withoutProgram) return leftOut('COMMAND');
   if (!shared) {
     const commands = functions.map((name) => sections(execFileSync(path.resolve(product.binDir, product.binary), [name, '--help'], {
       encoding: 'utf8', timeout: 30000, env: { ...process.env, NO_COLOR: '1', COLUMNS: '200' },

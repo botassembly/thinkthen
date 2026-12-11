@@ -8,7 +8,7 @@
 #include <concepts>
 #include <set>
 #include <utility>
-namespace thinkthen { inline namespace v0_2 {
+namespace thinkthen { inline namespace v0_3 {
 /// The ten judgment functions.
 enum class function : std::uint32_t {
     /// decide: Answer yes or no.
@@ -76,6 +76,13 @@ protected:
     void complete() { auto admitted = clone(value_.get()); value_ = {admitted.release(), thinkthen_question_free}; }
     template<class F> void add(const std::vector<std::string>& values, F setter) {
         for (const auto& value : values) invoke(setter, const_cast<thinkthen_question*>(value_.get()), bytes(value), value.size());
+    }
+    // Sets the whole word list in one call; an empty list is left for completion to refuse.
+    template<class F> void set_words(const std::vector<std::string>& values, F setter) {
+        if (values.empty()) return;
+        std::vector<const char*> pointers;
+        for (const auto& value : values) pointers.push_back(value.c_str());
+        invoke(setter, const_cast<thinkthen_question*>(value_.get()), pointers.data(), pointers.size());
     }
     thinkthen_question* building() { return const_cast<thinkthen_question*>(value_.get()); }
 public:
@@ -148,14 +155,14 @@ template<class E> void expect_words(const thinkthen_question* question) {
 template<class E> requires std::is_enum_v<E>
 [[nodiscard]] std::string_view word(E member) {
     for (const auto& entry : words<E>) if (entry.first == member) return entry.second;
-    throw error(errc::usage_question, "the enum member has no supplied word");
+    throw usage_error(error(errc::usage_question, "the enum member has no supplied word"));
 }
 namespace detail {
 template<class E> E member(std::string_view text) {
     if constexpr (std::same_as<E, std::string>) return std::string(text);
     else {
         for (const auto& entry : words<E>) if (entry.second == text) return entry.first;
-        throw error(errc::usage_question, "the answer word is not in the requested enum");
+        layer_refusal(R"({"code":"usage.question","language":"cpp","site":"answer_label"})");
     }
 }
 template<class E> std::string member_word(const E& value) {
@@ -163,14 +170,14 @@ template<class E> std::string member_word(const E& value) {
     else return std::string(word(value));
 }
 }
-#define THINKTHEN_DOMAIN_QUESTION(Q, CODE, SETTER, ADD) \
+#define THINKTHEN_DOMAIN_QUESTION(Q, CODE, SETTER, SET_WORDS) \
     template<class E = std::string> requires detail::word_domain<E> \
     class [[nodiscard]] Q : public detail::question<Q<E>> { \
         friend class detail::question<Q<E>>; friend class toolbox; \
         explicit Q(detail::question_owner value) : detail::question<Q<E>>(std::move(value)) {} \
         Q(std::string_view text, const std::vector<std::string>& values, detail::domain_init) \
             : detail::question<Q<E>>(THINKTHEN_FUNCTION_##SETTER, text) { \
-            this->add(values, thinkthen_question_add_##ADD); this->complete(); } \
+            this->set_words(values, SET_WORDS); this->complete(); } \
     public: \
         using member_type = E; \
         static constexpr function kind = function::CODE; \
@@ -190,10 +197,10 @@ template<class E> std::string member_word(const E& value) {
             return this->changed([&](auto* q) { detail::invoke(thinkthen_question_set_top, q, value); }); } \
         static void expect_domain(const thinkthen_question* q) { detail::expect_words<E>(q); } \
     };
-THINKTHEN_DOMAIN_QUESTION(choose, choose, CHOOSE, choice)
-THINKTHEN_DOMAIN_QUESTION(tag, tag, TAG, label)
-THINKTHEN_DOMAIN_QUESTION(score, score, SCORE, level)
-THINKTHEN_DOMAIN_QUESTION(rank, rank, RANK, level)
+THINKTHEN_DOMAIN_QUESTION(choose, choose, CHOOSE, thinkthen_question_set_choices)
+THINKTHEN_DOMAIN_QUESTION(tag, tag, TAG, thinkthen_question_set_labels)
+THINKTHEN_DOMAIN_QUESTION(score, score, SCORE, thinkthen_question_set_levels)
+THINKTHEN_DOMAIN_QUESTION(rank, rank, RANK, thinkthen_question_set_levels)
 #undef THINKTHEN_DOMAIN_QUESTION
 choose(std::string_view, std::initializer_list<std::string>) -> choose<std::string>;
 tag(std::string_view, std::initializer_list<std::string>) -> tag<std::string>;

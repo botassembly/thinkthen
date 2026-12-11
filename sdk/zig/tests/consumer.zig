@@ -17,7 +17,7 @@ fn emit(a: A, value: anytype) !void {
     write(try std.json.Stringify.valueAlloc(a, value, .{ .emit_null_optional_fields = false }));
 }
 fn fail(a: A, diagnostic: tt.Diagnostic) !void {
-    try emit(a, .{ .@"error" = diagnostic.code.?, .http_status = diagnostic.http_status });
+    try emit(a, .{ .@"error" = diagnostic.code().?, .http_status = diagnostic.http_status });
 }
 const Mode = enum { many, cancelled, single };
 fn emitRecord(a: A, record: tt.Record) !void {
@@ -101,7 +101,7 @@ fn run(a: A, settings_json: []const u8, request_json: []const u8, mode: Mode) !v
 fn driveHeld(call: *tt.Call(tt.Decide, tt.Record)) void {
     var diag: tt.Diagnostic = .{};
     _ = call.next(&diag) catch |err| {
-        std.debug.assert(err == error.Cancelled and diag.code == .local_cancelled);
+        std.debug.assert(err == error.Cancelled and std.mem.eql(u8, diag.code().?, "local.cancelled"));
         return;
     };
     @panic("held request returned before cancellation");
@@ -146,7 +146,27 @@ pub fn main(init: std.process.Init) !void {
     }
     if (std.mem.eql(u8, args[1], "toolbox-invalid")) {
         const diagnostic = try @import("toolbox.zig").invalid(a, args[2]);
-        write(diagnostic.code.?.name());
+        write(diagnostic.code().?);
+        write("\n");
+        write(diagnostic.message());
+        write("\n");
+        return;
+    }
+    if (std.mem.eql(u8, args[1], "toolbox-select") or std.mem.eql(u8, args[1], "form-entry")) {
+        const toolbox = @import("toolbox.zig");
+        const diagnostic = if (args[1][0] == 't') try toolbox.select(a, args[2], args[3], args[4], args[5..]) else try toolbox.formEntry(a, args[2]);
+        write(diagnostic.code().?);
+        write("\n");
+        write(diagnostic.message());
+        write("\n");
+        return;
+    }
+    if (std.mem.eql(u8, args[1], "nonfinite-threshold")) {
+        var client = try tt.Client.init(.{ .backend = .stub }, null);
+        defer client.deinit();
+        var diagnostic: tt.Diagnostic = .{};
+        _ = client.decide(a, tt.Decide{ .question = "Ready?", .threshold = .cut(std.math.inf(f64)) }, "evidence", &diagnostic) catch {};
+        write(diagnostic.code().?);
         write("\n");
         write(diagnostic.message());
         write("\n");

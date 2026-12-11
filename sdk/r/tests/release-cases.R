@@ -22,14 +22,20 @@ for (case in cases) {
     stop(paste("R child consumer failed with status", status, "for", case$request$question[["function"]]))
   }
   result <- jsonlite::fromJSON(paste(output, collapse = "\n"), simplifyVector = FALSE)
+  if (case$request$question[["function"]] == "filter") {
+    # A filter gives its kept records and its failed rows, and no row for a declined record.
+    kept <- case$request$records[vapply(case$expected, function(row) isTRUE(row$answer), logical(1))]
+    failed <- Filter(function(row) row$status == "failed", case$expected)
+    stopifnot(identical(unlist(result$kept), unlist(kept)), length(failed) > 0L,
+              identical(vapply(result$failed, function(row) row$code, ""), vapply(failed, function(row) row$error$code, "")),
+              identical(vapply(result$failed, function(row) as.numeric(row$position), 0),
+                        vapply(failed, function(row) as.numeric(row$position), 0)))
+    next
+  }
   stopifnot(length(result$rows) == length(case$expected))
   comparison <- all.equal(canonical(result$rows), canonical(expected_r(case$expected)),
                           check.attributes = FALSE, tolerance = 0)
   if (!isTRUE(comparison)) stop(paste(case$request$question[["function"]], paste(comparison, collapse = "; ")))
-  if (case$request$question[["function"]] == "filter") {
-    stopifnot(length(result$rows) == length(case$request$records),
-              any(vapply(result$rows, function(row) row$status == "failed", logical(1))))
-  }
 }
 cat("R installed release consumer preserves every shared stub row\n")
 

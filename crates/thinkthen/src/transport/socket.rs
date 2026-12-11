@@ -91,6 +91,18 @@ fn timed<T>(result: io::Result<T>, timeout: NextTimeout) -> Result<T, ureq::Erro
     })
 }
 
+fn socket_option_error(stream: &TcpStream, error: io::Error) -> io::Error {
+    // Darwin rejects socket options after shutdown. A reset can still be
+    // pending on the socket even though setting its timeout failed first.
+    if error.kind() == io::ErrorKind::InvalidInput
+        && let Ok(Some(pending)) = stream.take_error()
+    {
+        // Preserve the outer kind checked by the connection retry policy.
+        return io::Error::new(error.kind(), pending);
+    }
+    error
+}
+
 impl Transport for Socket {
     fn buffers(&mut self) -> &mut dyn Buffers {
         &mut self.buffers
@@ -103,7 +115,8 @@ impl Transport for Socket {
     fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
         let _cancel = scope::register(&self.stream)?;
         self.stream
-            .set_write_timeout(timeout.not_zero().map(|duration| *duration))?;
+            .set_write_timeout(timeout.not_zero().map(|duration| *duration))
+            .map_err(|error| socket_option_error(&self.stream, error))?;
         let output = &self.buffers.output()[..amount];
         timed((&*self.stream).write_all(output), timeout)
     }
@@ -111,7 +124,8 @@ impl Transport for Socket {
     fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
         let _cancel = scope::register(&self.stream)?;
         self.stream
-            .set_read_timeout(timeout.not_zero().map(|duration| *duration))?;
+            .set_read_timeout(timeout.not_zero().map(|duration| *duration))
+            .map_err(|error| socket_option_error(&self.stream, error))?;
         let count = timed(
             (&*self.stream).read(self.buffers.input_append_buf()),
             timeout,

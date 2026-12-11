@@ -5,13 +5,17 @@
 )]
 use crate::{
     HostError, HostRow,
+    builders::TextView,
     exports::{THINKTHEN_OK, operation},
     memory::{self},
     row,
-    values::{self, Owned, ValueHandle},
+    values::{self, ValueHandle},
 };
 use std::{ffi::c_char, ptr};
-use thinkthen::{Code, Error, FunctionName, native, questions};
+use thinkthen::{
+    Code, Error, FunctionName, layer, questions,
+    records::{IdKind, RecordId},
+};
 
 /// Borrow the row's NUL-terminated display text, valid until the row is freed or filled again.
 /// # Safety
@@ -47,10 +51,7 @@ pub unsafe extern "C" fn thinkthen_row_err_if_failed(
     unsafe {
         operation(error, || {
             let value = &row::data(row)?.value;
-            let failure = match &value.0 {
-                Owned::Row(row) => row.failure(),
-                Owned::Entry(_) => value.error()?,
-            };
+            let failure = value.0.failure();
             if let Some(error) = failure {
                 return Err(error.clone());
             }
@@ -58,18 +59,19 @@ pub unsafe extern "C" fn thinkthen_row_err_if_failed(
         })
     }
 }
-unsafe fn delegate<T>(
+// Write what read gives from the row's value, whatever the row's status.
+unsafe fn read_field<T>(
     row: *const HostRow,
     out: *mut T,
     error: *mut HostError,
-    read: unsafe extern "C" fn(*const ValueHandle, *mut T, *mut HostError) -> i32,
+    read: impl FnOnce(&ValueHandle) -> Result<T, Error>,
 ) -> i32 {
     // SAFETY: the row owns the borrowed value; the output slots remain exclusive.
     unsafe {
-        match row::data(row) {
-            Ok(data) => read(&data.value, out, error),
-            Err(e) => operation(error, || Err(e)),
-        }
+        operation(error, || {
+            out.write(read(&row::data(row)?.value)?);
+            Ok(THINKTHEN_OK)
+        })
     }
 }
 /// Read a typed row field. Missing answers leave the output unchanged.
@@ -81,8 +83,12 @@ pub unsafe extern "C" fn thinkthen_row_answer_score(
     out: *mut f64,
     error: *mut HostError,
 ) -> i32 {
-    // SAFETY: the existing typed value accessor borrows this row owner.
-    unsafe { delegate(row, out, error, crate::thinkthen_value_number) }
+    // SAFETY: the row owns the value the answer is read from.
+    unsafe {
+        read_answer(row, out, error, FunctionName::Score, |data| {
+            Ok(*data.value.answer::<questions::Score>()?)
+        })
+    }
 }
 /// Read a typed row field. Missing answers leave the output unchanged.
 /// # Safety
@@ -93,8 +99,12 @@ pub unsafe extern "C" fn thinkthen_row_answer_rank(
     out: *mut u64,
     error: *mut HostError,
 ) -> i32 {
-    // SAFETY: the existing typed value accessor borrows this row owner.
-    unsafe { delegate(row, out, error, crate::thinkthen_value_rank) }
+    // SAFETY: the row owns the value the answer is read from.
+    unsafe {
+        read_answer(row, out, error, FunctionName::Rank, |data| {
+            Ok(data.value.answer::<questions::Rank>()?.get() as u64)
+        })
+    }
 }
 /// Read a typed row field. Missing answers leave the output unchanged.
 /// # Safety
@@ -105,8 +115,20 @@ pub unsafe extern "C" fn thinkthen_row_answer_span(
     out: *mut values::SpanView,
     error: *mut HostError,
 ) -> i32 {
-    // SAFETY: the existing typed value accessor borrows this row owner.
-    unsafe { delegate(row, out, error, crate::thinkthen_value_span) }
+    // SAFETY: the row owns the value the answer is read from.
+    unsafe {
+        read_answer(row, out, error, FunctionName::Find, |data| {
+            Ok(match data.value.answer::<questions::Find>()? {
+                None => values::SpanView::default(),
+                Some(found) => values::SpanView {
+                    present: 1,
+                    text: values::views::text(found.text()),
+                    start: found.start() as u64,
+                    end: found.end() as u64,
+                },
+            })
+        })
+    }
 }
 /// Read a typed row field. Missing answers leave the output unchanged.
 /// # Safety
@@ -117,8 +139,33 @@ pub unsafe extern "C" fn thinkthen_row_id(
     out: *mut values::IdView,
     error: *mut HostError,
 ) -> i32 {
-    // SAFETY: the existing typed value accessor borrows this row owner.
-    unsafe { delegate(row, out, error, crate::thinkthen_value_id) }
+    // SAFETY: the row owns the value the answer is read from.
+    unsafe {
+        read_field(row, out, error, |value| {
+            let row = &value.0;
+            let mut view = values::IdView {
+                kind: IdKind::Absent.abi(),
+                ..values::IdView::default()
+            };
+            match row.id() {
+                None => {}
+                Some(RecordId::String(text)) => {
+                    view.kind = IdKind::String.abi();
+                    view.text = values::views::text(text);
+                }
+                Some(RecordId::Integer(integer)) => {
+                    view.kind = IdKind::Signed.abi();
+                    view.signed_value = *integer;
+                }
+                Some(RecordId::Unsigned(integer)) => {
+                    view.kind = IdKind::Unsigned.abi();
+                    view.unsigned_value = *integer;
+                }
+                _ => return Err(layer::abi_error()),
+            }
+            Ok(view)
+        })
+    }
 }
 /// Read a decide answer into a bool, leaving it unchanged when there is no answer.
 /// # Safety
@@ -149,7 +196,7 @@ unsafe fn read_answer<T>(
         operation(error, || {
             let data = row::data(row)?;
             if data.value.function()? != function {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
             if data.value.status()? == thinkthen::Status::Unsure {
                 return Ok(crate::THINKTHEN_UNSURE);
@@ -180,7 +227,130 @@ pub unsafe extern "C" fn thinkthen_row_answer_choice(
                 .iter()
                 .position(|word| word == answer)
                 .and_then(|i| i32::try_from(i).ok())
-                .ok_or_else(native::abi_error)
+                .ok_or_else(layer::abi_error)
+        })
+    }
+}
+/// Borrow a choose row's chosen word until the row is freed or filled again.
+///
+/// Returns THINKTHEN_OK with *out written; THINKTHEN_UNSURE with *out unchanged when the row is
+/// not sure; or a negative code with *out unchanged: the record's own code when the row failed,
+/// -THINKTHEN_CODE_USAGE_FUNCTION when the row is another function's.
+/// # Safety
+/// row is live; out is writable and error is NULL or initialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_row_answer_choice_text(
+    row: *const HostRow,
+    out: *mut TextView,
+    error: *mut HostError,
+) -> i32 {
+    // SAFETY: the row owns the word the view borrows.
+    unsafe {
+        read_answer(row, out, error, FunctionName::Choose, |data| {
+            Ok(values::views::text(
+                data.value.answer::<questions::Choose>()?,
+            ))
+        })
+    }
+}
+/// Borrow a tag row's applied labels, in the answer's order, until the row is freed or filled
+/// again; a count of 0 is a real answer.
+///
+/// Returns THINKTHEN_OK with *out and *count written; THINKTHEN_UNSURE with both unchanged when
+/// the row is not sure; or a negative code with both unchanged: the record's own code when the
+/// row failed, -THINKTHEN_CODE_USAGE_FUNCTION when the row is another function's.
+/// # Safety
+/// row is live; out and count are writable; error is NULL or initialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_row_answer_tag_labels(
+    row: *const HostRow,
+    out: *mut *const TextView,
+    count: *mut usize,
+    error: *mut HostError,
+) -> i32 {
+    // SAFETY: the row owns the labels; count is written only with the list.
+    unsafe {
+        read_answer(row, out, error, FunctionName::Tag, |data| {
+            count.write(data.tags.len());
+            Ok(data.tags.as_ptr())
+        })
+    }
+}
+/// Borrow which question, backend and model gave the row, until the row is freed or filled
+/// again.
+///
+/// Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_USAGE_ABI with *out unchanged for
+/// an annotation entry, which has no source.
+/// # Safety
+/// row is live; out is writable and error is NULL or initialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_row_source(
+    row: *const HostRow,
+    out: *mut values::SourceView,
+    error: *mut HostError,
+) -> i32 {
+    // SAFETY: the row owns the strings the view borrows.
+    unsafe {
+        read_field(row, out, error, |value| {
+            let row = &value.0;
+            let source = row.source();
+            Ok(values::SourceView {
+                question_identity: values::views::text(source.question_identity()),
+                backend: source.backend().abi(),
+                model: values::views::text(source.model()),
+            })
+        })
+    }
+}
+/// Borrow the run's name; out->data is NULL when the run has none.
+///
+/// Returns THINKTHEN_OK with *out written, or -THINKTHEN_CODE_USAGE_ABI with *out unchanged for
+/// an annotation entry. The view lasts until the row is freed or filled again.
+/// # Safety
+/// row is live; out is writable and error is NULL or initialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_row_source_name(
+    row: *const HostRow,
+    out: *mut TextView,
+    error: *mut HostError,
+) -> i32 {
+    // SAFETY: the row owns the name the view borrows.
+    unsafe {
+        read_field(row, out, error, |value| {
+            let row = &value.0;
+            Ok(row
+                .source()
+                .name()
+                .map_or_else(TextView::default, values::views::text))
+        })
+    }
+}
+/// Write 1 to *out when the row carries detail, even an empty list, and 0 when it does not.
+///
+/// Returns THINKTHEN_OK with *out written. A failed row has no detail.
+/// # Safety
+/// row is live; out is writable and error is NULL or initialized.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_row_has_detail(
+    row: *const HostRow,
+    out: *mut u8,
+    error: *mut HostError,
+) -> i32 {
+    fn present<A, D>(outcome: &thinkthen::results::Outcome<A, D>) -> u8 {
+        match outcome {
+            thinkthen::results::Outcome::Answered { detail, .. }
+            | thinkthen::results::Outcome::Unsure { detail, .. } => u8::from(detail.is_some()),
+            _ => 0,
+        }
+    }
+    // SAFETY: the row is borrowed and the output slot is exclusive.
+    unsafe {
+        read_field(row, out, error, |value| {
+            let row = &value.0;
+            macro_rules! read{($($variant:ident),*)=>{match row{$(thinkthen::results::AnyRow::$variant(row)=>present(row.outcome()),)*_=>return Err(layer::abi_error())}};}
+            Ok(read!(
+                Decide, Choose, Tag, Score, Filter, Rank, Find, Recognize, Relate, Annotate
+            ))
         })
     }
 }
@@ -199,14 +369,14 @@ pub unsafe extern "C" fn thinkthen_row_answer_tags(
         operation(error, || {
             let data = row::data(row)?;
             if data.value.function()? != FunctionName::Tag {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
             if let Some(error) = data.value.error()? {
                 return Err(error.clone());
             }
             let answer = data.value.answer::<questions::Tag>()?;
             if count != data.domain.words.len() || (count > 0 && out.is_null()) {
-                return Err(native::argument_error(Code::UsageArgument));
+                return Err(layer::argument_error(Code::UsageArgument));
             }
             for (i, label) in data.domain.words.iter().enumerate() {
                 out.add(i).write(answer.contains(label));
@@ -306,7 +476,7 @@ pub unsafe extern "C" fn thinkthen_row_answer_entry(
         operation(error, || {
             let size = memory::row_size(out)?;
             if ptr::eq(row, out) {
-                return Err(native::argument_error(Code::UsageArgument));
+                return Err(layer::argument_error(Code::UsageArgument));
             }
             let data = row::data(row)?;
             let name = memory::text(name, len)?;
@@ -314,21 +484,16 @@ pub unsafe extern "C" fn thinkthen_row_answer_entry(
                 .value
                 .answer::<questions::Annotate>()?
                 .get(name)
-                .ok_or_else(|| native::argument_error(Code::UsageName))?;
-            let Owned::Row(thinkthen::results::AnyRow::Annotate(parent)) = &data.value.0 else {
-                return Err(native::abi_error());
+                .ok_or_else(|| layer::argument_error(Code::UsageName))?;
+            let thinkthen::results::AnyRow::Annotate(parent) = &data.value.0 else {
+                return Err(layer::abi_error());
             };
             let domain = data.domain.entries.get(name).cloned().unwrap_or_default();
             let result = HostRow::from_value(
                 size,
-                ValueHandle::from_any(native::entry_row(parent, entry.clone())),
+                ValueHandle::from_any(layer::entry_row(parent, entry.clone())),
                 domain,
             )?;
-            if let Some(selected) = data.selected_snapshot(name) {
-                (*result.private_data)
-                    .selected
-                    .insert(String::new(), selected);
-            }
             HostRow::clear(out);
             result.write(out);
             Ok(THINKTHEN_OK)

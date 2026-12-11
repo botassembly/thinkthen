@@ -1,4 +1,5 @@
 """Execute every literal Kotlin ideal-guide example with branch and refusal assertions."""
+import concurrent.futures
 import os
 from pathlib import Path
 import subprocess
@@ -126,7 +127,13 @@ def run_kotlin(classpath, negative=None, *, host_only=False):
             (sources / ('Example' + str(index) + '.kt')).write_text(program)
         built = subprocess.run([java, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'classes'), str(sources)], capture_output=True, text=True, timeout=120)
         check('kotlin/literal/compile', built)
-        for index, name, output, refusal in ([] if negative == 'refusal' else [(index, name, output, refusal) for index, name, output, refusal in cases if index == 30] if host_only else cases):
+        # Each case has its own folder and fixture, so cases run side by side; a negative control runs alone.
+        pool = None if negative else concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1))
+        pending = []
+        def submit(work, *args):
+            if pool is None: work(*args)
+            else: pending.append(pool.submit(work, *args))
+        def literal_case(index, name, output, refusal):
             observers = []
             scripted = shared_cases().get(name) if name in ('empty', 'other') else None
             with scenario('yes' if scripted else name, case=scripted, observer=observers) as (folder, env):
@@ -145,10 +152,16 @@ def run_kotlin(classpath, negative=None, *, host_only=False):
                 verify(label, ran, output=output, branch=output.splitlines()[0] if output else None, exit_code=1 if refusal else 0, refusal=refusal, negative=negative if index == 0 and name == 'yes' else None)
                 if (index == 30 and requests != 0) or (index != 30 and requests == 0):
                     errors.append(label + ': wrong backend request count ' + str(requests))
-        for name in (() if negative == 'refusal' else ('yes', 'no', 'unsure', 'failed', 'refund-failed', 'topic-failed', 'urgency-failed', 'refund-unsure', 'topic-unsure', 'relations')):
+        def host_case(name):
             with scenario(name) as (folder, env):
                 ran = subprocess.run([java, '-Duser.home=' + str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(scratch / 'classes') + os.pathsep + classpath, 'KotlinIdealCasesKt', name], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
                 verify('kotlin/host/' + name, ran, output='Kotlin ideal host contracts passed: ' + name + '\n')
+        for index, name, output, refusal in ([] if negative == 'refusal' else [(index, name, output, refusal) for index, name, output, refusal in cases if index == 30] if host_only else cases):
+            submit(literal_case, index, name, output, refusal)
+        for name in (() if negative == 'refusal' else ('yes', 'no', 'unsure', 'failed', 'refund-failed', 'topic-failed', 'urgency-failed', 'refund-unsure', 'topic-unsure', 'relations')):
+            submit(host_case, name)
+        for future in pending: future.result()
+        if pool is not None: pool.shutdown()
         refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
     if errors:
         raise AssertionError('Kotlin guide failures: ' + str(len(errors)) + '\n' + '\n'.join(errors))
@@ -158,7 +171,6 @@ def run_kotlin(classpath, negative=None, *, host_only=False):
 def refusal_checks(java, compiler, classpath, scratch, source, negative, verify):
     """Each compiler refusal is paired with the valid literal compilation above."""
     rejected = {
-        'retired-RecordException': ('val removed: RecordException? = null', r'Unresolved reference'),
         'result-if': ('val result = client.decide("Ready?", "text"); if (result) println("bad")', r'condition type mismatch|Boolean'),
         'result-enum': ('val result = client.choose("Which?", "text", Topic::class); println(result == Topic.BILLING)', r'cannot be applied|incompatible'),
         'result-string': ('val result = client.choose("Which?", "text", Topic::class); println(result == "billing")', r'cannot be applied|incompatible'),
@@ -174,11 +186,6 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
         'toolbox-quiet': ('Toolbox(mapOf("x" to DecideQuestion("Ready?"))).chooseOrNull("x")', r'Unresolved reference'),
         'entry-quiet': ('client.annotate(AnnotationQuestions(mapOf("x" to DecideQuestion("Ready?"))), "text").answer().chooseOrNull("x")', r'Unresolved reference'),
     }
-    shapes = {'list': 'listOf("text")', 'array': 'arrayOf("text")', 'sequence': 'sequenceOf("text")', 'flow': 'flowOf("text")'}
-    for name, shape in shapes.items():
-        rejected['collection-' + name] = ('client.decide("Ready?", ' + shape + ')', r'decideStream')
-        rejected['typed-' + name] = ('client.decide(DecideQuestion("Ready?"), ' + shape + ')', r'decideStream')
-        rejected['enum-' + name] = ('client.choose("Which?", ' + shape + ', Topic::class)', r'chooseStream')
     declarations = source[5]
     rejected['exhaustive-result'] = ('println(whereItGoes(client.decide("Ready?", "text")))', r'exhaustive')
     rejected['exhaustive-enum'] = ('println(teamFor(Topic.BILLING))', r'exhaustive')
@@ -210,15 +217,15 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
         'scalar-blank': ('client.decide("Ready?", "")', r'FailedException'),
         'scalar-parent-blank': ('client.annotate(AnnotationQuestions(mapOf("refund" to DecideQuestion("Ready?"))), "")', r'FailedException'),
         'missing-key': ('ThinkThen { backend = Backend.OPENAI; apiKey = null }.close()', r'SetupException.*key'),
-        'collection-list': ('val record: Any = listOf("text"); client.decide("Ready?", record)', r'IllegalArgumentException.*decideStream'),
-        'collection-array': ('val record: Any = arrayOf("text"); client.decide("Ready?", record)', r'IllegalArgumentException.*decideStream'),
-        'collection-sequence': ('val record: Any = sequenceOf("text"); client.decide("Ready?", record)', r'IllegalArgumentException.*decideStream'),
-        'collection-flow': ('val record: Any = flowOf("text"); client.decide("Ready?", record)', r'IllegalArgumentException.*decideStream'),
-        'missing-toolbox': ('Toolbox(mapOf("refund" to DecideQuestion("Ready?"))).choose("absent")', r'UsageException.*No choose question named absent'),
-        'wrong-toolbox': ('Toolbox(mapOf("refund" to DecideQuestion("Ready?"))).choose("refund")', r'UsageException.*No choose question named refund'),
-        'missing-entry': ('client.annotate(AnnotationQuestions(mapOf("refund" to DecideQuestion("Ready?"))), "text").answer().choose("absent")', r'UsageException.*No choose annotation named absent'),
-        'wrong-entry': ('client.annotate(AnnotationQuestions(mapOf("refund" to DecideQuestion("Ready?"))), "text").answer().choose("refund")', r'UsageException.*No choose annotation named refund'),
-        'saved-band': ('Toolbox.fromDefinitions("""{"filter":{"function":"filter","question":"Ready?","threshold":{"low":0.2,"high":0.8}}}""")', r'UsageException.*decideStream'),
+        'collection-list': ('client.decide("Ready?", listOf("text"))', r'UsageException.*decideStream'),
+        'collection-array': ('client.decide("Ready?", arrayOf("text"))', r'UsageException.*decideStream'),
+        'collection-sequence': ('client.decide("Ready?", sequenceOf("text"))', r'UsageException.*decideStream'),
+        'collection-flow': ('client.decide("Ready?", flowOf("text"))', r'UsageException.*decideStream'),
+        'missing-toolbox': ('Toolbox(mapOf("refund" to DecideQuestion("Ready?"))).choose("absent")', r'UsageException.*the toolbox has no question named `absent`'),
+        'wrong-toolbox': ('Toolbox(mapOf("refund" to DecideQuestion("Ready?"))).choose("refund")', r'UsageException.*the toolbox question `refund` asks another function'),
+        'missing-entry': ('client.annotate(AnnotationQuestions(mapOf("refund" to DecideQuestion("Ready?"))), "text").answer().choose("absent")', r'UsageException.*the annotate form has no question named `absent`'),
+        'wrong-entry': ('client.annotate(AnnotationQuestions(mapOf("refund" to DecideQuestion("Ready?"))), "text").answer().choose("refund")', r'UsageException.*the annotate question `refund` asks another function'),
+        'saved-band': ('Toolbox.fromDefinitions("""{"filter":{"function":"filter","question":"Ready?","threshold":{"low":0.2,"high":0.8}}}""")', r'UsageException.*for a low/high band'),
     }
     runtime_sources = scratch / 'runtime'
     runtime_sources.mkdir()
@@ -227,7 +234,9 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
         (runtime_sources / (name.replace('-', '_') + '.kt')).write_text('package runtime.' + name.replace('-', '_') + '\n' + IMPORTS + '\nsuspend fun main() { ' + body + ' }\n')
     built = subprocess.run([java, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'runtime-classes'), str(runtime_sources)], capture_output=True, text=True, timeout=120)
     check('kotlin/runtime-refusals/compile', built)
-    for name, (_, diagnostic) in runtime.items():
+    # Each refusal has its own folder and fixture, so they run side by side, as the literal
+    # cases do; a negative control runs them in order.
+    def runtime_case(name, diagnostic):
         observers = []
         with scenario('yes', observer=observers) as (folder, env):
             if name == 'missing-key':
@@ -242,3 +251,10 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
             requests = int(server.stdout.readline())
             if requests != (1 if name.endswith('-entry') else 0):
                 raise AssertionError('kotlin/runtime-refusal/' + name + ': wrong backend request count ' + str(requests))
+    if negative:
+        for name, (_, diagnostic) in runtime.items():
+            runtime_case(name, diagnostic)
+    else:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+            for future in [pool.submit(runtime_case, name, diagnostic) for name, (_, diagnostic) in runtime.items()]:
+                future.result()

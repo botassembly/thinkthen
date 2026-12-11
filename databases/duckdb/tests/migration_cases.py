@@ -100,6 +100,21 @@ def decode(native, function, backend, model, name=None, expected=None):
     return semantic(row, expected)
 
 
+def settled_either(row):
+    """The SQL host says either way for every relation; the typed cases leave a false one out."""
+    if row.get('function') == 'relate':
+        for relation in (row.get('answer') or []) + ((row.get('detail') or {}).get('pairs') or []):
+            # DuckDB's typed answer already leaves a false either out.
+            if relation.get('either', True) is False:
+                relation.pop('either')
+    return row
+
+
+# SQL arguments refuse a top below 1 as usage.argument before any question is built
+# (the SQL host's sql_arguments_that_ask_nothing_valid test).
+SQL_ARGUMENT_ERRORS = {'rank-top-zero.json': 'usage.argument'}
+
+
 def run_cases(factory, loopback):
     directory = ROOT / 'conformance/typed'
     manifest = json.loads((directory / 'manifest.json').read_text())
@@ -121,7 +136,7 @@ def run_cases(factory, loopback):
                     except SqlError as error:
                         assert case['expected']['error'] in str(error), (file, error)
                     else:
-                        host.call_failure(case['request'], case['expected']['error'])
+                        host.call_failure(case['request'], SQL_ARGUMENT_ERRORS.get(file, case['expected']['error']))
                     assert int(command(server, 'count')) == case['requests'], file
                     continue
                 host.configure(settings)
@@ -139,9 +154,12 @@ def run_cases(factory, loopback):
                     assert int(command(server, 'count')) == case['requests'], file
                     covered.add((function, backend))
                     continue
-                native = host.call(case['request'])
+                try:
+                    native = host.call(case['request'])
+                except SqlError as error:
+                    raise AssertionError((file, backend, str(error))) from error
                 assert len(native) == len(expected_rows), (file, backend, len(native), len(case['expected']))
-                actual = [decode(row, function, backend, settings['model'], case['request'].get('name'), expected)
+                actual = [settled_either(decode(row, function, backend, settings['model'], case['request'].get('name'), expected))
                           for row, expected in zip(native, expected_rows)]
                 expected = [expected_row(row) for row in expected_rows]
                 assert strict_equal(actual, expected), (file, backend, actual, expected)
@@ -154,6 +172,23 @@ def run_cases(factory, loopback):
                 assert int(command(server, 'count')) == requests, file
             covered.add((function, backend))
     assert len(covered) == 20, covered
+
+
+def call_cases(factory):
+    """Feature: the general table function runs a request and refuses one a database may not run.
+
+    A host gives general(request), the parsed JSON of each result row, and
+    general_failure(request, code), which expects the statement to fail with code.
+    """
+    with factory() as host:
+        host.configure({'backend': 'stub'})
+        described = host.general({'operation': 'describe'})
+        assert len(described) == 1, described
+        names = {operation['name'] for operation in described[0]['operations']}
+        assert {'ask', 'describe'} <= names, names
+        host.general_failure({'operation': 'experiment', 'action': 'run', 'spec': 'refund.json'}, 'usage.not-allowed')
+        host.general_failure({'question': {'function': 'decide', 'question': 'Ready?'}}, 'usage.question')
+    print(f'{factory.surface} general call: describe answers, experiment refused', flush=True)
 
 
 def forbidden_settings(host):

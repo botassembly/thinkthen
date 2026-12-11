@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Iterator, Mapping
 from dataclasses import asdict, dataclass
 from enum import Enum
@@ -21,12 +22,11 @@ from typing import (
 
 from typing_extensions import TypeForm
 
-from . import _native
-from ._runtime import binding, encode
+from ._runtime import reject, report
 from ._types import (
     ChoiceInput,
     Descriptions,
-    ErrorCode,
+    JSONValue,
     RelationRule,
     Strings,
     Threshold,
@@ -39,7 +39,12 @@ _MISSING = object()
 
 @dataclass(frozen=True, slots=True)
 class _Question:
-    _native: _native.NativeQuestion
+    # The question as the core admitted and wrote it, as JSON text.
+    _definition: str
+
+    @property
+    def _function(self) -> str:
+        return cast(str, json.loads(self._definition)["function"])
 
 
 class _LabelQuestion(_Question, Generic[_Label]):
@@ -128,19 +133,15 @@ def definition(
                         for rule in value
                     ]
                 except (TypeError, ValueError):
-                    binding(_native.reject_question_conversion)
-        if name == "threshold" and isinstance(value, tuple):
-            if len(value) != 2:
-                binding(_native.reject_question_conversion)
-            value = {"low": value[0], "high": value[1]}
-        if name in {"threshold", "top"} and (
-            isinstance(value, bool)
-            or (
-                isinstance(value, dict)
-                and any(isinstance(item, bool) for item in value.values())
-            )
-        ):
-            binding(_native.reject_question_conversion)
+                    reject("usage.question")
+        if name == "threshold":
+            bounds = value if isinstance(value, tuple) else (value,)
+            if any(isinstance(b, float) and not math.isfinite(b) for b in bounds):
+                # JSON cannot carry it, so the core's refusal is asked by name.
+                reject("usage.threshold", site="nonfinite_threshold")
+            if isinstance(value, tuple) and len(value) == 2:
+                # Python's band is a pair; the core checks every threshold.
+                value = {"low": value[0], "high": value[1]}
         result[name] = value
     if descriptions is not None:
         # Preserve unconsumed keys for the engine's unknown-field diagnostic.
@@ -148,13 +149,11 @@ def definition(
     return result
 
 
-def _admit(
-    function: str, question: object = None, **fields: object
-) -> _native.NativeQuestion:
-    text = encode(
-        definition(function, question, **fields), _native.reject_question_conversion
+def _admit(function: str, question: object = None, **fields: object) -> str:
+    """The question as the core admits and writes it."""
+    return report(
+        {"operation": "question", "question": definition(function, question, **fields)}
     )
-    return binding(lambda: _native.NativeQuestion(text), function=function)
 
 
 class DecideQuestion(_Question):
@@ -172,7 +171,7 @@ class DecideQuestion(_Question):
         """Ask yes or no; yes_means and no_means say what each answer means."""
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit(
                 "decide",
                 question,
@@ -199,7 +198,7 @@ class FilterQuestion(_Question):
         """Keep records answered yes; yes_means and no_means say what each means."""
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit(
                 "filter",
                 question,
@@ -248,7 +247,7 @@ class ChooseQuestion(_LabelQuestion[_Label]):
         object.__setattr__(self, "_members", choice_members(choices, "choices"))
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit(
                 "choose",
                 question,
@@ -297,7 +296,7 @@ class TagQuestion(_LabelQuestion[_Label]):
         object.__setattr__(self, "_members", choice_members(labels, "labels"))
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit(
                 "tag",
                 question,
@@ -322,7 +321,7 @@ class ScoreQuestion(_Question):
     ) -> None:
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit(
                 "score",
                 question,
@@ -347,7 +346,7 @@ class RankQuestion(_Question):
     ) -> None:
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit(
                 "rank",
                 question,
@@ -371,7 +370,7 @@ class FindQuestion(_Question):
     ) -> None:
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit("find", question, threshold=threshold, field=field),
         )
 
@@ -388,7 +387,7 @@ class RecognizeQuestion(_Question):
     ) -> None:
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit("recognize", None, kinds=kinds, threshold=threshold, field=field),
         )
 
@@ -405,7 +404,7 @@ class RelateQuestion(_Question):
     ) -> None:
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit("relate", None, rules=rules, threshold=threshold, field=field),
         )
 
@@ -422,7 +421,7 @@ class AnnotateQuestion(_Question):
         object.__setattr__(self, "_children", annotation_members(questions))
         object.__setattr__(
             self,
-            "_native",
+            "_definition",
             _admit("annotate", questions._definitions(), field=field),
         )
 
@@ -450,24 +449,35 @@ AnnotationQuestion: TypeAlias = (
 
 
 class Toolbox(Mapping[str, NonAnnotateQuestion]):
-    __slots__ = ("_native", "_questions")
+    __slots__ = ("_entries", "_questions", "_saved")
+    # Each question as the core admitted it, and the JSON text that saves
+    # them, once written.
+    _entries: dict[str, Any]
+    _questions: Mapping[str, NonAnnotateQuestion]
+    _saved: str | None
 
     def __init__(self, questions: Mapping[str, NonAnnotateQuestion]) -> None:
         try:
             definitions = {
-                name: json.loads(question._native.definition)
+                name: json.loads(question._definition)
                 for name, question in questions.items()
             }
         except (AttributeError, TypeError):
-            binding(_native.reject_question_conversion)
-        text = encode(definitions, _native.reject_question_conversion)
-        self._native = binding(lambda: _native.NativeToolbox(text))
+            reject("usage.question")
+        # A set is written only when saved, so a name a file cannot hold is
+        # refused by to_json, not here.
+        self._admit({"questions": definitions, "save": False})
         self._questions = MappingProxyType(dict(questions))
+
+    def _admit(self, request: dict[str, object]) -> None:
+        saved = json.loads(report({"operation": "toolbox", **request}))
+        self._entries = saved["questions"]
+        self._saved = saved.get("saved")
 
     @classmethod
     def from_json(cls, text: str) -> Toolbox:
         value = object.__new__(cls)
-        value._native = binding(lambda: _native.NativeToolbox.from_json(text))
+        value._admit({"saved": text})
         value._questions = MappingProxyType({})
         return value
 
@@ -477,13 +487,18 @@ class Toolbox(Mapping[str, NonAnnotateQuestion]):
         return cls.from_json(Path(path).read_text(encoding="utf-8"))
 
     def to_json(self) -> str:
-        return binding(self._native.to_json)
+        if self._saved is None:
+            self._admit({"questions": self._entries})
+        assert self._saved is not None
+        return self._saved
 
     def __getitem__(self, name: str) -> NonAnnotateQuestion:
+        if not isinstance(name, str):
+            raise KeyError(name)
         try:
             return self.question(name)
         except UsageError as error:
-            if error.code is ErrorCode.USAGE_NAME:
+            if error.code == "usage.name":
                 raise KeyError(name) from error
             raise
 
@@ -494,89 +509,80 @@ class Toolbox(Mapping[str, NonAnnotateQuestion]):
         return len(self._definitions())
 
     def _definitions(self) -> dict[str, Any]:
-        return cast(dict[str, Any], json.loads(self._native.definition))
+        return cast(dict[str, Any], json.loads(json.dumps(self._entries)))
 
     def question(self, name: str) -> NonAnnotateQuestion:
+        return self._select(name, None)
+
+    def _select(self, name: str, function: str | None) -> NonAnnotateQuestion:
+        # The core selects, so a missing name or another function is refused
+        # in its words, as in every language.
+        select: dict[str, Any] = {"name": name}
+        if function is not None:
+            select["function"] = function
+        selected = json.loads(
+            report(
+                {
+                    "operation": "toolbox",
+                    "questions": self._entries,
+                    "save": False,
+                    "select": select,
+                }
+            )
+        )
         if name in self._questions:
             return self._questions[name]
-        native = binding(lambda: self._native.question(name))
-        cls = _CLASSES[native.function]
-        value = object.__new__(cls)
-        object.__setattr__(value, "_native", native)
+        definition = selected["questions"][name]
+        value = object.__new__(_CLASSES[definition["function"]])
+        object.__setattr__(value, "_definition", json.dumps(definition))
         return cast(NonAnnotateQuestion, value)
 
     def decide(self, name: str) -> DecideQuestion:
-        value = self.question(name)
-        if not isinstance(value, DecideQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(DecideQuestion, self._select(name, "decide"))
 
     def filter(self, name: str) -> FilterQuestion:
-        value = self.question(name)
-        if not isinstance(value, FilterQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(FilterQuestion, self._select(name, "filter"))
 
     def choose(self, name: str) -> ChooseQuestion[Any]:
-        value = self.question(name)
-        if not isinstance(value, ChooseQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(ChooseQuestion[Any], self._select(name, "choose"))
 
     def tag(self, name: str) -> TagQuestion[Any]:
-        value = self.question(name)
-        if not isinstance(value, TagQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(TagQuestion[Any], self._select(name, "tag"))
 
     def score(self, name: str) -> ScoreQuestion:
-        value = self.question(name)
-        if not isinstance(value, ScoreQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(ScoreQuestion, self._select(name, "score"))
 
     def rank(self, name: str) -> RankQuestion:
-        value = self.question(name)
-        if not isinstance(value, RankQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(RankQuestion, self._select(name, "rank"))
 
     def find(self, name: str) -> FindQuestion:
-        value = self.question(name)
-        if not isinstance(value, FindQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(FindQuestion, self._select(name, "find"))
 
     def recognize(self, name: str) -> RecognizeQuestion:
-        value = self.question(name)
-        if not isinstance(value, RecognizeQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(RecognizeQuestion, self._select(name, "recognize"))
 
     def relate(self, name: str) -> RelateQuestion:
-        value = self.question(name)
-        if not isinstance(value, RelateQuestion):
-            binding(_native.reject_question_conversion)
-        return value
+        return cast(RelateQuestion, self._select(name, "relate"))
 
 
 class AnnotationQuestions(Mapping[str, AnnotationQuestion]):
-    __slots__ = ("_native", "_questions")
+    __slots__ = ("_definition", "_questions")
+    _definition: str
 
     def __init__(self, questions: Mapping[str, AnnotationQuestion]) -> None:
         try:
             copied = dict(questions)
             definitions = {
-                name: json.loads(question._native.definition)
+                name: json.loads(question._definition)
                 for name, question in copied.items()
             }
         except (TypeError, AttributeError):
-            binding(_native.reject_question_conversion)
-        self._native = _admit("annotate", definitions)
+            reject("usage.question")
+        self._definition = _admit("annotate", definitions)
         self._questions: Mapping[str, AnnotationQuestion] = MappingProxyType(copied)
 
     def _definitions(self) -> dict[str, Any]:
-        return cast(dict[str, Any], json.loads(self._native.definition)["questions"])
+        return cast(dict[str, Any], json.loads(self._definition)["questions"])
 
     def __getitem__(self, name: str) -> AnnotationQuestion:
         return self._questions[name]
@@ -586,6 +592,24 @@ class AnnotationQuestions(Mapping[str, AnnotationQuestion]):
 
     def __len__(self) -> int:
         return len(self._questions)
+
+
+class Rule:
+    """A fitted side-question rule; it decides or chooses as its main question does.
+
+    ``thinkthen experiment freeze`` saves one. The core checks it when a call
+    uses it, including that the client has the backend and model it was fitted for.
+    """
+
+    __slots__ = ("_rule",)
+
+    def __init__(self, rule: Mapping[str, JSONValue]) -> None:
+        self._rule = dict(rule)
+
+    @classmethod
+    def load(cls, path: str | Path) -> Rule:
+        """Read a saved rule from a UTF-8 JSON file."""
+        return cls(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 AnnotationInput: TypeAlias = (
@@ -617,6 +641,7 @@ __all__ = [
     "RankQuestion",
     "RecognizeQuestion",
     "RelateQuestion",
+    "Rule",
     "ScoreQuestion",
     "TagQuestion",
     "Toolbox",

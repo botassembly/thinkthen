@@ -1,11 +1,9 @@
-"""Check Python enums and generated declarations against their owning sources."""
+"""Check Python enums against their owning sources."""
 
 import ast
 import json
 import re
 from pathlib import Path
-
-from relation_type import code_source
 
 
 def check(root: Path) -> None:
@@ -30,8 +28,6 @@ def check(root: Path) -> None:
     source = (root / "crates/thinkthen/src/core/function/recognize.rs").read_text()
     tags = source.split("const TAGS:", 1)[1].split("\n];", 1)[0]
     assert classes["BoundaryTag"] == re.findall(r'\(\s*"([^"]+)"', tags), "BoundaryTag"
-    expected = code_source([entry["name"] for entry in contract["codes"]])
-    assert (package / "_codes.py").read_text() == expected, "_codes.py is stale"
 
 
 if __name__ == "__main__":

@@ -1,3 +1,0 @@
-position,msg_id,status,topic
-1,1,answered,billing
-1,1,answered,shipping

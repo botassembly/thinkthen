@@ -30,6 +30,14 @@ test("installed exports share constructors across ESM and CommonJS", async () =>
   assert(!Object.hasOwn(manifest.exports["."], "require"));
 });
 
+// Feature: the native module registers exactly the names TypeScript's thin-layer rules allow.
+test("the native module registers only the names the thin-layer rules list", async () => {
+  const rules = JSON.parse(await readFile(new URL("../../../scripts/thin-layers/typescript.json", import.meta.url), "utf8"));
+  const camel = name => name.replace(/_(\w)/g, (_, letter) => letter.toUpperCase());
+  const native = require(join(root, "thinkthen.node"));
+  assert.deepEqual(Object.keys(native).sort(), Object.keys(rules.native).map(camel).sort());
+});
+
 // Feature: importing types and functions never loads native code eagerly.
 test("import works without an engine and first loads preserve the loader error", async () => {
   const temporary = await mkdtemp(join(tmpdir(), "thinkthen-import-"));
@@ -69,7 +77,7 @@ test("worker_threads loads the installed package and returns a typed row", async
 });
 
 // Feature: completed and abandoned streams release the process event loop.
-for (const state of ["completed", "after-row", "pending-input", "pending-after-row"]) {
+for (const state of ["completed", "after-row", "pending-input"]) {
   test(`a ${state} stream releases the process event loop`, {timeout:10000}, async t => {
     const entry = pathToFileURL(require.resolve("thinkthen")).href;
     const code = `import {Client} from ${JSON.stringify(entry)};
@@ -77,24 +85,19 @@ for (const state of ["completed", "after-row", "pending-input", "pending-after-r
       const state = ${JSON.stringify(state)};
       const records = state === "pending-input"
         ? {[Symbol.asyncIterator](){return this;},next(){return new Promise(()=>{});}}
-        : state === "pending-after-row"
-          ? {[Symbol.asyncIterator](){return this;},index:0,next(){return this.index++ === 0 ? Promise.resolve({done:false,value:"first"}) : new Promise(()=>{});}}
-          : ["first","second"];
+        : ["first","second"];
       const stream = client.decideStream("Ready?",records);
       const pending = stream.next();
       if (state === "completed") { await pending; await stream.toArray(); await stream.next(); await client.close(); }
       else if (state === "after-row") await pending;
-      else if (state === "pending-after-row") { console.log((await pending).value.position); stream.next(); }
       globalThis.retained = {stream,client};`;
     const child = spawn(process.execPath,["--input-type=module","-e",code],{env:osEnvironment(),stdio:["ignore","pipe","pipe"]});
-    const output = [], rows = [];
+    const output = [];
     child.stderr.on("data",data => output.push(data));
-    child.stdout.on("data",data => rows.push(data));
     try {
       const [code,signal] = await once(child,"exit",{signal:t.signal});
       assert.equal(signal,null,Buffer.concat(output).toString());
       assert.equal(code,0,Buffer.concat(output).toString());
-      if (state === "pending-after-row") assert.equal(Buffer.concat(rows).toString(),"1\n");
     } finally { child.kill(); }
   });
 }

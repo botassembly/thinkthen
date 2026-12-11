@@ -50,8 +50,8 @@ pub const ApiKey = struct {
 pub const Retry = struct { max_retries: ?u32 = null, initial_backoff_ms: ?u64 = null, attempt_timeout_ms: ?u64 = null };
 /// Client settings. Null fields keep the engine default.
 pub const Settings = struct {
-    /// The backend that answers. Null reads `THINKTHEN_BACKEND`, as the command does,
-    /// and uses System One when that is unset too.
+    /// The backend that answers. Null lets the library choose from the environment,
+    /// as the command does.
     backend: ?Backend = null,
     /// The backend model name.
     model: ?[]const u8 = null,
@@ -75,7 +75,7 @@ pub const Settings = struct {
         try writer.writeAll("Settings(api_key=[redacted])");
     }
 };
-/// One record: text, a JSON value, or a missing record, which fails as `record.missing`.
+/// One record: text, a JSON value, or a missing record, which fails in its own row.
 pub const Record = union(enum) {
     /// Plain text.
     text: []const u8,

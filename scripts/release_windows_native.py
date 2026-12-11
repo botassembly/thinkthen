@@ -1,5 +1,6 @@
 """Link Windows consumers and database adapters using the prepared target SDK."""
 from duckdb_release import VERSION as DUCKDB_VERSION
+from package_readme import package_readme
 from release_metadata import version as package_version
 import os
 import hashlib
@@ -63,7 +64,7 @@ def databases_and_r(stage, out, version, native, packages):
     if not binary.is_file(): raise SystemExit('Build the Windows SQLite adapter before packaging')
     sqlite = stage / 'sqlite'
     copy(binary, sqlite / binary.name)
-    copy(ROOT / 'extensions/sqlite/README.md', sqlite / 'README.md')
+    (sqlite / 'README.md').write_text(package_readme('sqlite'), encoding='utf-8')
     copy(ROOT / 'LICENSE', sqlite / 'LICENSE')
     packages['sqlite'] = out / f'sqlite/thinkthen-sqlite-{version}-windows-x86_64.zip'
     zip_package(sqlite, packages['sqlite'])
@@ -156,23 +157,16 @@ def build_databases(native):
 def sqlite_build(stage, native, toolchain):
     import sys
     run(sys.executable, ROOT / 'extensions/rules.py', stage / 'rules.h')
-    jansson = stage / 'jansson'
-    run('cmake', '-S', TOOLS / 'windows/jansson-2.14.1', '-B', jansson,
-            '-DCMAKE_TOOLCHAIN_FILE=' + str(toolchain), '-DCMAKE_BUILD_TYPE=Release',
-            '-DCMAKE_POLICY_VERSION_MINIMUM=3.5', '-DCMAKE_POLICY_DEFAULT_CMP0091=NEW', '-DJANSSON_BUILD_SHARED_LIBS=OFF', '-DJANSSON_BUILD_DOCS=OFF', '-DJANSSON_WITHOUT_TESTS=ON')
-    run('cmake', '--build', jansson, '--config', 'Release', '--parallel', workers())
-    library = next(jansson.rglob('jansson.lib'))
     compile_windows(native / 'thinkthen_sqlite.dll',
             sorted((ROOT / 'extensions/sqlite/src').glob('*.c')),
-            includes=[stage, TOOLS / 'sqlite-3.41.0', TOOLS / 'windows/jansson-2.14.1/src',
-                      jansson / 'include', ROOT / 'crates/thinkthen-ffi/include'],
+            includes=[stage, TOOLS / 'sqlite-3.41.0', ROOT / 'crates/thinkthen-ffi/include'],
             definitions=['THINKTHEN_API='],
-            libraries=[native / 'thinkthen_ffi.lib', library, *system_libraries()],
+            libraries=[native / 'thinkthen_ffi.lib', *system_libraries()],
             exports=['sqlite3_thinkthensqlite_init'])
 
 
 def workers():
-    return str(max(1, int(float(os.environ.get('PM_JOB_CORES', '1')))))
+    return str(max(1, int(float(os.environ.get('RELAY_JOB_CORES', '1')))))
 
 
 def duckdb_build(stage, native, toolchain):

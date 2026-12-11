@@ -4,6 +4,14 @@ set -eu
 version=$(python3 "$(dirname "$0")/release_metadata.py" --version)
 cd "$(dirname "$0")/.."
 root=$PWD
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+trap 'gate_status=$?; trap - EXIT; set +e; step; exit "$gate_status"' EXIT
+step lint
 scripts/typescript-prepare
 npm --prefix sdk/typescript ci --offline --ignore-scripts --no-audit --no-fund
 (cd sdk/typescript && npx tsc --project tsconfig.json && npx eslint runtime.js bridge.js stream.js answers.js libc.js platform.js --max-warnings 0 && npx knip --include dependencies)
@@ -14,15 +22,17 @@ if [ "${1:-}" = --collection-only ] || [ "${1:-}" = --prepared-addon ]; then
     printf 'Reuse prepared TypeScript addon: '
     shasum -a 256 "$addon"
 else
+    step build
     cargo build --locked -p thinkthen-node -p loopback
 fi
+step pack
 build_target=${CARGO_TARGET_DIR:-target}
 case "$build_target" in
   /*) ;;
   *) build_target="$(pwd)/$build_target" ;;
 esac
 stage=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$stage"; exit "$gate_status"' EXIT
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$stage"; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
 if [ -z "$addon" ]; then
     case "$(uname -s)" in
@@ -33,7 +43,7 @@ if [ -z "$addon" ]; then
 fi
 cp "$addon" sdk/typescript/thinkthen.node
 cp LICENSE sdk/typescript/LICENSE
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$stage"; rm -f sdk/typescript/thinkthen.node sdk/typescript/LICENSE; exit "$gate_status"' EXIT
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$stage"; rm -f sdk/typescript/thinkthen.node sdk/typescript/LICENSE; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
 (cd sdk/typescript && npm pack --pack-destination "$stage" --ignore-scripts --quiet)
 # Node 22.12 supports require(esm); attw's Node 16 resolver predates it.
@@ -71,13 +81,21 @@ if [ "${1:-}" = --answers-only ] || [ "${1:-}" = --answers-independent ]; then
 fi
 typescript_checks=0
 if [ "${1:-}" != --tests-only ]; then
+step guide-examples
 THINKTHEN_LOOPBACK="$build_target/debug/loopback" python3 scripts/typescript-doc-examples "$stage/consumer" || typescript_checks=1
 if [ "${1:-}" = --collection-only ]; then exit "$typescript_checks"; fi
+step module-abi-fixtures
 python3 scripts/module-abi-fixtures typescript "$stage/consumer/node_modules/thinkthen" || typescript_checks=1
+step release-stub
 cp scripts/release/node.mjs "$stage/consumer/release.mjs"
 node "$stage/consumer/release.mjs" construction/stub.json || typescript_checks=1
+step types
 sed 's|"../index.js"|"thinkthen"|' sdk/typescript/tests/types.ts > "$stage/consumer/types.mts"
 sdk/typescript/node_modules/.bin/tsc --strict --noUncheckedIndexedAccess --exactOptionalPropertyTypes --noEmit --module NodeNext --target ES2022 --lib ES2022,DOM,ESNext.Disposable "$stage/consumer/types.mts" || typescript_checks=1
 fi
-THINKTHEN_NODE_PACKAGE="$stage/consumer/node_modules/thinkthen/runtime.js" THINKTHEN_LOOPBACK="$build_target/debug/loopback" node --test sdk/typescript/tests/*.test.js || typescript_checks=1
+step tests
+# Node runs one process per test file, as many as the machine's cores less one, unless
+# --test-concurrency says otherwise; NODE_OPTIONS refuses that flag.
+THINKTHEN_NODE_PACKAGE="$stage/consumer/node_modules/thinkthen/runtime.js" THINKTHEN_LOOPBACK="$build_target/debug/loopback" \
+    node --test ${CARGO_BUILD_JOBS:+--test-concurrency="$CARGO_BUILD_JOBS"} sdk/typescript/tests/*.test.js || typescript_checks=1
 exit "$typescript_checks"

@@ -27,14 +27,14 @@ public final class JavaApiCases {
         return switch (row) {
             case Answered<A, T> answer -> answer;
             case Unsure<A, T> unsure -> throw new AssertionError("Unexpected unsure row at " + unsure.position());
-            case Failed<A, T> failed -> throw new AssertionError(failed.error().code().wireName());
+            case Failed<A, T> failed -> throw new AssertionError(failed.error().code());
         };
     }
 
     static <A, T> void failed(Row<A, T> row, String code) {
         switch (row) {
             case Failed<A, T> failure -> {
-                equal(failure.error().code().wireName(), code, "typed failed-row code");
+                equal(failure.error().code(), code, "typed failed-row code");
                 equal(failure.status(), Status.FAILED, "failed status");
                 try {
                     failure.throwIfFailed();
@@ -51,7 +51,7 @@ public final class JavaApiCases {
     static void failedCall(java.util.function.Supplier<? extends Row<?,?>> call, String code) {
         try { call.get(); throw new AssertionError("Scalar failure must throw at the call: " + code); }
         catch (FailedException error) {
-            equal(error.code().wireName(),code,"scalar failure preserves code");
+            equal(error.code(),code,"scalar failure preserves code");
             equal(error.rows().size(),1,"scalar failure retains its actual failed parent");
             failed(error.rows().getFirst(),code);
         }
@@ -125,8 +125,7 @@ public final class JavaApiCases {
                 () -> values.recognize("ready"), () -> values.relate("ready"))) {
             try { selector.run(); throw new AssertionError("unknown or wrong-function selector must throw"); }
             catch (ThinkThenException expected) {
-                equal(expected.code().wireName(), "usage.argument", "selector failure uses shared argument code");
-                check(expected.getMessage().contains("route") && expected.getMessage().contains("ready"), "selector failure lists available names");
+                check(expected instanceof UsageException && (expected.code().equals("usage.name") || expected.code().equals("usage.function")), "selector failure is the library's name or function error: " + expected.code());
             }
         }
         equal(values.entries().size(), 2, "annotation retains both entries");
@@ -262,7 +261,7 @@ public final class JavaApiCases {
             try (var manager = compiler.getStandardFileManager(null,null,null)) {
                 check(compiler.getTask(null,manager,null,options,null,manager.getJavaFileObjects(info,source)).call(),"JPMS consumer can use nullable filter and rank inputs");
             }
-            Files.writeString(source,"package consumer; import dev.thinkthen.internal.DriverClient; final class ModuleConsumer {}");
+            Files.writeString(source,"package consumer; import dev.thinkthen.internal.GeneralClient; final class ModuleConsumer {}");
             try (var manager = compiler.getStandardFileManager(null,null,null)) {
                 var diagnostics = new javax.tools.DiagnosticCollector<javax.tools.JavaFileObject>();
                 check(!compiler.getTask(null,manager,diagnostics,options,null,manager.getJavaFileObjects(info,source)).call(),"JPMS keeps the shared native driver private");

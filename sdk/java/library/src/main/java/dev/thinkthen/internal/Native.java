@@ -1,29 +1,51 @@
 package dev.thinkthen.internal;
 
 import java.io.IOException;
+import java.lang.foreign.AddressLayout;
 import java.lang.foreign.Arena;
+import java.lang.foreign.FunctionDescriptor;
 import java.lang.foreign.Linker;
 import java.lang.foreign.MemoryLayout;
 import java.lang.foreign.MemorySegment;
+import java.lang.foreign.StructLayout;
 import java.lang.foreign.SymbolLookup;
 import java.lang.foreign.ValueLayout;
 import java.lang.invoke.MethodHandle;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.InvalidPathException;
 import java.nio.file.Path;
-import java.util.HashMap;
 import java.util.Locale;
-import java.util.Map;
 
+/** Finds and loads the library, and binds the general functions; nothing else in it. */
 @SuppressWarnings("restricted")
 final class Native {
-    static final ValueLayout.OfLong SIZE = ValueLayout.JAVA_LONG;
-    private static volatile Map<String, MethodHandle> functions;
-    private static synchronized Map<String, MethodHandle> functions() {
-        if (functions == null) functions = load();
-        return functions;
-    }
-    static MemoryLayout rowLayout() { functions(); return NativeLayouts.ROW; }
     private Native() {}
+    static final AddressLayout POINTER = ValueLayout.ADDRESS;
+    static final ValueLayout.OfInt INT = ValueLayout.JAVA_INT;
+    static final ValueLayout.OfLong SIZE = ValueLayout.JAVA_LONG;
+    /** thinkthen_buffer: the library's bytes and their length. */
+    static final StructLayout BUFFER = MemoryLayout.structLayout(POINTER.withName("data"), SIZE.withName("len"));
+    static final int OK = 0;
+    static final int END = 1;
+    static final int NEEDS_INPUT = 2;
+
+    /** The bound functions, once the library has loaded. */
+    record Functions(MethodHandle clientOpen, MethodHandle clientFree, MethodHandle open, MethodHandle send,
+                     MethodHandle endInput, MethodHandle next, MethodHandle settled, MethodHandle cancel, MethodHandle free,
+                     MethodHandle error, MethodHandle rowString, MethodHandle bufferFree) {}
+
+    private static volatile Functions functions;
+
+    /** The general functions, loading the library on first use. */
+    static Functions functions() {
+        var loaded = functions;
+        if (loaded != null) return loaded;
+        synchronized (Native.class) {
+            if (functions == null) functions = load();
+            return functions;
+        }
+    }
+
     private static Path library() throws IOException {
         String chosen = System.getenv(Contract.LIBRARY_VARIABLE);
         if (chosen == null || chosen.isEmpty()) return packaged();
@@ -31,10 +53,11 @@ final class Native {
             var path = Path.of(chosen);
             if (path.isAbsolute()) return path;
         } catch (InvalidPathException error) {
-            throw new ThinkThenException("local.io", Contract.LIBRARY_PATH_MESSAGE);
+            throw NativeError.loading(Contract.LIBRARY_PATH_MESSAGE, error);
         }
-        throw new ThinkThenException("local.io", Contract.LIBRARY_PATH_MESSAGE);
+        throw NativeError.loading(Contract.LIBRARY_PATH_MESSAGE, null);
     }
+
     private static Path packaged() throws IOException {
         String os = System.getProperty("os.name").toLowerCase(Locale.ROOT);
         String arch = System.getProperty("os.arch");
@@ -49,95 +72,72 @@ final class Native {
         String file = platform.startsWith("linux") ? "libthinkthen_ffi.so" : platform.startsWith("windows") ? "thinkthen_ffi.dll" : "libthinkthen_ffi.dylib";
         return NativeAsset.resolve("/io/thinkthen/native/" + platform + "/" + file, file);
     }
-    private static Map<String, MethodHandle> load() {
+
+    private static Functions load() {
+        Path asset;
+        try { asset = library(); }
+        catch (IOException error) { throw NativeError.loading(error.getMessage(), error); }
+        SymbolLookup symbols;
+        try { symbols = SymbolLookup.libraryLookup(asset, Arena.global()); }
+        catch (IllegalArgumentException error) { throw NativeError.loading("cannot load native engine " + asset + ": " + error.getMessage(), error); }
+        var linker = Linker.nativeLinker();
+        int actual;
+        boolean compatible;
         try {
-            var asset = library();
-            SymbolLookup symbols;
-            try { symbols = SymbolLookup.libraryLookup(asset, Arena.global()); }
-            catch (IllegalArgumentException error) {
-                throw loadFailure("cannot load native engine " + asset + ": " + error.getMessage(), error);
-            }
-            var linker = Linker.nativeLinker();
-            var functions = new HashMap<String, MethodHandle>();
-            bind(functions, symbols, linker, "abi_version");
-            bind(functions, symbols, linker, "abi_compatible");
-            int actual;
-            byte compatible;
-            try {
-                actual = (int) functions.get("abi_version").invokeExact();
-                compatible = (byte) functions.get("abi_compatible").invokeExact(Contract.ABI_VERSION, actual);
-            } catch (RuntimeException | Error error) { throw error; }
-            catch (Throwable error) { throw new AssertionError("Native ABI handshake failed", error); }
-            if (compatible == 0) throw new ThinkThenException(Contract.ABI_CODE, Contract.ABI_MESSAGE);
-            for (String name : new String[]{"code_name", "code_family", "code_count", "code_at", "client_open_json", "settings_conversion_error", "question_conversion_error", "question_from_json", "question_free",
-                    "toolbox_from_json", "toolbox_from_definitions_json", "toolbox_to_json", "toolbox_definitions_json", "toolbox_free",
-                    "cancelled_error", "client_free", "client_usage", "client_usage_settled", "call_open_json", "call_open_records_json", "call_send_utf16", "call_send_json", "call_send_missing", "call_send_invalid",
-                    "call_end_input", "call_next", "call_events", "events_version", "events_wait", "events_wake", "events_free", "call_cancel", "call_free", "buffer_free", "row_free", "row_original", "row_to_json", "row_host_json", "error_free"}) {
-                bind(functions, symbols, linker, name);
-            }
-            return Map.copyOf(functions);
-        } catch (IOException error) {
-            throw loadFailure(error.getMessage(), error);
+            actual = (int) bind(symbols, linker, "thinkthen_abi_version", FunctionDescriptor.of(INT)).invokeExact();
+            compatible = (byte) bind(symbols, linker, "thinkthen_abi_compatible", FunctionDescriptor.of(ValueLayout.JAVA_BYTE, INT, INT))
+                .invokeExact(Contract.ABI_VERSION, actual) != 0;
+        } catch (RuntimeException | Error error) { throw error; }
+        catch (Throwable error) { throw new AssertionError(error); }
+        if (!compatible) throw NativeError.incompatible(Contract.ABI_CODE, Contract.ABI_MESSAGE);
+        return new Functions(
+            bind(symbols, linker, "thinkthen_general_client_open", FunctionDescriptor.of(INT, POINTER, SIZE, POINTER, POINTER)),
+            bind(symbols, linker, "thinkthen_client_free", FunctionDescriptor.ofVoid(POINTER)),
+            bind(symbols, linker, "thinkthen_general_open", FunctionDescriptor.of(INT, POINTER, POINTER, SIZE, POINTER, POINTER)),
+            bind(symbols, linker, "thinkthen_general_send", FunctionDescriptor.of(INT, POINTER, POINTER, SIZE, POINTER)),
+            bind(symbols, linker, "thinkthen_general_end_input", FunctionDescriptor.ofVoid(POINTER)),
+            bind(symbols, linker, "thinkthen_general_next", FunctionDescriptor.of(INT, POINTER, POINTER, POINTER)),
+            bind(symbols, linker, "thinkthen_general_settled", FunctionDescriptor.of(ValueLayout.JAVA_LONG, POINTER)),
+            bind(symbols, linker, "thinkthen_general_cancel", FunctionDescriptor.ofVoid(POINTER)),
+            bind(symbols, linker, "thinkthen_general_free", FunctionDescriptor.ofVoid(POINTER)),
+            bind(symbols, linker, "thinkthen_general_error", FunctionDescriptor.of(INT, POINTER, SIZE, POINTER)),
+            bind(symbols, linker, "thinkthen_general_row_string", FunctionDescriptor.of(INT, POINTER, SIZE, POINTER, POINTER)),
+            bind(symbols, linker, "thinkthen_buffer_free", FunctionDescriptor.ofVoid(POINTER)));
+    }
+
+    private static MethodHandle bind(SymbolLookup symbols, Linker linker, String name, FunctionDescriptor descriptor) {
+        var symbol = symbols.find(name).orElseThrow(() -> NativeError.incompatible(Contract.ABI_CODE, Contract.ABI_MESSAGE));
+        return linker.downcallHandle(symbol, descriptor);
+    }
+
+    /** Copy bytes into native memory the arena owns. */
+    static MemorySegment bytes(Arena arena, byte[] bytes) {
+        return bytes.length == 0 ? arena.allocate(1) : arena.allocateFrom(ValueLayout.JAVA_BYTE, bytes);
+    }
+
+    /** The buffer's text; then free it. */
+    static String take(MemorySegment buffer) {
+        try {
+            long length = buffer.get(SIZE, BUFFER.byteOffset(MemoryLayout.PathElement.groupElement("len")));
+            if (length == 0) return "";
+            var data = buffer.get(POINTER, BUFFER.byteOffset(MemoryLayout.PathElement.groupElement("data")));
+            return new String(data.reinterpret(length).toArray(ValueLayout.JAVA_BYTE), StandardCharsets.UTF_8);
+        } finally {
+            try { functions().bufferFree().invokeExact(buffer); }
+            catch (RuntimeException | Error error) { throw error; }
+            catch (Throwable error) { throw new AssertionError(error); }
         }
     }
-    private static ThinkThenException loadFailure(String message, Exception cause) {
-        var failure = new ThinkThenException("local.io", message);
-        failure.initCause(cause);
-        return failure;
-    }
-    private static void bind(Map<String, MethodHandle> functions, SymbolLookup symbols, Linker linker, String name) {
-        functions.put(name, linker.downcallHandle(symbols.find("thinkthen_" + name).orElseThrow(() -> new ThinkThenException(Contract.ABI_CODE, Contract.ABI_MESSAGE)), NativeSignatures.descriptor(name)));
-    }
-    static MethodHandle function(String name) { return functions().get(name); }
-    static Object call(String name, Object... args) {
-        try { return functions().get(name).invokeWithArguments(args); }
-        catch (RuntimeException | Error error) { throw error; }
-        catch (Throwable error) { throw new AssertionError("Foreign call failed: " + name, error); }
-    }
-    static MemorySegment bytes(Arena arena, byte[] bytes) {
-        return arena.allocateFrom(ValueLayout.JAVA_BYTE, bytes);
-    }
-    static byte[] copy(MemorySegment buffer) {
-        long length = buffer.get(SIZE, NativeLayouts.BUFFER.byteOffset(MemoryLayout.PathElement.groupElement("len")));
-        if (length == 0) return new byte[0];
-        return buffer.get(ValueLayout.ADDRESS, NativeLayouts.BUFFER.byteOffset(MemoryLayout.PathElement.groupElement("data"))).reinterpret(length).toArray(ValueLayout.JAVA_BYTE);
-    }
-    static MemorySegment error(Arena arena) {
-        functions();
-        var error = arena.allocate(NativeLayouts.ERROR);
-        error.set(ValueLayout.JAVA_INT, errorOffset("struct_size"), (int) NativeLayouts.ERROR.byteSize());
-        return error;
-    }
-    private static long errorOffset(String field) { return NativeLayouts.ERROR.byteOffset(MemoryLayout.PathElement.groupElement(field)); }
-    static long offset(String field) { return rowLayout().byteOffset(MemoryLayout.PathElement.groupElement(field)); }
-    static DriverRecord original(MemorySegment row, Arena arena, MemorySegment error) {
-        var view = arena.allocate(NativeLayouts.RECORD_VIEW);
-        check((int) call("row_original", row, view, error), error);
-        int kind = view.get(ValueLayout.JAVA_INT, NativeLayouts.RECORD_VIEW.byteOffset(MemoryLayout.PathElement.groupElement("kind")));
-        long length = view.get(SIZE, NativeLayouts.RECORD_VIEW.byteOffset(MemoryLayout.PathElement.groupElement("len")));
-        byte[] bytes = length == 0 ? new byte[0] : view.get(ValueLayout.ADDRESS, NativeLayouts.RECORD_VIEW.byteOffset(MemoryLayout.PathElement.groupElement("data"))).reinterpret(length).toArray(ValueLayout.JAVA_BYTE);
-        return new DriverRecord(kind, bytes);
-    }
-    static byte[] canonical(MemorySegment row,Arena arena,MemorySegment error) {
-        var buffer = arena.allocate(NativeLayouts.BUFFER);
-        check((int) call("row_to_json",row,buffer,error),error);
-        try { return copy(buffer); }
-        finally { call("buffer_free",buffer); }
-    }
-    static byte[] host(MemorySegment row,Arena arena,MemorySegment error) {
-        var buffer=arena.allocate(NativeLayouts.BUFFER);
-        check((int)call("row_host_json",row,buffer,error),error);
-        try{return copy(buffer);}finally{call("buffer_free",buffer);}
-    }
-    static void check(int status, MemorySegment error) {
-        if (status >= 0) return;
-        try {
-            int number = error.get(ValueLayout.JAVA_INT, errorOffset("code"));
-            var code = (MemorySegment) call("code_name", number);
-            String name = code.reinterpret(Long.MAX_VALUE).getString(0);
-            String message = new String(copy(error.asSlice(errorOffset("message"), NativeLayouts.BUFFER.byteSize())), java.nio.charset.StandardCharsets.UTF_8);
-            int httpStatus = Short.toUnsignedInt(error.get(ValueLayout.JAVA_SHORT, errorOffset("http_status")));
-            throw new ThinkThenException(name, message, httpStatus == 0 ? null : httpStatus);
-        } finally { call("error_free", error); }
+
+    /** The standard error a layer raises itself, worded by the library. */
+    static NativeError layerError(String request) {
+        try (var arena = Arena.ofConfined()) {
+            byte[] bytes = request.getBytes(StandardCharsets.UTF_8);
+            var error = arena.allocate(BUFFER);
+            int status = (int) functions().error().invokeExact(bytes(arena, bytes), (long) bytes.length, error);
+            if (status >= 0) throw new AssertionError("The library gave no error for " + request);
+            return NativeError.of(take(error));
+        } catch (RuntimeException | Error error) { throw error; }
+        catch (Throwable error) { throw new AssertionError(error); }
     }
 }

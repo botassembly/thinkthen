@@ -3,7 +3,6 @@ use super::options::{self, usage, value};
 use crate::{Error, Request};
 use clap::ArgMatches;
 use serde_json::{Map, Value, json};
-use std::io::Read;
 
 pub(super) fn request(function: &str, args: &ArgMatches) -> Result<Request, Error> {
     let mut question = Map::from_iter([("function".into(), function.into())]);
@@ -12,19 +11,17 @@ pub(super) fn request(function: &str, args: &ArgMatches) -> Result<Request, Erro
             let path = args
                 .get_one::<String>("question")
                 .ok_or_else(|| usage("toolbox", "a toolbox path", "absent path"))?;
-            let file = std::fs::File::open(path)
-                .map_err(|_| super::local("the toolbox could not be opened"))?;
-            let mut bytes = Vec::new();
-            file.take((crate::TOOLBOX_LIMIT + 1) as u64)
-                .read_to_end(&mut bytes)
-                .map_err(|_| super::local("the toolbox could not be read"))?;
-            if bytes.len() > crate::TOOLBOX_LIMIT {
-                return Err(usage(
+            let bytes = crate::files::read_file(std::path::Path::new(path), crate::TOOLBOX_LIMIT)
+                .map_err(|failure| match failure {
+                crate::files::ReadFailure::Io(_) => {
+                    super::local("the toolbox could not be opened or read")
+                }
+                crate::files::ReadFailure::TooLarge => usage(
                     "toolbox",
                     "a toolbox within its byte limit",
                     "toolbox exceeds its byte limit",
-                ));
-            }
+                ),
+            })?;
             let annotation: crate::core::questions::AnnotateWire = serde_json::from_slice(&bytes)
                 .map_err(|error| {
                 Error::new(

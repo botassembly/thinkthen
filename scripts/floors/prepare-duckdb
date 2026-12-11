@@ -3,7 +3,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 duckdb_version=$(python3 scripts/duckdb_release.py --version)
-: "${PM_JOB:?Run preparation through pm job}"
+: "${RELAY_JOB_ID:?Run preparation through relay-job}"
 . scripts/native-build-env
 [ "$(uname -s)" = Darwin ]
 source="$HOME/.local/share/thinkthen-build-tools/duckdb/$duckdb_version"

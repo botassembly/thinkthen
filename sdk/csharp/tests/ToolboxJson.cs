@@ -3,6 +3,7 @@ using ThinkThen;
 
 internal static partial class Program
 {
+    private enum OnlyBilling { Billing }
     private static async Task SavedToolbox(string directory)
     {
         string fixture = await File.ReadAllTextAsync(Path.Combine(directory, "questions.json"));
@@ -16,8 +17,10 @@ internal static partial class Program
         Check(JsonNode.DeepEquals(Row(await client.ChooseAsync(loaded.Choose("topic"), record)), Row(await client.ChooseAsync(original, record))), "loaded execution changed");
         var saved = Toolbox.Create(new Dictionary<string, ToolboxQuestion> { ["topic"] = new AnnotationQuestion.Choose(original) });
         Check(Toolbox.FromJson(saved.ToJson()).Choose("topic").Choices.SequenceEqual(original.Choices), "constructed save lost choices");
-        await Code(ErrorCode.UsageName, () => Task.FromResult(loaded.Choose("missing")));
+        await Code("usage.name", () => Task.FromResult(loaded.Choose("missing")));
+        // Saved choices that are not exactly the caller's enum, in order, as the library refuses them.
+        await Code("usage.question", () => Task.FromResult(loaded.Choose<OnlyBilling>("topic")));
         foreach (var malformed in JsonNode.Parse(await File.ReadAllTextAsync(Path.Combine(directory, "malformed.json")))!.AsArray())
-            await Code(ErrorCode.UsageQuestion, () => Task.FromResult(Toolbox.FromJson(malformed!.GetValue<string>())));
+            await Code("usage.question", () => Task.FromResult(Toolbox.FromJson(malformed!.GetValue<string>())));
     }
 }

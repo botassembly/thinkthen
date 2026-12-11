@@ -4,7 +4,7 @@ set -eu
 cd "$(dirname "$0")/../.."
 mode=${1:-routine}
 shift || true
-case "$mode" in routine|capture|replay|reference|stage|stage-check|stage-check-r|prepare-examples|bundle-runtimes|guide-check) ;; *) echo 'Use routine, capture, replay, reference, stage, stage-check, stage-check-r, prepare-examples or bundle-runtimes or guide-check, then arguments' >&2; exit 2 ;; esac
+case "$mode" in routine|capture|replay|answers|stage|stage-check|stage-check-r|prepare-examples|bundle-runtimes|guide-check) ;; *) echo 'Use routine, capture, replay, answers, stage, stage-check, stage-check-r, prepare-examples or bundle-runtimes or guide-check, then arguments' >&2; exit 2 ;; esac
 if [ -n "${SITE_RUNTIME_BUNDLE:-}" ]; then
   case "$mode" in capture|replay|routine)
     exec python3 -B site/scripts/runtime-examples.py "$mode" "$@" ;;
@@ -58,9 +58,9 @@ esac
 if [ -f "$SITE_PACKAGES/source-commit" ]; then
   git diff --quiet "$(cat "$SITE_PACKAGES/source-commit")" HEAD -- \
     Cargo.toml Cargo.lock rust-toolchain.toml clippy.toml LICENSE README.md crates sdk schemas extensions databases licenses \
-    scripts/jvm-generated scripts/typescript-prepare scripts/r-package scripts/swift-package scripts/zig-package \
+    scripts/sqlite-package scripts/typescript-prepare scripts/r-package scripts/swift-package scripts/zig-package \
     scripts/package_inventory.py scripts/native_platform.py scripts/native-frameworks scripts/runtime_floors.py \
-    scripts/header-contract-check scripts/header_contract.py scripts/duckdb-build scripts/sqlite-package \
+    scripts/header-contract-check scripts/header_contract.py scripts/duckdb-build \
     scripts/native-build-env scripts/native-tools-env scripts/release-tools.json site/scripts/prepare-packages.sh \
     'scripts/release_*.py' ':(exclude)scripts/release_install.py' \
     ':(exclude)sdk/cpp/tests/check-installed' ':(exclude)extensions/sqlite/tests/run.py' || {
@@ -142,15 +142,12 @@ for p in out.rglob('*'):
 print(f'Prepared {len(sys.argv[2:])} executable examples in {out}')
 PREPARED
    ;;
- reference)
+ answers)
    npm ci --no-audit --no-fund
-   node scripts/gen-reference-test.mjs
-   node scripts/gen-reference.mjs
-   node scripts/gen-reference.mjs --check
    node scripts/gen-answers.mjs
    mkdir -p ../target
-   git add -N src/content/docs/reference src/content/docs/answers
-   git diff --binary -- src/content/docs/reference src/content/docs/answers > "../target/site-reference-$(git rev-parse HEAD).patch"
+   git add -N src/content/docs/answers
+   git diff --binary -- src/content/docs/answers > "../target/site-answers-$(git rev-parse HEAD).patch"
    ;;
  routine) exec node scripts/run-examples.mjs --check "$@" ;;
  capture) exec node scripts/run-examples.mjs --capture "$@" ;;

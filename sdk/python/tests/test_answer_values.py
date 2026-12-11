@@ -55,8 +55,9 @@ def test_single_calls_refuse_record_collections(
     container: type[list[str] | tuple[str, ...]],
 ) -> None:
     with tt.Client(backend="stub") as selected:
-        with pytest.raises(TypeError, match="decide_stream"):
+        with pytest.raises(tt.UsageError, match="decide_stream") as raised:
             selected.decide("Refund?", cast(tt.Record, container(["yes", "no"])))
+        assert raised.value.code == "usage.record-kind"
         assert selected.decide("Refund?", {"items": ["yes", "no"]}).answered
 
 
@@ -84,17 +85,6 @@ def test_star_import_preserves_builtin_filter_and_default_client_is_configurable
     with tt.Client(backend="stub") as selected:
         tt.set_default_client(selected)
         assert tt.decide("Refund?", "body").source.backend is tt.Backend.STUB
-
-
-@pytest.mark.parametrize(
-    "selected,variable",
-    [("systemone", "THINKTHEN_API_KEY"), ("openai", "OPENAI_API_KEY")],
-)
-def test_missing_key_names_the_variable(
-    selected: tt.BackendInput, variable: str
-) -> None:
-    with pytest.raises(tt.SetupError, match=variable):
-        tt.Client(backend=selected)
 
 
 def test_scalar_and_collection_answers_keep_their_python_operations(
@@ -204,13 +194,13 @@ def test_host_frame_subclasses_and_async_calls_refuse_collection_inputs() -> Non
     ]
     with tt.Client(backend="stub") as selected:
         for record in inputs[2:]:
-            with pytest.raises(TypeError, match=".thinkthen"):
+            with pytest.raises(tt.UsageError, match="decide_stream"):
                 selected.decide("Refund?", cast(Any, record))
 
     async def check() -> None:
         async with tt.AsyncClient(backend="stub") as selected:
             for record in inputs:
-                with pytest.raises(TypeError, match="decide_stream"):
+                with pytest.raises(tt.UsageError, match="decide_stream"):
                     await selected.decide("Refund?", cast(Any, record))
 
     asyncio.run(check())
@@ -601,9 +591,7 @@ def test_result_text_folds_string_leaves_and_preserves_wire_values(
             and "\\n" in failed.error.message
             and "\\r" in failed.error.message
         )
-        assert (
-            str(failed) == f"failed: {failed.error.code.value}: {failed.error.message}"
-        )
+        assert str(failed) == f"failed: {failed.error.code}: {failed.error.message}"
         assert (
             json.loads(json.dumps(failed.to_dict()))["error"]["message"]
             == failed.error.message

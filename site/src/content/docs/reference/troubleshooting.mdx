@@ -230,7 +230,9 @@ A service error before the first answer stops the command with exit code 4. Afte
 
 You see `thinkthen: backend.transport: the systemone backend could not be reached: …`, ending with the cause, such as `TLS failure; check the operating system certificate store or THINKTHEN_CA_FILE`.
 
-**Code:** `backend.transport`. **Cause:** the connection was refused, the name didn't resolve, the request timed out, or the service's certificate isn't trusted. **Fix:** check `--url` and `THINKTHEN_URL`, then try the address with `curl`. Behind a company proxy, add its certificate authority to your system's certificate store, or name a PEM file in `THINKTHEN_CA_FILE`.
+**Code:** `backend.transport`. **Cause:** the connection was refused, reset or closed early, the name didn't resolve, the request timed out, or the service's certificate isn't trusted. **Fix:** check `--url` and `THINKTHEN_URL`, then try the address with `curl`. Behind a company proxy, add its certificate authority to your system's certificate store, or name a PEM file in `THINKTHEN_CA_FILE`.
+
+Use `--verbose` to see each failed transport attempt's number and elapsed milliseconds on stderr. Requests are numbered in the order ThinkThen starts their attempts, so concurrent failures may appear out of order.
 
 <span id="backend-status"></span>
 
@@ -306,6 +308,46 @@ You see a line with the code `internal.bug`, and the exit code is 5.
 
 **Code:** `internal.bug`. **Cause:** a defect in ThinkThen, not in your input or setup. **Fix:** report it on [GitHub](https://github.com/botassembly/thinkthen/issues) with the command, the output of `thinkthen --version`, and the input that causes it, with any private text removed.
 
+## When an experiment stops
+
+These come from `thinkthen experiment` and `thinkthen route`, or an `experiment` request from an SDK.
+
+<span id="usage-experiment"></span>
+
+### It refuses the experiment file
+
+**Code:** `usage.experiment`. **Cause:** the spec, or a file it names (the messages, labels or correctness file), breaks a rule. An experiment checks each file before it asks anything, and the error names the file and the rule, such as a message that carries a reviewed answer, or a label for another question. **Fix:** change the file as the error says, then run the step again. Saved answers are kept.
+
+<span id="usage-held-out-spent"></span>
+
+### It says the held-out part was already scored
+
+**Code:** `usage.held-out-spent`. **Cause:** a freeze scores the held-out part once, so its result is not tuned to that part, and an earlier freeze already claimed it. The claim is kept beside every label file and in your state folder; the error says where, and whether that freeze finished scoring. **Fix:** keep the earlier freeze's report. A new held-out score needs new reviewed messages that no freeze has seen.
+
+<span id="usage-saved-answers"></span>
+
+### It says an offline step lacks saved answers
+
+**Code:** `usage.saved-answers`. **Cause:** with `--offline`, or `"offline": true`, an experiment uses only the answers and costs earlier online steps saved, and asks no model. A changed question list, a new message, or a routing candidate never run online leaves something to ask. **Fix:** run the step online once, with a service and its key. Later offline steps reuse what it saves.
+
+<span id="usage-shell"></span>
+
+### It won't run the eval program
+
+**Code:** `usage.shell`. **Cause:** the spec's `eval` names a program on this machine, and the step was not given `--allow-shell`, or `"allow_shell": true`. ThinkThen runs it only when you allow it, as with a toolbox's shell steps. **Fix:** read the program the error names. If you trust it, run the step again with `--allow-shell`.
+
+<span id="usage-price"></span>
+
+### It says a routing candidate has no price
+
+**Code:** `usage.price`. **Cause:** a routing rule is chosen on accuracy and cost together, so every candidate, and the service that answers the capability questions, needs a price. **Fix:** give the service the error names a `price_per_call` or token prices in the [configuration file](/configuration/).
+
+<span id="local-eval"></span>
+
+### The eval program failed
+
+**Code:** `local.eval`. **Cause:** the experiment's eval program could not start, exited with an error, ran past its time limit, or printed something other than one JSON value. It reads one JSON line per reviewed case and must print one JSON value of scores within `timeout_ms`, ten minutes by default; the error says which went wrong. **Fix:** run the program by hand on a few cases and fix it. Raise `timeout_ms` in the spec only if it is slow rather than stuck.
+
 ## Errors from an SDK or a database
 
 The command never returns these. An SDK or a database extension returns them with the same code.
@@ -327,6 +369,12 @@ The command never returns these. An SDK or a database extension returns them wit
 ### The database doesn't allow that service or model
 
 **Code:** `usage.sql-selection`. **Cause:** the session asks for a service and model the administrator hasn't allowed in `thinkthen.allowed_backends`. Without that setting, only the default is allowed. **Fix:** pick an allowed service and model, or ask the administrator to add yours.
+
+<span id="usage-not-allowed"></span>
+
+### The client won't run that call
+
+**Code:** `usage.not-allowed`. **Cause:** the client was opened with a list of the operations it may run, or with programs or other services switched off, and the call asked for something outside that. **Fix:** ask whoever opened the client to allow it, or make the call through a client opened without the limit.
 
 <span id="usage-closed"></span>
 

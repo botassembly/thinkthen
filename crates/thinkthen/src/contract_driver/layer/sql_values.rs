@@ -1,0 +1,442 @@
+//! Finished SQL values: a database reads each column as a scalar or as JSON text it stores
+//! in its own JSON type, and passes its SQL arguments here to build the question.
+use super::QuestionBuilder;
+use crate::{Code, Error};
+use serde_json::{Map, Value};
+
+/// One finished SQL value. A list or object is JSON text whose spans already say
+/// `start_offset` and `end_offset`, since `end` is a SQL keyword.
+#[derive(Debug, Clone, PartialEq)]
+pub enum SqlCell {
+    /// SQL NULL.
+    Null,
+    /// Text.
+    Text(String),
+    /// A signed 64-bit integer.
+    Integer(i64),
+    /// A double.
+    Real(f64),
+    /// A boolean.
+    Boolean(bool),
+    /// JSON text for a list or an object.
+    Json(String),
+}
+
+/// The SQL columns in the order the interface rules fix, then the id as JSON for the
+/// databases whose id column has one type.
+pub const SQL_COLUMNS: [&str; 11] = [
+    "position",
+    "id",
+    "answer",
+    "probability",
+    "status",
+    "error_code",
+    "error_message",
+    "error_http_status",
+    "source",
+    "detail",
+    "id_json",
+];
+
+/// Spell a value as every SQL surface's types do, everywhere in it: an object with integer
+/// `start` and `end` says `start_offset` and `end_offset`; a relation always has `either`,
+/// false unless it holds both ways; and a source always has `name`, null when the question
+/// has none. A database then casts the JSON to its own types field by field.
+pub fn sql_rename(value: &mut Value) {
+    match value {
+        Value::Array(items) => items.iter_mut().for_each(sql_rename),
+        Value::Object(fields) => {
+            if ["source", "target", "relation"]
+                .iter()
+                .all(|key| fields.contains_key(*key))
+            {
+                fields.entry("either").or_insert(Value::Bool(false));
+            }
+            if fields.contains_key("question_identity") {
+                fields.entry("name").or_insert(Value::Null);
+            }
+            let span = fields.get("start").is_some_and(Value::is_u64)
+                && fields.get("end").is_some_and(Value::is_u64);
+            if span {
+                let start = fields.remove("start");
+                let end = fields.remove("end");
+                fields.extend(
+                    [("start_offset", start), ("end_offset", end)]
+                        .into_iter()
+                        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value))),
+                );
+            }
+            fields.values_mut().for_each(sql_rename);
+        }
+        _ => {}
+    }
+}
+
+fn json(mut value: Value) -> SqlCell {
+    sql_rename(&mut value);
+    SqlCell::Json(value.to_string())
+}
+
+fn scalar(value: Option<&Value>) -> SqlCell {
+    match value {
+        None | Some(Value::Null) => SqlCell::Null,
+        Some(Value::Bool(value)) => SqlCell::Boolean(*value),
+        Some(Value::String(text)) => SqlCell::Text(text.clone()),
+        Some(Value::Number(number)) => number.as_i64().map_or_else(
+            // An integer beyond the signed range keeps its digits as text.
+            || {
+                if number.is_u64() {
+                    SqlCell::Text(number.to_string())
+                } else {
+                    number.as_f64().map_or(SqlCell::Null, SqlCell::Real)
+                }
+            },
+            SqlCell::Integer,
+        ),
+        Some(other) => json(other.clone()),
+    }
+}
+
+fn real(value: Option<&Value>) -> SqlCell {
+    value
+        .and_then(Value::as_f64)
+        .filter(|number| number.is_finite())
+        .map_or(SqlCell::Null, SqlCell::Real)
+}
+
+/// Each question's bare answer by name, NULL unless that question was answered.
+fn bare_answers(outcomes: &Map<String, Value>) -> Value {
+    Value::Object(
+        outcomes
+            .iter()
+            .map(|(name, outcome)| {
+                let answered = outcome.get("status").and_then(Value::as_str) == Some("answered");
+                let answer = outcome.get("answer").filter(|_| answered);
+                (name.clone(), answer.cloned().unwrap_or(Value::Null))
+            })
+            .collect(),
+    )
+}
+
+/// Finish a row's SQL columns, in [`SQL_COLUMNS`] order, from its host JSON. `id`
+/// is the JSON text a database selected as the row's id, when it gave one.
+/// # Errors
+/// Returns the shared internal error if the row is not an object or `id` is not JSON.
+pub fn sql_cells(row: &Value, id: Option<&str>) -> Result<Vec<SqlCell>, Error> {
+    let fields = row.as_object().ok_or_else(super::internal_error)?;
+    let selected: Option<Value> = id
+        .map(serde_json::from_str)
+        .transpose()
+        .map_err(|_| super::internal_error())?;
+    let id = selected.as_ref().or_else(|| fields.get("id"));
+    let answered = fields.get("status").and_then(Value::as_str) == Some("answered");
+    let annotate = fields.get("function").and_then(Value::as_str) == Some("annotate");
+    let answer = fields.get("answer").filter(|_| answered);
+    let answer = match answer {
+        None | Some(Value::Null) => SqlCell::Null,
+        Some(Value::Object(outcomes)) if annotate => json(bare_answers(outcomes)),
+        Some(value @ (Value::Array(_) | Value::Object(_))) => json(value.clone()),
+        Some(value) => scalar(Some(value)),
+    };
+    // Annotate's detail holds each question's full outcome.
+    let detail = if annotate {
+        fields.get("answer").filter(|_| answered)
+    } else {
+        fields.get("detail")
+    };
+    let error = fields.get("error");
+    let part = |name: &str| error.and_then(|error| error.get(name));
+    Ok(vec![
+        scalar(fields.get("position")),
+        scalar(id),
+        answer,
+        real(fields.get("probability")),
+        scalar(fields.get("status")),
+        scalar(part("code")),
+        scalar(part("message")),
+        scalar(part("http_status")),
+        fields.get("source").cloned().map_or(SqlCell::Null, json),
+        detail
+            .filter(|detail| !detail.is_null())
+            .cloned()
+            .map_or(SqlCell::Null, json),
+        id.map_or(SqlCell::Null, |id| SqlCell::Json(id.to_string())),
+    ])
+}
+
+/// The error for reading a database call that runs a general request as question rows.
+#[must_use]
+pub fn sql_general_call_error() -> Error {
+    Error::from_contract(
+        Code::UsageFunction,
+        "this database call runs a general request; read it with thinkthen_sql_call_poll_json",
+    )
+}
+
+/// The error for reading a database call that asks one question as a general request's
+/// results: its request named no operation, which the general call refuses in these words.
+#[must_use]
+pub fn sql_question_call_error() -> Error {
+    Error::new(
+        crate::ErrorKind::Question,
+        crate::core::diagnostic::requirement(
+            "operation",
+            "an operation name",
+            "no operation member",
+        ),
+    )
+}
+
+fn argument_error(message: &str) -> Error {
+    Error::from_contract(Code::UsageArgument, message)
+}
+
+fn text(name: &str, value: &SqlCell) -> Result<String, Error> {
+    match value {
+        SqlCell::Text(text) => Ok(text.clone()),
+        _ => Err(argument_error(&format!("{name} must be text"))),
+    }
+}
+
+fn number(name: &str, value: &SqlCell) -> Result<f64, Error> {
+    match value {
+        SqlCell::Real(number) => Ok(*number),
+        #[allow(
+            clippy::cast_precision_loss,
+            reason = "a SQL threshold is a probability, exact at any size it can take"
+        )]
+        SqlCell::Integer(number) => Ok(*number as f64),
+        _ => Err(argument_error(&format!("{name} must be a number"))),
+    }
+}
+
+/// A JSON argument, given as JSON or as text that holds JSON, as SQLite gives it.
+fn structured(name: &str, value: &SqlCell) -> Result<Value, Error> {
+    match value {
+        SqlCell::Json(text) | SqlCell::Text(text) => {
+            serde_json::from_str(text).map_err(|_| argument_error(&format!("{name} must be JSON")))
+        }
+        _ => Err(argument_error(&format!("{name} must be JSON"))),
+    }
+}
+
+fn words(name: &str, value: &SqlCell) -> Result<Vec<String>, Error> {
+    let list = structured(name, value).ok();
+    list.as_ref()
+        .and_then(Value::as_array)
+        .and_then(|items| {
+            items
+                .iter()
+                .map(|item| item.as_str().map(str::to_owned))
+                .collect::<Option<Vec<_>>>()
+        })
+        .ok_or_else(|| {
+            argument_error(&format!(
+                "{name} must be a JSON array of text, such as '[\"first\",\"second\"]'"
+            ))
+        })
+}
+
+/// The SQL arguments each function takes, as `extensions/rules.py` reads them from the
+/// request schema, plus `descriptions` for a function whose answers have names.
+#[must_use]
+pub fn sql_argument_names(function: crate::FunctionName) -> &'static [&'static str] {
+    use crate::FunctionName::{
+        Annotate, Choose, Decide, Filter, Find, Rank, Recognize, Relate, Score, Tag,
+    };
+    match function {
+        Decide | Filter => &[
+            "question",
+            "threshold",
+            "low",
+            "high",
+            "field",
+            "yes_means",
+            "no_means",
+        ],
+        Choose => &["question", "choices", "descriptions", "threshold", "field"],
+        Tag => &["question", "labels", "descriptions", "threshold", "field"],
+        Score => &["question", "levels", "descriptions", "field"],
+        Rank => &["question", "levels", "descriptions", "field", "top"],
+        Find => &["question", "threshold", "field"],
+        Recognize => &["kinds", "threshold", "field"],
+        Relate => &["rules", "threshold", "field"],
+        Annotate => &["questions", "field"],
+    }
+}
+
+/// The SQL arguments of one database function call, by name, as
+/// [`sql_question_arguments`] reads them.
+#[derive(Debug, Default)]
+struct Arguments {
+    question: Option<String>,
+    lists: Vec<(crate::FunctionName, &'static str, Vec<String>)>,
+    structured: Option<Value>,
+    descriptions: Option<Value>,
+    yes_means: Option<String>,
+    no_means: Option<String>,
+    cut: Option<f64>,
+    low: Option<f64>,
+    high: Option<f64>,
+    field: Option<String>,
+    top: Option<i64>,
+}
+
+impl Arguments {
+    fn read(function: crate::FunctionName, arguments: &[(&str, SqlCell)]) -> Result<Self, Error> {
+        use crate::FunctionName::{Choose, Recognize, Score, Tag};
+        let taken = sql_argument_names(function);
+        let mut read = Self::default();
+        for (name, value) in arguments {
+            if *value == SqlCell::Null {
+                continue;
+            }
+            if !taken.contains(name) {
+                let function = serde_json::to_value(function)
+                    .ok()
+                    .and_then(|value| value.as_str().map(str::to_owned))
+                    .unwrap_or_default();
+                return Err(argument_error(&format!(
+                    "{name} is not an argument of {function}"
+                )));
+            }
+            match *name {
+                "question" => read.question = Some(text(name, value)?),
+                "yes_means" => read.yes_means = Some(text(name, value)?),
+                "no_means" => read.no_means = Some(text(name, value)?),
+                "choices" => read.lists.push((Choose, "choices", words(name, value)?)),
+                "labels" => read.lists.push((Tag, "labels", words(name, value)?)),
+                "levels" => read.lists.push((Score, "levels", words(name, value)?)),
+                "kinds" => read.lists.push((Recognize, "kinds", words(name, value)?)),
+                "rules" | "questions" => read.structured = Some(structured(name, value)?),
+                "descriptions" => read.descriptions = Some(structured(name, value)?),
+                "threshold" => read.cut = Some(number(name, value)?),
+                "low" => read.low = Some(number(name, value)?),
+                "high" => read.high = Some(number(name, value)?),
+                "field" => read.field = Some(text(name, value)?),
+                "top" => match value {
+                    SqlCell::Integer(count) => read.top = Some(*count),
+                    _ => return Err(argument_error("top must be an integer")),
+                },
+                other => {
+                    return Err(argument_error(&format!(
+                        "{other} is not an argument of this function"
+                    )));
+                }
+            }
+        }
+        Ok(read)
+    }
+}
+
+/// Build the question a database function's SQL arguments ask, by argument name, as the
+/// SQLite extension has: a NULL argument is left out, and `name` and `raise_if_failed`
+/// belong to the call, not the question.
+/// # Errors
+/// Returns `usage.argument` for an unknown name, a value of the wrong kind, or descriptions
+/// that name no answer, and the shared question or threshold error for a question that is
+/// not valid.
+pub fn sql_question_arguments(
+    function: crate::FunctionName,
+    arguments: &[(&str, SqlCell)],
+) -> Result<QuestionBuilder, Error> {
+    let read = Arguments::read(function, arguments)?;
+    let mut builder = QuestionBuilder::new(function, read.question.as_deref().unwrap_or(""))?;
+    for (domain, _, words) in &read.lists {
+        for word in words {
+            builder.add_item(*domain, word)?;
+        }
+    }
+    super::sql_threshold(&mut builder, read.cut, read.low, read.high)?;
+    if let Some(field) = &read.field {
+        builder.set_field(field)?;
+    }
+    if let Some(top) = read.top {
+        let top = usize::try_from(top)
+            .ok()
+            .filter(|top| *top >= 1)
+            .ok_or_else(|| argument_error("top must be a count of at least 1"))?;
+        builder.set_top(top)?;
+    }
+    if read.yes_means.is_some() || read.no_means.is_some() || read.descriptions.is_some() {
+        let mut definition =
+            serde_json::to_value(builder.build()?).map_err(|_| super::internal_error())?;
+        let fields = definition
+            .as_object_mut()
+            .ok_or_else(super::internal_error)?;
+        for (key, value) in [("yes_means", &read.yes_means), ("no_means", &read.no_means)] {
+            if let Some(value) = value {
+                fields.insert(key.into(), Value::String(value.clone()));
+            }
+        }
+        if let Some(descriptions) = &read.descriptions {
+            describe(fields, descriptions)?;
+        }
+        builder = QuestionBuilder::snapshot(&super::sql_question(&definition.to_string())?);
+    }
+    // Annotate's questions and relate's rules go through the shared question contract whole.
+    if matches!(
+        function,
+        crate::FunctionName::Annotate | crate::FunctionName::Relate
+    ) {
+        let mut definition = Map::new();
+        definition.insert(
+            "function".into(),
+            serde_json::to_value(function).map_err(|_| super::internal_error())?,
+        );
+        if let Some(field) = read.field {
+            definition.insert("field".into(), field.into());
+        }
+        if let Some(cut) = read.cut {
+            definition.insert("threshold".into(), cut.into());
+        }
+        let key = if function == crate::FunctionName::Annotate {
+            "questions"
+        } else {
+            "rules"
+        };
+        if let Some(value) = read.structured {
+            definition.insert(key.into(), value);
+        }
+        builder = QuestionBuilder::snapshot(&super::sql_question(
+            &Value::Object(definition).to_string(),
+        )?);
+    }
+    // A question missing what its function needs is refused here, not when the call opens.
+    builder.build()?;
+    Ok(builder)
+}
+
+/// Give each named answer its description, refusing descriptions that name no answer.
+fn describe(definition: &mut Map<String, Value>, descriptions: &Value) -> Result<(), Error> {
+    let found = ["choices", "labels", "levels"]
+        .into_iter()
+        .find(|domain| definition.contains_key(*domain));
+    let domain = found.unwrap_or("answer");
+    let (Some(given), Some(Value::Array(names))) = (
+        descriptions.as_object(),
+        found.and_then(|domain| definition.get_mut(domain)),
+    ) else {
+        return Err(argument_error(&format!(
+            "descriptions must be a JSON object that maps each {domain} to its description"
+        )));
+    };
+    for (key, value) in given {
+        if !value.is_string() {
+            return Err(argument_error(&format!(
+                "descriptions gives '{key}' a value that is not text"
+            )));
+        }
+        let place = names.iter_mut().find(|item| {
+            let item: &Value = item;
+            item.get("name").unwrap_or(item).as_str() == Some(key.as_str())
+        });
+        let Some(place) = place else {
+            return Err(argument_error(&format!(
+                "descriptions names '{key}', which is not one of the {domain}"
+            )));
+        };
+        *place = serde_json::json!({"name": key, "description": value});
+    }
+    Ok(())
+}

@@ -49,6 +49,7 @@ pub(super) fn read_record(
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub(super) enum Format {
     Text,
+    Image,
     Lines,
     Jsonl,
     Csv,
@@ -109,6 +110,14 @@ impl Input {
             return Err(usage("files", "stdin at most once", "repeated stdin"));
         }
         let selected = value(args, "from").map(|v| Format::parse(&v)).transpose()?;
+        if selected == Some(Format::Image) && (function == "run" || files.iter().any(|p| p == "-"))
+        {
+            return Err(usage(
+                "from",
+                "image files or URLs in a direct function call",
+                "saved run or stdin",
+            ));
+        }
         let default = match function {
             "filter" | "rank" | "annotate" => Format::Lines,
             "run" => Format::Jsonl,
@@ -126,6 +135,13 @@ impl Input {
             })
             .collect();
         let selection = super::question_options::field(args)?;
+        if selected == Some(Format::Image) && selection.iter().any(|field| !field.is_root()) {
+            return Err(usage(
+                "field",
+                "omit --field for image framing",
+                "field selection",
+            ));
+        }
         let selected_field = !selection.is_empty();
         if selected_field
             && sources
@@ -157,6 +173,11 @@ impl Input {
             stream_start: false,
         })
     }
+    pub(super) fn images(&self) -> bool {
+        self.sources
+            .first()
+            .is_some_and(|(_, format)| *format == Format::Image)
+    }
     pub(super) fn table(&self) -> bool {
         self.sources.first().is_some_and(|(_, f)| f.table())
     }
@@ -166,11 +187,15 @@ impl Input {
                 || self
                     .sources
                     .first()
-                    .is_some_and(|(_, f)| *f != Format::Text))
+                    .is_some_and(|(_, f)| !matches!(f, Format::Text | Format::Image)))
         {
             return Err(usage(
                 "check",
-                "text framing and exactly one source",
+                if self.images() {
+                    "exactly one image source"
+                } else {
+                    "text framing and exactly one source"
+                },
                 "other framing or multiple sources",
             ));
         }
@@ -179,12 +204,25 @@ impl Input {
         }
         Ok(())
     }
-    pub(super) fn next(&mut self) -> Result<Option<(Record, Vec<u8>, bool)>, Error> {
+    pub(super) fn next(
+        &mut self,
+        cancel: &crate::Cancel,
+    ) -> Result<Option<(Record, Vec<u8>, bool)>, Error> {
         loop {
             if self.current.is_none() {
                 let Some((path, format)) = self.pending.pop_front() else {
                     return Ok(None);
                 };
+                if format == Format::Image {
+                    self.format = format;
+                    self.origin = if path.contains("://") {
+                        "image URL".into()
+                    } else {
+                        path.clone()
+                    };
+                    let record = read_image(&path, cancel)?;
+                    return Ok(Some((record, Vec::new(), false)));
+                }
                 let input: Box<dyn BufRead + Send> = if path == "-" {
                     Box::new(BufReader::new(io::stdin()))
                 } else {
@@ -247,6 +285,24 @@ impl Input {
     }
 }
 
+fn read_image(source: &str, cancel: &crate::Cancel) -> Result<Record, Error> {
+    let image = if source.contains("://") {
+        crate::Image::new(&crate::transport::read_image(source, cancel)?)
+    } else {
+        match crate::files::read_file(std::path::Path::new(source), crate::Image::MAX_BYTES) {
+            Ok(bytes) => crate::Image::new(&bytes),
+            Err(crate::files::ReadFailure::TooLarge) => Err(crate::Image::invalid()),
+            Err(crate::files::ReadFailure::Io(_)) => {
+                return Err(super::local("the image file could not be read"));
+            }
+        }
+    };
+    Ok(match image {
+        Ok(image) => Record::image(image),
+        Err(error) => Record::failed(error.code(), &error.to_string()),
+    })
+}
+
 /// The positional input files, in order.
 pub(super) fn files(args: &ArgMatches) -> Vec<String> {
     args.get_many::<String>("files")
@@ -290,9 +346,10 @@ pub(super) enum InputEvent {
 impl StreamInput {
     pub(super) fn new(mut input: Input, cancel: crate::Cancel) -> Result<Self, Error> {
         let format = input.format;
+        let read_cancel = cancel.clone();
         let receiver = spawn(
             move || {
-                input.next().map(|record| {
+                input.next(&read_cancel).map(|record| {
                     record.map(|(record, bytes, start)| {
                         (record, bytes, input.origin.clone(), input.format, start)
                     })

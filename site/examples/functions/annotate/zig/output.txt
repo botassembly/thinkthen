@@ -1,3 +1,0 @@
-true billing 0.05
-false shipping 0.16
-true billing 0.46

@@ -10,11 +10,33 @@ use crate::core::ask::{Ask, AskAnswer, ChoiceOption};
 use crate::core::error::{Error, ErrorKind};
 use crate::core::probability::Probability;
 
+use super::State;
+
+pub(super) const IMAGE_REQUEST_BYTES: usize = 32 * 1024 * 1024;
+pub(super) const IMAGE_HEADER: (&str, &str) = ("TypeSafe-Danger-Zone-Images", "true");
+
+/// The Jev models that take images when a backend's configuration doesn't say.
+pub(super) fn accepts_images(model: &str) -> bool {
+    matches!(
+        model,
+        "jev-1.13.0" | "jev-1.14.0" | "jev-latest" | "jev-preview"
+    )
+}
+
 #[derive(Serialize)]
 struct Request<'a> {
     state: &'a str,
     model: &'a str,
     questions: Questions<'a>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    assets: Option<BTreeMap<&'a str, Asset<'a>>>,
+}
+
+#[derive(Serialize)]
+struct Asset<'a> {
+    r#type: &'static str,
+    format: &'static str,
+    data_base64: &'a str,
 }
 
 struct Questions<'a>(&'a [&'a RawValue]);
@@ -148,11 +170,27 @@ pub(super) fn entry_len(place: usize, question: &RawValue) -> usize {
     clippy::expect_used,
     reason = "a request of strings and raw questions always serializes"
 )]
-pub(super) fn encode(state: &str, model: &str, questions: &[&RawValue]) -> Vec<u8> {
+pub(super) fn encode(
+    state: State<'_>,
+    model: &str,
+    questions: &[&RawValue],
+    include_data: bool,
+) -> Vec<u8> {
+    let assets = state.image.map(|image| {
+        BTreeMap::from([(
+            image.reference(),
+            Asset {
+                r#type: "image",
+                format: image.format(),
+                data_base64: if include_data { image.data() } else { "" },
+            },
+        )])
+    });
     let request = Request {
-        state,
+        state: state.image.map_or(state.text, |image| image.reference()),
         model,
         questions: Questions(questions),
+        assets,
     };
     serde_json::to_vec(&request).expect("a request serializes")
 }

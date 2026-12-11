@@ -45,7 +45,7 @@ int main() try {
 
 If the message could not be judged, `client.decide` throws `tt::failed` at the call, and the `catch` at the bottom reports it. The `if` never receives a failed result and never falls through to `inbox` for a failure. With one bar, a returned decide result is yes or no; two bars can make its answer read throw `tt::unsure`.
 
-Existing usage, setup, authentication, cancellation and other engine call failures still throw `tt::error` with their own codes. A promoted failed judgement throws its subtype `tt::failed`. So each line runs only if the one before it worked. Every call is marked `[[nodiscard]]`, so the compiler warns when you ignore a result.
+Usage, setup, backend, cancellation and internal failures each throw their own subtype of `tt::error`, listed under Errors below. A promoted failed judgement throws its subtype `tt::failed`. So each line runs only if the one before it worked. Every call is marked `[[nodiscard]]`, so the compiler warns when you ignore a result.
 
 A result is a `tt::row`, here a `tt::row<tt::decide>`. It owns what it holds and frees it when it goes out of scope, as the client does, so there is nothing to free by hand. The later examples are the body of a `main` like this one, with `client` already made and `tt` naming `thinkthen`.
 
@@ -89,7 +89,7 @@ try {
 }
 ```
 
-`tt::failed` reports a failed judgement promoted from its result. It remains a subtype of `tt::error`; it does not replace usage, setup, authentication, cancellation or other general call errors. The broader catch handles those unchanged classifications too, so the specific catch comes first. Some service refusals fail the whole call before a result is available and remain general call errors. Standard C++ exceptions keep their own classes.
+`tt::failed` reports a failed judgement promoted from its result. It is a subtype of `tt::error`, beside the types for usage, setup, backend, cancellation and internal errors. The broader catch handles those too, so the specific catch comes first. Some service refusals fail the whole call before a result is available and remain general call errors. Standard C++ exceptions keep their own classes.
 
 Not sure is a successful call: it returns an unsure row, and printing is safe. Reading that answer can throw `tt::unsure`, which is outside `tt::error` and is caught by neither handler above.
 
@@ -203,7 +203,7 @@ for (const auto& is_refund : refund_checks) {
 
 One failed record does not stop the loop. An `_each` call stays many-record even with one input: a failed result is returned, not promoted according to collection size. Each result keeps its own state, with `position()` counted from 1 and the record's `id()` when it has one. An exception out of the loop is for the call itself failing, such as when it is cancelled, and the loop ends with it.
 
-Pass the whole collection to one call so ThinkThen can send the records in batches. Every one-record call has an `_each` form, and each takes any range of records. `item()` is a reference to your own record, the very `std::string` in `messages`, and not a copy. So keep `messages` alive for as long as you use the results. Two cases can't refer to an object of yours, so the result holds the record itself: a temporary collection, which `refund_checks` takes over, and a range that makes each record as it goes, such as a `std::views::transform`. A row moved out of the call, or retained in a filter error, keeps that record's storage alive after the call is destroyed.
+Pass the whole collection to one call so ThinkThen can send the records in batches. Every one-record call has an `_each` form, and each takes any range of records. A collection you hold, such as `messages`, goes to ThinkThen whole when the call starts, which is fastest. A range that makes each record as it goes, or a function that returns the next record, is read one record at a time as ThinkThen asks for it; a batch goes out part-filled only when your range is slow to give its next record, never because you take time over a result. `item()` is a reference to your own record, the very `std::string` in `messages`, and not a copy. So keep `messages` alive for as long as you use the results. Two cases can't refer to an object of yours, so the result holds the record itself: a temporary collection, which `refund_checks` takes over, and a range that makes each record as it goes, such as a `std::views::transform`. A row moved out of the call, or retained in a filter error, keeps that record's storage alive after the call is destroyed.
 
 `refund_checks` can be read once. Each result is yours until the loop moves on. To keep every result, write the loop variable as `auto&` and move each into a `std::vector<tt::row<tt::decide, std::string>>` with `results.push_back(std::move(is_refund))`. Destroying `refund_checks` stops the call, so leaving the loop early is safe.
 
@@ -281,7 +281,7 @@ for (const auto& refund_request : client.filter_each(asks_refund, messages)) {
 }
 ```
 
-filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `.threshold(0.7)` moves the bar. Two bars are refused: `tt::filter::threshold` takes one number, so `tt::threshold::band` does not compile there, and a saved filter question that holds two bars throws `tt::error` with the code `tt::errc::usage_threshold`. When you want not sure, use `client.decide_each` with a `tt::decide` question, as in the section above.
+filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `.threshold(0.7)` moves the bar. Two bars are refused: `tt::filter::threshold` takes one number, so `tt::threshold::band` does not compile there, and a saved filter question that holds two bars throws `tt::usage_error` with the code `tt::errc::usage_threshold`. When you want not sure, use `client.decide_each` with a `tt::decide` question, as in the section above.
 
 A `tt::filter` question goes to `client.filter_each` and nowhere else. No other call compiles with one.
 
@@ -299,7 +299,7 @@ try {
 }
 ```
 
-`tt::filter_error` is named with the type of your records, here `std::string`. It is a `tt::failed`, so a `catch` for that takes it too.
+`tt::filter_error` is named with the type of your records, here `std::string`. It is a `tt::failed`, so a `catch` for that takes it too. A filter over a range that makes its records as it goes holds each record it drops until the next kept record comes back, which settles every record before it; records dropped after the last kept one are held until the call ends.
 
 ## tag
 
@@ -467,7 +467,7 @@ for (const auto& form : forms) {
 }
 ```
 
-Each entry of a form is a result of its own function, with its own state. `form.answer()` is the form's answer read, and `tt::get` picks the named entry out of it, typed by the question you asked. The `"refund"` entry is a decide result, so it goes in an `if`. One entry can be not sure while the others answer. Asking for a name the form does not have is a mistake in the call and throws `tt::error` with the code `tt::errc::usage_name`. So is asking for an entry as another function's result, which throws with `tt::errc::usage_function`. Here `Topic` is the three-choice enum from the choose section.
+Each entry of a form is a result of its own function, with its own state. `form.answer()` is the form's answer read, and `tt::get` picks the named entry out of it, typed by the question you asked. The `"refund"` entry is a decide result, so it goes in an `if`. One entry can be not sure while the others answer. Asking for a name the form does not have is a mistake in the call and throws `tt::usage_error` with the code `tt::errc::usage_name`. So is asking for an entry as another function's result, which throws with `tt::errc::usage_function`. Here `Topic` is the three-choice enum from the choose section.
 
 The entries belong to the form, so use them while `form` is alive. The annotate question copies each question you give it.
 
@@ -535,7 +535,7 @@ const auto topic = client.choose(
     asks_topic, tt::json_text{R"({"id": "a1", "text": "Where is my parcel?"})"});
 ```
 
-`toolbox.select` throws `tt::error` with the code `tt::errc::usage_name` when the toolbox has no entry of that name, or the entry asks another function. It throws with `tt::errc::usage_question` when the saved choices are not exactly `Topic`'s words, in the same order. The question you select is your own copy. `std::ifstream` is from `<fstream>` and `std::istreambuf_iterator` from `<iterator>`.
+`toolbox.select` throws `tt::usage_error` with the code `tt::errc::usage_name` when the toolbox has no entry of that name, and `tt::errc::usage_function` when the entry asks another function. It throws with `tt::errc::usage_question` when the saved choices are not exactly `Topic`'s words, in the same order. The question you select is your own copy. `std::ifstream` is from `<fstream>` and `std::istreambuf_iterator` from `<iterator>`.
 
 ## Settings
 
@@ -582,40 +582,55 @@ tt::client client{tt::settings{.stop = stop.get_token()}};
 const auto is_refund = client.decide(asks_refund, "Please refund my order.");
 ```
 
-Calling `stop.request_stop()` from another thread stops every call on that client, and each throws `tt::error` with the code `tt::errc::local_cancelled`. The results of a many-record call also have `cancel_handle()`, whose `request_cancel()` stops that one call from any thread. The client holds only a token, so `stop` is yours and may be destroyed before or after the client.
+Calling `stop.request_stop()` from another thread stops every call on that client, and each throws `tt::cancelled_error` with the code `tt::errc::local_cancelled`. The results of a many-record call also have `cancel_handle()`, whose `request_cancel()` stops that one call from any thread. The client holds only a token, so `stop` is yours and may be destroyed before or after the client.
+
+## Any other operation
+
+Every function on this page runs on one general call in the library, which takes a request as JSON and gives each result as JSON. An operation with no function here, such as `describe`, `route` or `experiment`, is open to C++ through C's general functions in `<thinkthen.h>`, which `<thinkthen/thinkthen.hpp>` includes. `{"operation": "describe"}` lists them all with the requests they take, and needs no client.
+
+```cpp
+constexpr std::string_view request = R"({"operation": "describe"})";
+thinkthen_general* described = nullptr;
+thinkthen_buffer result{};
+thinkthen_buffer failure{};
+if (thinkthen_general_open(nullptr, request.data(), request.size(), &described, &failure) == THINKTHEN_OK
+    && thinkthen_general_next(described, &result, &failure) == THINKTHEN_OK)
+    std::cout << (result.len > 0 ? "described" : "empty") << '\n';
+else
+    std::cerr << std::string_view(reinterpret_cast<const char*>(failure.data), failure.len) << '\n';
+thinkthen_buffer_free(&result);
+thinkthen_buffer_free(&failure);
+thinkthen_general_free(described);
+```
+
+An operation that needs a backend takes a client opened with `thinkthen_general_client_open`, and records go in the request's `"records"`. `thinkthen_general_cancel` stops a call from any thread. An error comes back as JSON in `failure`, with its `code`, `class` and `message`. Reading the JSON is up to you; a program that uses only the functions above never parses JSON.
 
 ## Errors
 
+ThinkThen gives every error one of six classes, and each class is one exception type. All of them are a `tt::error`.
+
 | What happened | When it throws | What is thrown |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold | When you build the question or make the call | `tt::error` with a `usage.` code, such as `tt::errc::usage_threshold`. A list given to a one-record call, two bars given to filter, and a filter or rank question given to any other call do not compile |
-| The client could not start, such as no API key | When the client is made | `tt::error` with `tt::errc::usage_key_missing` |
-| The call was cancelled | At the call | `tt::error` with `tt::errc::local_cancelled` |
-| A one-record judgement failed, including blank input or a service failure on its row | At the scalar call | `tt::failed`, with the unchanged error code and payload |
-| A bulk result or form entry failed | At its answer read, `if` shortcut or explicit `throw_if_failed()` | `tt::failed` |
-| An annotate parent failed | At the scalar call; retained as a failed form in bulk | `tt::failed` at the scalar call or later failed-form read/check |
+| A mistake in the call, such as a bad threshold or batch size | When you build the question, make the client or make the call | `tt::usage_error`. A list given to a one-record call, two bars given to filter, and a filter or rank question given to any other call do not compile |
+| The client could not start, such as no API key or a library of another version | When the client is made or first used | `tt::setup_error` |
+| The backend refused or failed the whole call, such as a rejected key | At the call | `tt::backend_error` |
+| The call was cancelled | At the call | `tt::cancelled_error` |
+| Something inside ThinkThen went wrong | At the call | `tt::internal_error` |
+| A one-record judgement failed, including blank input or a service failure on its row | At the one-record call | `tt::failed` |
+| A many-record result or form entry failed | At its answer read, `if` shortcut or explicit `throw_if_failed()` | `tt::failed` |
+| An annotate parent failed | At the one-record call; kept as a failed form in many-record results | `tt::failed` at the one-record call or a later failed-form read or check |
 | An answered annotate parent contains failed entries | The call returns it; a failed entry read or explicit form check throws | `tt::failed` |
 | Not sure | When you read the answer | `tt::unsure` |
-| You print a result, store it, or ask about its state | Never | |
+| You print a result a call returned, store it, or ask about its state | Never | |
 
 Two catches let you catch by meaning:
 
 - `catch (const tt::no_answer&)` is "there was no answer to read". It catches `tt::unsure` and `tt::failed`.
-- `catch (const tt::error&)` is "something went wrong". It catches `tt::failed` and every mistake in a call. It never catches `tt::unsure`, because not sure is a result and not an error.
+- `catch (const tt::error&)` is "something went wrong". It catches `tt::failed` and the five error types above. It never catches `tt::unsure`, because not sure is a result and not an error.
 
 All of them are also caught by `catch (const std::exception&)`, so put that one last. `tt::no_answer` is only a name to catch by, and is not itself a `std::exception`.
 
-A `tt::error` carries `code()` and `http_status()`, and `what()` gives the code's name and the message as one string. `code()` is a `std::error_code` that compares with the `tt::errc` values. `code().message()` gives the name alone, and `family()` groups the codes into `usage`, `record`, `backend`, `local` and `internal`. `tt::filter_error` carries `rows()`, the failed results. `tt::unsure` carries `probability()`.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `thinkthen::create()` and free `decide(engine, q, text)` | Typed client calls: a failed scalar judgement throws `tt::failed` at the call; successful calls return answered or unsure rows |
-| `CallResult<Judgment>.value` and `.facts` | Move-only result, loud answer read and client usage |
-| Collected `many(...)` judgments | Streaming rows and owned/borrowed record lifetimes shown above |
+A `tt::error` carries `code()` and `http_status()`, and `what()` gives the code's name and the message as one string. `code()` is a `std::error_code` that compares with the `tt::errc` values. `code().message()` gives the name alone, `error_class()` the class, such as `usage`, and `family()` the first part of the name. `tt::filter_error` carries `rows()`, the failed results. `tt::unsure` carries `probability()`.
 
 ## Ownership and freeing
 
@@ -635,7 +650,7 @@ Everything ThinkThen makes for you frees itself when it goes out of scope. There
 | A reference from `answer()` or `detail()`, and the pointer from `error()` | A result | The result. They end when it is destroyed or moved from |
 | `bool`, `double`, rank and enum answers, a `probability()`, an `id()` you copied, and `client.usage()` | Returned by value | Nobody. They are plain values of yours |
 | The `std::string` from `to_json()`, and names, relations and spans you copied out of an answer | Returned or copied by value | Its destructor. They own their text and outlive the result |
-| `tt::error`, `tt::failed`, `tt::unsure`, `tt::filter_error` | A `throw` | The language, when the `catch` ends. Catch by `const` reference. A `tt::filter_error` keeps its failed results alive as long as it lasts |
+| `tt::error` and its subtypes, `tt::unsure`, `tt::filter_error` | A `throw` | The language, when the `catch` ends. Catch by `const` reference. A `tt::filter_error` keeps its failed results alive as long as it lasts |
 | `std::stop_source` | You declare it | You. The client holds a token only |
 | Text you pass in, and the words in `tt::words` | You | Question text is copied when the question is built. Record text is copied before a one-record call returns, or when a lazy many-record call reads that record. Keep borrowed bytes valid until that read; borrowed fields in `item()` need their own backing memory whenever you use them |
 

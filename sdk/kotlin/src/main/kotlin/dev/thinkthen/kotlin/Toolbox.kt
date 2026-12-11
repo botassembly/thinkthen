@@ -2,9 +2,10 @@ package dev.thinkthen.kotlin
 
 import dev.thinkthen.kotlin.internal.Domain
 
-import dev.thinkthen.kotlin.internal.missing
-import dev.thinkthen.internal.DriverClient
-import dev.thinkthen.internal.DriverToolbox
+import dev.thinkthen.internal.GeneralClient
+import dev.thinkthen.kotlin.internal.LANGUAGE
+import dev.thinkthen.kotlin.internal.layerError
+import dev.thinkthen.kotlin.internal.translateNative
 import dev.thinkthen.kotlin.internal.decodeQuestion
 import dev.thinkthen.kotlin.internal.definition
 import dev.thinkthen.kotlin.internal.fixedJson
@@ -19,50 +20,58 @@ import kotlinx.serialization.json.*
  *
  * Build one with `Toolbox { "route"(ChooseQuestion(...)) }` or `Toolbox(mapOf(...))`, save it with [toJson], and read it
  * back with [fromJson] or [load]. Typed selectors such as `choose("route")` return the question and throw
- * [UsageException] with `usage.argument` when no question of that function has the name. Pass the question to its matching call.
+ * [UsageException] with `usage.name` when no question has the name, `usage.function` when it is another function's, or `usage.question` when its saved choices or labels are not the enum's, in order; the library words each. Pass the question to its matching call.
  */
-public class Toolbox private constructor(admitted: DriverToolbox, originals: Map<String, EntryQuestion<*, *>>? = null) {
+public class Toolbox private constructor(admitted: JsonObject, originals: Map<String, EntryQuestion<*, *>>? = null) {
     /** A toolbox of [entries], checked by the engine. */
     public constructor(entries: Map<String, EntryQuestion<*, *>>) :
-        this(translate { DriverToolbox.definitions(JsonObject(entries.mapValues { it.value.definition() }).toString()) }, entries)
+        this(admit("questions", JsonObject(entries.mapValues { it.value.definition() })), entries)
 
-    private val json = admitted.json()
+    private val json = admitted.getValue("saved").jsonPrimitive.content
 
     /** Every question by name, in order. */
     public val entries: Map<String, EntryQuestion<*, *>> =
-        immutableMap(originals ?: fixedJson.parseToJsonElement(admitted.definitions()).jsonObject.mapValues { decodeQuestion(it.value.jsonObject) })
+        immutableMap(originals ?: admitted.getValue("questions").jsonObject.mapValues { decodeQuestion(it.value.jsonObject) })
 
     /** The toolbox in the saved `entries` format that [fromJson] and [load] read. */
     public fun toJson(): String = json
 
-    private inline fun <reified Q> select(name: String, function: String): Q = entries[name] as? Q
-        ?: missing(function, "question", name, entries.keys)
-    public fun decide(name: String): DecideQuestion = select(name, "decide")
-    public fun score(name: String): ScoreQuestion = select(name, "score")
-    public fun filter(name: String): FilterQuestion = select(name, "filter")
-    public fun rank(name: String): RankQuestion = select(name, "rank")
-    public fun find(name: String): FindQuestion = select(name, "find")
-    public fun recognize(name: String): RecognizeQuestion = select(name, "recognize")
-    public fun relate(name: String): RelateQuestion = select(name, "relate")
+    /** The library selects the named question as [function], with the caller's enum [labels] when given, and refuses a missing name, another function or another domain in its own words. */
+    private fun selected(name: String, function: String, labels: List<String>? = null): EntryQuestion<*, *> {
+        val request = buildJsonObject {
+            put("operation", "toolbox"); put("language", LANGUAGE); put("saved", json)
+            putJsonObject("select") {
+                put("name", name); put("function", function)
+                if (labels != null) putJsonArray("labels") { labels.forEach { add(it) } }
+            }
+        }.toString().toByteArray(Charsets.UTF_8)
+        translateNative { GeneralClient.report(request, LANGUAGE) }
+        return entries.getValue(name)
+    }
+    public fun decide(name: String): DecideQuestion = selected(name, "decide") as DecideQuestion
+    public fun score(name: String): ScoreQuestion = selected(name, "score") as ScoreQuestion
+    public fun filter(name: String): FilterQuestion = selected(name, "filter") as FilterQuestion
+    public fun rank(name: String): RankQuestion = selected(name, "rank") as RankQuestion
+    public fun find(name: String): FindQuestion = selected(name, "find") as FindQuestion
+    public fun recognize(name: String): RecognizeQuestion = selected(name, "recognize") as RecognizeQuestion
+    public fun relate(name: String): RelateQuestion = selected(name, "relate") as RelateQuestion
     public fun choose(name: String): ChooseQuestion<String> {
-        val value = select<ChooseQuestion<*>>(name, "choose")
+        val value = selected(name, "choose") as ChooseQuestion<*>
         return ChooseQuestion(value.question, value.choices, value.threshold, value.field, value.name, value.descriptions)
     }
     public fun <E : Enum<E>> choose(name: String, type: KClass<E>): ChooseQuestion<E> {
-        val value = choose(name)
         val domain = Domain.enums(type)
-        if (domain.words != value.choices) throw UsageException(ErrorCode.USAGE_ARGUMENT, "Enum words must match saved choices in order")
+        val value = selected(name, "choose", domain.words) as ChooseQuestion<*>
         return ChooseQuestion(value.question, type, value.threshold, value.field, value.name,
             value.descriptions.mapKeys { domain.read(it.key) })
     }
     public fun tag(name: String): TagQuestion<String> {
-        val value = select<TagQuestion<*>>(name, "tag")
+        val value = selected(name, "tag") as TagQuestion<*>
         return TagQuestion(value.question, value.labels, value.threshold, value.field, value.name, value.descriptions)
     }
     public fun <E : Enum<E>> tag(name: String, type: KClass<E>): TagQuestion<E> {
-        val value = tag(name)
         val domain = Domain.enums(type)
-        if (domain.words != value.labels) throw UsageException(ErrorCode.USAGE_ARGUMENT, "Enum words must match saved labels in order")
+        val value = selected(name, "tag", domain.words) as TagQuestion<*>
         return TagQuestion(value.question, type, value.threshold, value.field, value.name,
             value.descriptions.mapKeys { domain.read(it.key) })
     }
@@ -80,31 +89,25 @@ public class Toolbox private constructor(admitted: DriverToolbox, originals: Map
     /** Reads toolboxes. */
     public companion object {
         /** Reads a toolbox saved by [toJson], in the `entries` format. */
-        public fun fromJson(json: String): Toolbox = admit(json, true)
+        public fun fromJson(json: String): Toolbox = Toolbox(admit("saved", JsonPrimitive(json)))
 
-        /** Reads a toolbox saved in a file by [toJson]. */
+        /** Load the saved `entries` format from a UTF-8 file. */
         public fun load(path: Path): Toolbox = fromJson(Files.readString(path))
 
-        /** Reads bare question definitions by name, as a JSON object without the `entries` wrapper. */
-        public fun fromDefinitions(json: String): Toolbox = admit(json, false)
-
-        private fun admit(json: String, saved: Boolean): Toolbox = try {
-            Toolbox(translate { if (saved) DriverToolbox.load(json) else DriverToolbox.definitions(json) })
-        } catch (error: UsageException) {
-            if (error.code != ErrorCode.USAGE_THRESHOLD) throw error
-            // Engine admission is authoritative; supply the Kotlin syntax after its refusal.
-            val root = try { fixedJson.parseToJsonElement(json) as? JsonObject } catch (_: kotlinx.serialization.SerializationException) { null }
-            val entries = if (saved) root?.get("entries") as? JsonObject else root
-            val band = entries?.values?.any { entry ->
-                val question = (if (saved) (entry as? JsonObject)?.get("question") else entry) as? JsonObject
-                val threshold = question?.get("threshold") as? JsonObject
-                (question?.get("function") as? JsonPrimitive)?.content == "filter" && threshold?.containsKey("low") == true && threshold.containsKey("high")
-            } == true
-            if (error.code == ErrorCode.USAGE_THRESHOLD && band) throw UsageException(error.code, error.message + "; in Kotlin use decideStream for a band", error.httpStatus, error)
-            throw error
+        /** Read bare named question definitions, checked by the engine. */
+        public fun fromDefinitions(json: String): Toolbox {
+            val definitions = try { fixedJson.parseToJsonElement(json) } catch (_: kotlinx.serialization.SerializationException) { throw layerError("usage.question") }
+            return Toolbox(admit("questions", definitions))
         }
 
-        /** Reads a saved toolbox from a parsed JSON value. */
+        /** Run the toolbox operation with one member, saved text or named questions. */
+        private fun admit(member: String, value: JsonElement): JsonObject {
+            // Naming Kotlin lets the library word a refusal's hint with Kotlin's functions.
+            val request = buildJsonObject { put("operation", "toolbox"); put("language", LANGUAGE); put(member, value) }.toString().toByteArray(Charsets.UTF_8)
+            return fixedJson.parseToJsonElement(translateNative { GeneralClient.report(request, LANGUAGE) }).jsonObject
+        }
+
+        /** Read the saved `entries` format from a JSON element. */
         public fun parse(value: JsonElement): Toolbox = fromJson(value.toString())
     }
 }
@@ -123,7 +126,8 @@ public class AnnotationQuestions(entries: Map<String, AnnotationQuestion<*, *>>)
         /** Reads an annotate question's definition, such as `{"questions": {...}}`, checked by the engine. */
         public fun parse(value: JsonElement): AnnotationQuestions {
             val question = if (value is JsonObject) JsonObject(value + ("function" to JsonPrimitive("annotate"))) else value
-            translate { DriverClient.validateQuestion(question.toString().toByteArray(Charsets.UTF_8)) }
+            val request = buildJsonObject { put("operation", "question"); put("question", question) }.toString().toByteArray(Charsets.UTF_8)
+            translateNative { GeneralClient.report(request, LANGUAGE) }
             return AnnotationQuestions(question.jsonObject.getValue("questions").jsonObject.mapValues {
                 decodeQuestion(it.value.jsonObject) as AnnotationQuestion<*, *>
             })

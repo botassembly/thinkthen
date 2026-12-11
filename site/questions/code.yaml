@@ -1,4 +1,4 @@
-# Calling ThinkThen from code and SQL. Source: product (the packages and extensions 0.2.0 ships).
+# Calling ThinkThen from code and SQL. Source: product (the packages and extensions the release ships).
 - id: python
   question: How do I use ThinkThen from Python?
   source: product

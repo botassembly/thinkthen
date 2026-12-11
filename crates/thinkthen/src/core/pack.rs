@@ -7,12 +7,22 @@ use std::sync::Arc;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
-use crate::core::adapter::{Adapter, Reply};
+use crate::core::adapter::{Adapter, Reply, State};
 use crate::core::ask::{Ask, AskAnswer};
 use crate::core::error::{Error, ErrorKind};
+use crate::core::image::Image;
 use crate::core::record::{AdmittedRecord, Id, Record};
 use crate::core::row::{Outcome, Row};
 use crate::core::{Function, FunctionAnswers};
+
+const DEFAULT_STATE: State<'static> = State {
+    text: crate::core::ask::DEFAULT_STATE,
+    image: None,
+};
+
+/// Request body bytes per billed input token: Jev 1.14 billed about 0.24
+/// tokens per character in the 0875 check recorded in the Jev ledger.
+const BYTES_PER_TOKEN: usize = 4;
 
 /// One ask's identity: SHA-256 over the length-prefixed adapter, address,
 /// model, state and wire question. Its neighbors never change it.
@@ -55,9 +65,7 @@ impl<F: Function> Packer<F> {
         for field in [adapter.path(), address, model] {
             prefixed(field.as_bytes(), |part| seed.extend_from_slice(part));
         }
-        let empty_len = adapter
-            .encode(crate::core::ask::DEFAULT_STATE, model, &[])
-            .len();
+        let empty_len = adapter.empty_len(DEFAULT_STATE, model);
         Self {
             adapter,
             batch,
@@ -99,8 +107,17 @@ impl<F: Function> Packer<F> {
         history: Vec<Result<AskAnswer, Error>>,
         asks: impl FnOnce(&AdmittedRecord) -> Result<Vec<Ask>, Error>,
     ) -> Option<Chunk<F>> {
+        let mut once = false;
         let entry = record.as_ref().map_err(Clone::clone).and_then(|record| {
-            let prepared = asks(record)?
+            let asks = asks(record)?;
+            let asks = match self.text_once(record, &asks) {
+                Some(single) => {
+                    once = true;
+                    single
+                }
+                None => asks,
+            };
+            let prepared = asks
                 .into_iter()
                 .enumerate()
                 .map(|(position, ask)| self.prepare(ask, record, &history, position))
@@ -108,18 +125,20 @@ impl<F: Function> Packer<F> {
             let mut state_lengths = HashMap::new();
             // A byte-oversized ask prevents the record's whole round from sending.
             for (ask, question, _, _) in prepared.iter().flatten() {
-                let empty_len = *state_lengths.entry(ask.state()).or_insert_with(|| {
-                    self.adapter
-                        .encode(ask.state(), &self.open.model, &[])
-                        .len()
-                });
-                self.validate_size(empty_len, question)?;
+                let state = State {
+                    text: ask.state(),
+                    image: record.record().image.as_ref(),
+                };
+                let empty_len = *state_lengths
+                    .entry(state.text)
+                    .or_insert_with(|| self.adapter.empty_len(state, &self.open.model));
+                self.validate_size(empty_len, question, state.request_limit(self.limits))?;
             }
             Ok(prepared)
         });
         let mut extra = 0;
         let mut added = std::collections::HashSet::new();
-        if let Ok(questions) = &entry {
+        if let (Ok(questions), false) = (&entry, once) {
             for (_, question, key, _) in questions.iter().flatten() {
                 if !self.open.slots.contains_key(key) && added.insert(*key) {
                     extra += self
@@ -128,31 +147,27 @@ impl<F: Function> Packer<F> {
                 }
             }
         }
-        let state_changed = entry
-            .as_ref()
-            .ok()
-            .and_then(|asks| {
-                asks.iter()
-                    .flatten()
-                    .next()
-                    .map(|(ask, _, _, _)| ask.state())
-            })
-            .zip(
-                self.open
-                    .questions
-                    .last()
-                    .map(|question| question.state.as_ref()),
-            )
-            .is_some_and(|(next, held)| next != held);
+        let state_changed = !once
+            && entry
+                .as_ref()
+                .ok()
+                .and_then(|asks| {
+                    asks.iter().flatten().next().map(|(ask, _, _, _)| State {
+                        text: ask.state(),
+                        image: record.as_ref().ok().and_then(|r| r.record().image.as_ref()),
+                    })
+                })
+                .zip(self.open.shared().last().map(EncodedAsk::state))
+                .is_some_and(|(next, held)| next != held);
         let full = state_changed
             || self.open.entries.len() == self.batch.get()
-            || self.open.len + extra > self.limits.request_bytes.get()
+            || self.open.len + extra > self.open.request_limit()
             || self
                 .limits
                 .questions
                 .is_some_and(|limit| self.open.questions.len() + added.len() > limit.get());
         let closed = (full && !self.open.entries.is_empty()).then(|| self.take());
-        self.open.add(id, record, entry);
+        self.open.add(id, record, entry, once);
         if let Some(entry) = self.open.entries.last_mut() {
             entry.3 = history;
         }
@@ -185,6 +200,9 @@ impl<F: Function> Packer<F> {
         let mut hasher = Sha256::new();
         hasher.update(&self.seed);
         prefixed(ask.state().as_bytes(), |part| hasher.update(part));
+        if let Some(image) = &record.record().image {
+            prefixed(image.reference().as_bytes(), |part| hasher.update(part));
+        }
         prefixed(question.get().as_bytes(), |part| hasher.update(part));
         let stub_key = F::stub_key(
             FunctionAnswers::new(&self.question, record, history),
@@ -195,13 +213,55 @@ impl<F: Function> Packer<F> {
         Ok((ask, question, AskKey(hasher.finalize().into()), stub_key))
     }
 
-    fn validate_size(&self, empty_len: usize, question: &RawValue) -> Result<(), Error> {
-        if empty_len + self.adapter.entry_len(0, question) > self.limits.request_bytes.get() {
+    /// The record's asks with its text sent once as the request state, when they
+    /// all quote the same text and that costs less than quoting it in each,
+    /// counting the backend's charge for the record's own request.
+    fn text_once(&self, record: &AdmittedRecord, asks: &[Ask]) -> Option<Vec<Ask>> {
+        let charge = self.limits.request_tokens?;
+        if asks.len() < 2 || record.record().image.is_some() {
+            return None;
+        }
+        let mut text = None;
+        let mut once = Vec::with_capacity(asks.len());
+        for ask in asks {
+            let (quoted, single) = crate::core::function::unquoted(ask.clone())?;
+            if *text.get_or_insert_with(|| quoted.clone()) != quoted {
+                return None;
+            }
+            once.push(single);
+        }
+        let text = text?;
+        let bytes = |asks: &[Ask]| -> Option<usize> {
+            asks.iter()
+                .enumerate()
+                .map(|(place, ask)| {
+                    let question = self.adapter.question(ask, self.limits).ok()?;
+                    Some(self.adapter.entry_len(place + 1, &question))
+                })
+                .sum()
+        };
+        let state = State {
+            text: &text,
+            image: None,
+        };
+        let single = charge
+            .saturating_mul(BYTES_PER_TOKEN)
+            .saturating_add(self.adapter.empty_len(state, &self.open.model))
+            .saturating_add(bytes(&once)?);
+        (single < bytes(asks)?).then_some(once)
+    }
+
+    fn validate_size(
+        &self,
+        empty_len: usize,
+        question: &RawValue,
+        limit: usize,
+    ) -> Result<(), Error> {
+        if empty_len + self.adapter.entry_len(0, question) > limit {
             return Err(Error::new(
                 ErrorKind::BackendLimit,
                 format!(
-                    "the record's question is larger than the backend request limit of {} bytes",
-                    self.limits.request_bytes
+                    "the record's question is larger than the backend request limit of {limit} bytes"
                 ),
             ));
         }
@@ -233,8 +293,20 @@ type Entry = (
 
 #[derive(Debug)]
 struct EncodedAsk {
-    state: std::sync::Arc<str>,
+    text: std::sync::Arc<str>,
+    image: Option<Image>,
     body: Box<RawValue>,
+    /// Its record's text goes once, as the state of the record's own request.
+    once: bool,
+}
+
+impl EncodedAsk {
+    fn state(&self) -> State<'_> {
+        State {
+            text: &self.text,
+            image: self.image.as_ref(),
+        }
+    }
 }
 
 /// An ordered record group and the distinct questions in its current round.
@@ -279,17 +351,32 @@ impl<F: Function> Chunk<F> {
         id: Id,
         field: Result<AdmittedRecord, Error>,
         entry: Result<Vec<Prepared>, Error>,
+        once: bool,
     ) {
+        let image = field
+            .as_ref()
+            .ok()
+            .and_then(|record| record.record().image.as_ref());
         let entry = entry.map(|asks| {
             asks.into_iter()
                 .map(|ask| {
                     ask.map(|(ask, question, key, stub_key)| {
                         let slot = *self.slots.entry(key).or_insert_with(|| {
-                            self.len += self.adapter.entry_len(self.questions.len(), &question);
-                            self.questions.push(EncodedAsk {
-                                state: ask.shared_state(),
+                            let encoded = EncodedAsk {
+                                text: ask.shared_state(),
+                                image: image.cloned(),
                                 body: question,
-                            });
+                                once,
+                            };
+                            if !once {
+                                if !self.questions.iter().any(|held| !held.once) && image.is_some()
+                                {
+                                    self.len = self.adapter.empty_len(encoded.state(), &self.model);
+                                }
+                                self.len +=
+                                    self.adapter.entry_len(self.questions.len(), &encoded.body);
+                            }
+                            self.questions.push(encoded);
                             self.questions.len() - 1
                         });
                         (key, slot, ask, stub_key)
@@ -300,56 +387,65 @@ impl<F: Function> Chunk<F> {
         self.entries.push((id, field, entry, Vec::new()));
     }
 
+    /// The questions that share requests, without those sending their text once.
+    fn shared(&self) -> impl DoubleEndedIterator<Item = &EncodedAsk> {
+        self.questions.iter().filter(|question| !question.once)
+    }
+
+    fn request_limit(&self) -> usize {
+        self.shared()
+            .last()
+            .map_or(DEFAULT_STATE, EncodedAsk::state)
+            .request_limit(self.limits)
+    }
+
     /// Bounded wire requests for this round, retaining their original answer slots.
+    /// Questions that share requests come first; each text sent once has its own.
     #[must_use]
     pub(crate) fn requests(&self) -> Vec<Request<'_>> {
+        let slots = self.questions.iter().enumerate();
+        let ordered = slots
+            .clone()
+            .filter(|(_, question)| !question.once)
+            .chain(slots.filter(|(_, question)| question.once));
         let mut requests = Vec::new();
-        let mut start = 0;
-        let mut state = self
-            .questions
-            .first()
-            .map_or(crate::core::ask::DEFAULT_STATE, |question| {
-                question.state.as_ref()
-            });
-        let mut len = self.adapter.encode(state, &self.model, &[]).len();
-        for (slot, question) in self.questions.iter().enumerate() {
-            let next_state = question.state.as_ref();
-            let extra = self.adapter.entry_len(slot - start, &question.body);
-            if slot > start
+        let mut group: Vec<(usize, &EncodedAsk)> = Vec::new();
+        let mut state = DEFAULT_STATE;
+        let mut len = 0;
+        for (slot, question) in ordered {
+            let next_state = question.state();
+            let extra = self.adapter.entry_len(group.len(), &question.body);
+            if !group.is_empty()
                 && (state != next_state
-                    || len + extra > self.limits.request_bytes.get()
+                    || len + extra > state.request_limit(self.limits)
                     || self
                         .limits
                         .questions
-                        .is_some_and(|max| slot - start == max.get()))
+                        .is_some_and(|max| group.len() == max.get()))
             {
-                requests.push(self.request(start, slot));
-                start = slot;
-                state = next_state;
-                len = self.adapter.encode(state, &self.model, &[]).len();
+                requests.push(self.request(std::mem::take(&mut group)));
             }
-            len += self.adapter.entry_len(slot - start, &question.body);
+            if group.is_empty() {
+                state = next_state;
+                len = self.adapter.empty_len(state, &self.model);
+            }
+            len += self.adapter.entry_len(group.len(), &question.body);
+            group.push((slot, question));
         }
-        if start < self.questions.len() {
-            requests.push(self.request(start, self.questions.len()));
+        if !group.is_empty() {
+            requests.push(self.request(group));
         }
         requests
     }
 
-    #[expect(
-        clippy::indexing_slicing,
-        reason = "ranges come from this question vector"
-    )]
-    fn request(&self, start: usize, end: usize) -> Request<'_> {
+    fn request<'a>(&'a self, questions: Vec<(usize, &'a EncodedAsk)>) -> Request<'a> {
         Request {
             adapter: self.adapter,
             model: &self.model,
-            state: &self.questions[start].state,
-            questions: self.questions[start..end]
-                .iter()
-                .enumerate()
-                .map(|(index, ask)| (start + index, ask))
-                .collect(),
+            state: questions
+                .first()
+                .map_or(DEFAULT_STATE, |(_, question)| question.state()),
+            questions,
         }
     }
 
@@ -452,7 +548,7 @@ impl<F: Function> Chunk<F> {
 pub(crate) struct Request<'a> {
     adapter: Adapter,
     model: &'a str,
-    state: &'a str,
+    state: State<'a>,
     questions: Vec<(usize, &'a EncodedAsk)>,
 }
 
@@ -466,6 +562,10 @@ impl<'a> Request<'a> {
             .map(|(_, question)| question.body.as_ref())
             .collect();
         self.adapter.encode(self.state, self.model, &questions)
+    }
+
+    pub(crate) fn image_header(&self) -> Option<(&'static str, &'static str)> {
+        self.adapter.image_header(self.state)
     }
 
     /// Split a refused request once when it holds more than one question.

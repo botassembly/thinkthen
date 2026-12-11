@@ -13,6 +13,7 @@
   "expected": {
     "error": "usage.batch"
   },
+  "expected_class": "usage",
   "requests": 0,
   "client": {
     "batch": 0

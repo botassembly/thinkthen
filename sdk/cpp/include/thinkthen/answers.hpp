@@ -10,7 +10,8 @@
 #include <algorithm>
 #include <format>
 #include <typeindex>
-namespace thinkthen { inline namespace v0_2 {
+#include <span>
+namespace thinkthen { inline namespace v0_3 {
 /// A row is answered, not sure, or failed.
 enum class status : std::uint32_t {
     /// answered: The row has an answer.
@@ -136,8 +137,6 @@ struct record_encoding {
 }
 /// An owned input suitable for a deferred stream.
 using record = std::variant<text, json_text, missing_record, owned_text, owned_json_text>;
-/// An existing owned-record spelling for explicit encodings.
-using owned_record = record;
 /// Convert ordinary UTF-8 text without keeping another copy at the host boundary.
 [[nodiscard]] inline record to_record(std::string_view value) { return text{value}; }
 /// Pass an explicit text, JSON or missing encoding through unchanged.
@@ -148,7 +147,7 @@ using owned_record = record;
 [[nodiscard]] inline record to_record(const owned_text& value) { return value; }
 [[nodiscard]] inline record to_record(const owned_json_text& value) { return value; }
 /// A pull source; return nullopt to end input.
-using record_source = std::function<std::optional<owned_record>()>;
+using record_source = std::function<std::optional<record>()>;
 /// A move-only result, optionally retaining the caller's record type.
 template<class Q, class T = void> class row;
 namespace detail { struct row_metadata; }
@@ -178,104 +177,71 @@ template<class E> struct result_traits<tag<E>> { using answer = std::set<E>; usi
 template<class E> struct result_traits<score<E>> { using answer = double; using detail = level_detail; };
 template<class E> struct result_traits<rank<E>> { using answer = std::uint64_t; using detail = level_detail; };
 namespace detail {
-using value_owner = owner<thinkthen_value, thinkthen_value_free>;
-[[nodiscard]] inline thinkthen::status status(std::uint32_t value) {
-    switch (value) {
-        case THINKTHEN_STATUS_ANSWERED: return thinkthen::status::answered;
-        case THINKTHEN_STATUS_UNSURE: return thinkthen::status::unsure;
-        case THINKTHEN_STATUS_FAILED: return thinkthen::status::failed;
-        default: incompatible();
-    }
-}
-[[nodiscard]] inline thinkthen::backend backend(std::uint32_t value) {
-    switch (value) {
-        case THINKTHEN_BACKEND_SYSTEMONE: return thinkthen::backend::systemone;
-        case THINKTHEN_BACKEND_OPENAI: return thinkthen::backend::openai;
-        case THINKTHEN_BACKEND_STUB: return thinkthen::backend::stub;
-        default: incompatible();
-    }
-}
 inline name name_value(const thinkthen_name& n) { return {copy(n.kind), copy(n.text), n.start, n.end, n.probability}; }
 inline endpoint endpoint_value(const thinkthen_endpoint& v) { return {copy(v.kind), copy(v.text), v.start, v.end}; }
 inline relation relation_value(const thinkthen_relation& v) {
-    if (v.either > 1) incompatible();
-    return {endpoint_value(v.source), endpoint_value(v.target), copy(v.relation), v.probability,
-        v.either != 0};
+    return {endpoint_value(v.source), endpoint_value(v.target), copy(v.relation), v.probability, v.either != 0};
 }
 inline span span_value(const thinkthen_span& v) { return {copy(v.text), v.start, v.end}; }
-template<class T, class Count, class At, class Convert> inline auto collection(const thinkthen_value* v, Count count, At at, Convert convert) {
-    using result = decltype(convert(T{}));
-    std::vector<result> values;
-    auto n = get<std::size_t>(count, v);
-    values.reserve(n);
-    for (std::size_t i = 0; i < n; ++i) values.push_back(convert(get<T>(at, v, i)));
+template<class T, class F> inline std::span<const T> borrowed(F reader, const thinkthen_row* row) {
+    const T* values{}; std::size_t count{};
+    invoke(reader, row, &values, &count);
+    return {values, count};
+}
+template<class T, class F, class Convert> inline auto collection(F reader, const thinkthen_row* row, Convert convert) {
+    std::vector<decltype(convert(std::declval<const T&>()))> values;
+    for (const auto& value : borrowed<T>(reader, row)) values.push_back(convert(value));
     return values;
 }
-template<class Q> typename result_traits<Q>::answer answer(const thinkthen_value* v) {
-    if constexpr (Q::kind == function::decide || Q::kind == function::filter) {
-        return get<std::uint8_t>(thinkthen_value_bool, v) != 0;
+inline std::map<std::string, double> probabilities(const thinkthen_probability* values, std::size_t count) {
+    std::map<std::string, double> result;
+    for (std::size_t i = 0; i < count; ++i) result.emplace(copy(values[i].label), values[i].probability);
+    return result;
+}
+template<class Q> typename result_traits<Q>::answer answer(const thinkthen_row* row) {
+    // The library gives a filter only the records it keeps.
+    if constexpr (Q::kind == function::filter) return true;
+    else if constexpr (Q::kind == function::decide) {
+        return get<bool>(thinkthen_row_answer_bool, row);
     } else if constexpr (Q::kind == function::choose)
-        return member<typename Q::member_type>(copy(get<thinkthen_text>(thinkthen_value_choice, v)));
-    else if constexpr (Q::kind == function::score) return get<double>(thinkthen_value_number, v);
-    else if constexpr (Q::kind == function::rank) return get<std::uint64_t>(thinkthen_value_rank, v);
+        return member<typename Q::member_type>(copy(get<thinkthen_text>(thinkthen_row_answer_choice_text, row)));
+    else if constexpr (Q::kind == function::score) return get<double>(thinkthen_row_answer_score, row);
+    else if constexpr (Q::kind == function::rank) return get<std::uint64_t>(thinkthen_row_answer_rank, row);
     else if constexpr (Q::kind == function::tag) {
         typename result_traits<Q>::answer values;
-        const auto count = get<std::size_t>(thinkthen_value_tag_count, v);
-        for (std::size_t i = 0; i < count; ++i)
-            values.insert(member<typename Q::member_type>(copy(get<thinkthen_text>(thinkthen_value_tag_at, v, i))));
+        for (const auto& label : borrowed<thinkthen_text>(thinkthen_row_answer_tag_labels, row))
+            values.insert(member<typename Q::member_type>(copy(label)));
         return values;
     } else if constexpr (Q::kind == function::find) {
-        auto value = get<thinkthen_span>(thinkthen_value_span, v);
+        auto value = get<thinkthen_span>(thinkthen_row_answer_span, row);
         return value.present ? std::optional<span>{span_value(value)} : std::nullopt;
     } else if constexpr (Q::kind == function::recognize)
-        return collection<thinkthen_name>(v, thinkthen_value_name_count, thinkthen_value_name_at, name_value);
-    else return collection<thinkthen_relation>(v, thinkthen_value_relation_count, thinkthen_value_relation_at, relation_value);
+        return collection<thinkthen_name>(thinkthen_row_answer_names, row, name_value);
+    else return collection<thinkthen_relation>(thinkthen_row_answer_relations, row, relation_value);
 }
-inline label_detail labels(const thinkthen_value* v) {
-    label_detail result;
-    auto n = get<std::size_t>(thinkthen_value_label_count, v);
-    for (std::size_t i = 0; i < n; ++i) {
-        auto p = get<thinkthen_probability>(thinkthen_value_label_at, v, i);
-        result.labels.emplace(copy(p.label), p.probability);
-    }
-    return result;
-}
-inline recognition_detail recognition(const thinkthen_value* v) {
+inline recognition_detail recognition(const thinkthen_row* row) {
     recognition_detail result;
-    auto n = get<std::size_t>(thinkthen_value_piece_count, v);
-    for (std::size_t i = 0; i < n; ++i) {
-        auto s = get<thinkthen_span>(thinkthen_value_piece_at, v, i);
-        std::map<std::string, double> tags;
-        auto count = get<std::size_t>(thinkthen_value_piece_tag_count, v, i);
-        for (std::size_t j = 0; j < count; ++j) {
-            auto p = get<thinkthen_probability>(thinkthen_value_piece_tag_at, v, i, j);
-            tags.emplace(copy(p.label), p.probability);
-        }
-        result.pieces.push_back({copy(s.text), s.start, s.end,
+    const auto detail = get<thinkthen_recognition_detail>(thinkthen_row_detail_pieces, row);
+    for (const auto& piece : std::span(detail.pieces, detail.piece_count)) {
+        const auto tags = probabilities(piece.tags, piece.tag_count);
+        result.pieces.push_back({copy(piece.span.text), piece.span.start, piece.span.end,
             {tags.at("BEGIN"), tags.at("INSIDE"), tags.at("END"), tags.at("SINGLE"), tags.at("OUT")}});
     }
-    n = get<std::size_t>(thinkthen_value_kind_count, v);
-    for (std::size_t i = 0; i < n; ++i) {
-        auto s = get<thinkthen_span>(thinkthen_value_kind_span, v, i);
-        kind_detail k{copy(s.text), s.start, s.end, {}};
-        auto count = get<std::size_t>(thinkthen_value_kind_probability_count, v, i);
-        for (std::size_t j = 0; j < count; ++j) {
-            auto p = get<thinkthen_probability>(thinkthen_value_kind_probability_at, v, i, j);
-            k.kinds.emplace(copy(p.label), p.probability);
-        }
-        result.names.push_back(std::move(k));
-    }
+    for (const auto& name : std::span(detail.names, detail.name_count))
+        result.names.push_back({copy(name.span.text), name.span.start, name.span.end, probabilities(name.kinds, name.kind_count)});
     return result;
 }
-template<class Q> typename result_traits<Q>::detail detail_value(const thinkthen_value* v) {
-    if constexpr (Q::kind == function::choose || Q::kind == function::tag) return labels(v);
-    else if constexpr (Q::kind == function::score || Q::kind == function::rank) return {
-        collection<double>(v, thinkthen_value_level_count, thinkthen_value_level_at, [](double p) { return p; })};
-    else if constexpr (Q::kind == function::recognize) return recognition(v);
+template<class Q> typename result_traits<Q>::detail detail_value(const thinkthen_row* row) {
+    if constexpr (Q::kind == function::choose || Q::kind == function::tag) {
+        const auto labels = borrowed<thinkthen_probability>(thinkthen_row_detail_labels, row);
+        return {probabilities(labels.data(), labels.size())};
+    } else if constexpr (Q::kind == function::score || Q::kind == function::rank) {
+        const auto levels = borrowed<double>(thinkthen_row_detail_levels, row);
+        return {std::vector<double>(levels.begin(), levels.end())};
+    } else if constexpr (Q::kind == function::recognize) return recognition(row);
     else if constexpr (Q::kind == function::relate) return {
-        collection<thinkthen_name>(v, thinkthen_value_name_count, thinkthen_value_name_at,
-            name_value),
-        collection<thinkthen_relation>(v, thinkthen_value_pair_count, thinkthen_value_pair_at, relation_value)};
+        collection<thinkthen_name>(thinkthen_row_detail_names, row, name_value),
+        collection<thinkthen_relation>(thinkthen_row_detail_pairs, row, relation_value)};
     else return {};
 }
 }
@@ -285,35 +251,20 @@ struct row_metadata {
     std::uint64_t position;
     record_id id;
     thinkthen::source origin;
-    std::string id_json;
 };
-inline row_metadata metadata(const thinkthen_row& native, const thinkthen_value* value) {
+inline row_metadata metadata(const thinkthen_row& native) {
     record_id id;
-    const auto encoded = get<thinkthen_id>(thinkthen_value_id, value);
+    const auto encoded = get<thinkthen_id>(thinkthen_row_id, &native);
     switch (encoded.kind) {
     case THINKTHEN_ID_ABSENT: break;
     case THINKTHEN_ID_STRING: id = copy(encoded.text); break;
     case THINKTHEN_ID_SIGNED: id = encoded.signed_value; break;
     case THINKTHEN_ID_UNSIGNED: id = encoded.unsigned_value; break;
-    default: incompatible();
     }
-    const auto origin = get<thinkthen_source>(thinkthen_value_source, value);
-    const auto name = get<thinkthen_text>(thinkthen_value_source_name, value);
-    std::string encoded_id;
-    std::visit([&](const auto& value) {
-        using T = std::decay_t<decltype(value)>;
-        if constexpr(std::same_as<T,std::string>) {
-            encoded_id = "\"";
-            for(unsigned char c:value) {
-                if(c=='"' || c=='\\'){encoded_id+='\\';encoded_id+=static_cast<char>(c);}
-                else if(c<32){encoded_id+="\\u00";encoded_id+="0123456789abcdef"[c>>4];encoded_id+="0123456789abcdef"[c&15];}
-                else encoded_id+=static_cast<char>(c);
-            }
-            encoded_id+='"';
-        } else if constexpr(!std::same_as<T,std::monostate>) encoded_id=std::to_string(value);
-    },id);
-    return {native.position, std::move(id), {copy(origin.question_identity), backend(origin.backend),
-        copy(origin.model), name.data ? std::optional<std::string>{copy(name)} : std::nullopt}, std::move(encoded_id)};
+    const auto origin = get<thinkthen_source>(thinkthen_row_source, &native);
+    const auto name = get<thinkthen_text>(thinkthen_row_source_name, &native);
+    return {native.position, std::move(id), {copy(origin.question_identity), static_cast<thinkthen::backend>(origin.backend),
+        copy(origin.model), name.data ? std::optional<std::string>{copy(name)} : std::nullopt}};
 }
 template<class Q> void expect_function(const thinkthen_row* value) {
     if (value->function == static_cast<thinkthen_function>(Q::kind)) return;
@@ -345,21 +296,15 @@ template<class Q> struct row_storage {
     row_storage(native_row value, std::optional<row_metadata> parent)
         : native(std::make_shared<native_row>(std::move(value))) {
         expect_function<Q>(&native->value);
-        value_owner snapshot(get<thinkthen_value*>(thinkthen_row_values, &native->value), thinkthen_value_free);
-        meta = parent ? std::move(*parent) : metadata(native->value, snapshot.get());
+        meta = parent ? std::move(*parent) : metadata(native->value);
         if (native->value.status == THINKTHEN_STATUS_ANSWERED) {
-            if constexpr (Q::kind == function::annotate)
-                answer.emplace(native, meta);
-            else answer.emplace(thinkthen::detail::answer<Q>(snapshot.get()));
+            if constexpr (Q::kind == function::annotate) answer.emplace(native, meta);
+            else answer.emplace(thinkthen::detail::answer<Q>(&native->value));
         }
-        if (get<std::uint8_t>(thinkthen_value_has_detail, snapshot.get()))
-            detail.emplace(detail_value<Q>(snapshot.get()));
-        if (native->value.status == THINKTHEN_STATUS_FAILED) {
-            diagnostic result;
-            const auto rc = thinkthen_row_err_if_failed(&native->value, &result.value);
-            if (rc >= 0) incompatible();
+        if (get<std::uint8_t>(thinkthen_row_has_detail, &native->value)) detail.emplace(detail_value<Q>(&native->value));
+        diagnostic result;
+        if (native->value.status == THINKTHEN_STATUS_FAILED && thinkthen_row_err_if_failed(&native->value, &result.value) < 0)
             failure.emplace(thinkthen::detail::failure(result.value));
-        }
     }
 };
 }
@@ -411,8 +356,6 @@ public:
     row&& throw_if_failed() && { throw_if_failed(); return std::move(*this); }
     [[nodiscard]] std::uint64_t position() const noexcept { return value_->meta.position; }
     [[nodiscard]] const detail::record_id& id() const noexcept { return value_->meta.id; }
-    /// Existing encoded-ID accessor, preserving string and integer identity.
-    [[nodiscard]] std::string_view id_json() const noexcept { return value_->meta.id_json; }
     [[nodiscard]] const thinkthen::source& source() const noexcept { return value_->meta.origin; }
     template<class U = T> requires (!std::is_void_v<U>)
     [[nodiscard]] const U& item() const noexcept { return *item_; }

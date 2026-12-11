@@ -1,39 +1,109 @@
 .tt_state <- new.env(parent = emptyenv())
 
-.tt_native <- function(name, ...) {
-  result <- .Call(paste0("wrap__", name), ..., PACKAGE = "thinkthen")
-  if (!is.null(result$error)) {
-    error <- result$error
-    family <- error$family
-    if (error$code %in% c("usage.key-missing", .tt_abi_code) ||
-        (name == "r_client" && identical(error$code, "local.io"))) family <- "setup"
-    if (name == "r_question") family <- "usage"
-    rlang::abort(error$message,
-      class = c(paste0("thinkthen_", family, "_error"),
-                if (identical(error$code, "local.cancelled")) "thinkthen_cancelled_error",
-                "thinkthen_error"),
-      code = error$code, http_status = error$http_status, call = rlang::caller_env(),
-      trace = rlang::trace_back(bottom = globalenv()))
+# Raise the library's error JSON as a condition of its class. An error carrying a `failed`
+# list, from a filter's kept view, is R's failed condition with those rows, whatever its class.
+.tt_raise <- function(json) {
+  error <- jsonlite::fromJSON(json, simplifyVector = FALSE, bigint_as_char = TRUE)
+  if (!is.null(error$failed)) {
+    lines <- vapply(error$failed, function(row) .tt_printed(.tt_json(row)), character(1))
+    rlang::abort(if (length(lines)) paste(lines, collapse = "\n") else error$message,
+      class = c("thinkthen_failed", "thinkthen_no_answer", "thinkthen_error"),
+      code = error$code, http_status = error$http_status, rows = error$failed, call = NULL)
   }
-  result
+  rlang::abort(error$message,
+    class = c(paste0("thinkthen_", error$class, "_error"), "thinkthen_error"),
+    code = error$code, http_status = error$http_status, call = NULL,
+    trace = rlang::trace_back(bottom = globalenv()))
 }
 
-.tt_r_error <- function(message, code) {
-  rlang::abort(message, class = c("thinkthen_usage_error", "thinkthen_error"),
-               code = "usage.argument", call = rlang::caller_env())
+# A result row's text, or a form entry's, as the library prints it from its JSON.
+.tt_printed <- function(json) .tt_value(.Call(C_tt_row_string, json))
+
+# The JSON a native step gave, or its error raised.
+.tt_value <- function(step) {
+  if (step$status < 0L) .tt_raise(step$json)
+  step$json
+}
+
+# Raise the standard error R raises itself, worded by the library, or as the library words
+# the case at a layer site.
+.tt_layer_error <- function(code, function_name = NULL, site = NULL) {
+  request <- list(code = code, language = "r")
+  if (!is.null(function_name)) request[["function"]] <- function_name
+  if (!is.null(site)) request$site <- site
+  .tt_raise(.Call(C_tt_layer_error, .tt_json(request))$json)
+}
+
+# Run one general request. Records beyond the request's own are sent as the call asks for
+# them; NA is a record R cannot write. Each result goes to `each`, or all are returned.
+.tt_general <- function(request, client = NULL, records = character(), each = NULL) {
+  call <- .tt_value(.Call(C_tt_general_open, client, request))
+  on.exit(.Call(C_tt_general_close, call))
+  results <- list()
+  sent <- 0L
+  repeat {
+    step <- .Call(C_tt_general_next, call)
+    if (step$status == 0L) {
+      if (is.null(each)) results[[length(results) + 1L]] <- step$json else each(step$json)
+    } else if (step$status == 2L) {
+      if (sent < length(records)) {
+        sent <- sent + 1L
+        .tt_value(.Call(C_tt_general_send, call, records[sent]))
+      } else .Call(C_tt_general_end_input, call)
+    } else if (step$status == 1L) {
+      return(results)
+    } else .tt_raise(step$json)
+  }
+}
+
+# One operation's one result, from a request R writes as JSON.
+.tt_operation <- function(request, client, code = "usage.question") {
+  .tt_general(.tt_context_json(request, code), .tt_pointer(client))[[1]]
+}
+
+# Question and toolbox admission need no backend. Without a caller's client the request
+# names R, so the library words its hints for R.
+.tt_admit <- function(request, client = NULL) {
+  if (!is.null(client)) return(.tt_operation(request, client))
+  request$language <- "r"
+  .tt_general(.tt_context_json(request, "usage.question"))[[1]]
+}
+
+# The backend names this library takes, as describe lists them.
+.tt_backends <- function() {
+  if (is.null(.tt_state$backends)) {
+    described <- jsonlite::fromJSON(.tt_admit(list(operation = "describe")), simplifyVector = FALSE)
+    .tt_state$backends <- unlist(described$backends)
+  }
+  .tt_state$backends
+}
+
+#' Run any operation the library offers, from a request naming it.
+#'
+#' Use it for operations R has no function of its own for, such as
+#' `list(operation = "describe")`. Each result comes back as plain R lists.
+#'
+#' @param request A named list naming `operation`, written as one JSON object.
+#' @param client A client from [tt_client()], or `NULL` for none.
+#' @return A list with one element per result.
+#' @export
+tt_call <- function(request, client = NULL) {
+  results <- .tt_general(.tt_context_json(request, "usage.argument"), .tt_pointer(client, allow_null = TRUE))
+  lapply(results, jsonlite::fromJSON, simplifyVector = FALSE, bigint_as_char = TRUE)
 }
 
 .tt_dots <- function(...) {
   values <- rlang::enquos(..., .ignore_empty = "none")
   if (length(values) && (is.null(names(values)) || anyNA(names(values)) || any(!nzchar(names(values))))) {
-    .tt_r_error("Arguments in ... must be named.", "arguments")
+    .tt_layer_error("usage.argument")
   }
   list(...)
 }
 
-.tt_json <- function(value) {
-  as.character(jsonlite::toJSON(value, auto_unbox = TRUE, null = "null",
-                               na = "null", digits = I(17), force = FALSE))
+# `verbatim` writes values of class json as they are: R's exact ids, never a caller's value.
+.tt_json <- function(value, verbatim = FALSE) {
+  as.character(jsonlite::toJSON(value, auto_unbox = TRUE, null = "null", na = "null",
+                                digits = I(17), force = FALSE, json_verbatim = verbatim))
 }
 
 # Configuration cannot use JSON null as a replacement for a missing or nonfinite R value.
@@ -47,17 +117,18 @@
   TRUE
 }
 
-.tt_conversion <- function(helper, code) {
-  tryCatch(force(code), error = function(error) {
+# Run code; an R failure to write a value becomes the library's error for `code`.
+.tt_conversion <- function(code, expr) {
+  tryCatch(force(expr), error = function(error) {
     if (inherits(error, "thinkthen_error")) stop(error)
-    .tt_native(helper)
+    .tt_layer_error(code)
   })
 }
 
-.tt_context_json <- function(value, helper) {
+.tt_context_json <- function(value, code) {
   force(value)
-  .tt_conversion(helper, {
-    if (!.tt_json_finite(value)) .tt_native(helper)
+  .tt_conversion(code, {
+    if (!.tt_json_finite(value)) .tt_layer_error(code)
     .tt_json(value)
   })
 }
@@ -67,36 +138,47 @@
   c(values[!vapply(values, is.null, logical(1))], .dots)
 }
 
-#' Create an engine client; an omitted backend reads THINKTHEN_BACKEND.
+#' Create an engine client; an omitted backend is chosen by the library, as the command does.
 #'
 #' @rdname tt_client
 #' @export
 tt_client <- function(backend = NULL, ..., api_key = NULL, url = NULL,
                       model = NULL, batch = NULL, max_requests = NULL, retry = NULL) {
-  .tt_check_abi()
   dots <- .tt_dots(...)
-  if (is.null(backend)) {
-    backend <- Sys.getenv("THINKTHEN_BACKEND", unset = NA_character_)
-    if (identical(backend, NA_character_)) backend <- NULL
-  }
   force(backend); force(api_key); force(url); force(model); force(batch); force(max_requests); force(retry)
-  if (is.numeric(max_requests) && any(abs(max_requests) > 9007199254740991, na.rm = TRUE)) .tt_native("r_settings_conversion_error")
+  # JSON numbers past 2^53 would lose digits.
+  if (is.numeric(max_requests) && any(abs(max_requests) > 9007199254740991, na.rm = TRUE)) .tt_layer_error("usage.settings")
   if (inherits(retry, "tt_retry")) retry <- .tt_snapshot_value(retry)
   settings <- .tt_options(backend = backend, api_key = api_key, url = url,
                           model = model, batch = batch, max_requests = max_requests, retry = retry, .dots = dots)
   if (!length(settings)) settings <- structure(list(), names = character())
-  structure(.tt_native("r_client", .tt_context_json(settings, "r_settings_conversion_error"))$value,
-            class = "tt_client")
+  options <- .tt_context_json(list(language = "r", offsets = "code_points_inclusive", settings = settings),
+                              "usage.settings")
+  client <- new.env(parent = emptyenv())
+  client$pointer <- .tt_value(.Call(C_tt_client_open, options))
+  class(client) <- "tt_client"
+  client
 }
 
 print.tt_client <- function(x, ...) { cat("<tt_client>\n"); invisible(x) }
+
+# The open client's native handle; NULL only where an operation needs no client.
+.tt_pointer <- function(client, allow_null = FALSE) {
+  if (is.null(client) && allow_null) return(NULL)
+  if (!inherits(client, "tt_client")) .tt_layer_error("usage.argument")
+  if (is.null(client$pointer)) .tt_layer_error("usage.closed")
+  client$pointer
+}
+
 #' Copy cumulative client usage, including unresolved work in an early snapshot.
 #'
 #' @rdname tt_client
 #' @export
 tt_usage <- function(client) {
-  jsonlite::fromJSON(.tt_native("r_client_usage", client)$value,
-                     simplifyVector = FALSE, bigint_as_char = TRUE)
+  json <- if (inherits(client, "tt_client") && !is.null(client$usage)) client$usage else {
+    .tt_operation(list(operation = "usage"), client)
+  }
+  jsonlite::fromJSON(json, simplifyVector = FALSE, bigint_as_char = TRUE)
 }
 
 #' Release a client; repeated close is safe and scoped defaults borrow clients.
@@ -104,7 +186,11 @@ tt_usage <- function(client) {
 #' @rdname tt_client
 #' @export
 tt_close <- function(client) {
-  .Call("wrap__r_client_close", client, PACKAGE = "thinkthen")
+  if (inherits(client, "tt_client") && !is.null(client$pointer)) {
+    client$usage <- .tt_operation(list(operation = "usage", settled = TRUE), client)
+    .Call(C_tt_client_close, client$pointer)
+    client$pointer <- NULL
+  }
   invisible(NULL)
 }
 
@@ -130,7 +216,7 @@ with_tt_client <- function(client, code) {
   force(code)
 }
 
-#' Admit immutable retry settings with the shared engine.
+#' Keep retry settings for a client; the library checks them when the client opens.
 #'
 #' @rdname tt_client
 #' @export
@@ -140,57 +226,5 @@ tt_retry <- function(..., max_retries = NULL, initial_backoff_ms = NULL,
   retry <- .tt_options(max_retries = max_retries, initial_backoff_ms = initial_backoff_ms,
                        attempt_timeout_ms = attempt_timeout_ms, .dots = dots)
   if (!length(retry)) retry <- structure(list(), names = character())
-  canonical <- .tt_native("r_admit",
-    .tt_context_json(list(retry = retry), "r_settings_conversion_error"), 1L)$value
-  value <- jsonlite::fromJSON(canonical, simplifyVector = FALSE)$retry
-  .tt_snapshot(.tt_json(value), "tt_retry")
+  .tt_snapshot(.tt_context_json(retry, "usage.settings"), "tt_retry")
 }
-
-.tt_check_abi <- function() {
-  compatible <- tryCatch({
-    symbols <- names(getDLLRegisteredRoutines("thinkthen")$.Call)
-    if (!.tt_abi_version_export %in% symbols || !all(.tt_abi_exports %in% symbols)) {
-      FALSE
-    } else {
-      actual <- .Call(.tt_abi_version_export, PACKAGE = "thinkthen")
-      typeof(actual) == "integer" && length(actual) == 1L && !is.na(actual) &&
-        bitwShiftR(actual, 16L) == bitwShiftR(.tt_abi_version, 16L) &&
-        bitwAnd(actual, 65535L) >= bitwAnd(.tt_abi_version, 65535L)
-    }
-  }, error = function(error) FALSE)
-  if (!isTRUE(compatible)) .tt_check_abi_failure()
-
-  invisible(NULL)
-}
-
-.onLoad <- function(libname, pkgname) .tt_check_abi()
-
-.tt_restore <- function(original, selected) {
-  attrs <- attributes(original)
-  for (name in union(setdiff(names(attributes(selected)), "class"),
-                     intersect(names(attrs), c("names", "row.names", "dim", "dimnames")))) {
-    attrs[name] <- list(attr(selected, name))
-  }
-  attributes(selected) <- attrs
-  selected
-}
-
-.tt_subset <- function(x, positions) {
-  if (is.data.frame(x)) {
-    selected <- x[positions, , drop = FALSE]
-    for (column in seq_along(selected)) {
-      selected[[column]] <- .tt_restore(x[[column]], selected[[column]])
-    }
-  } else {
-    selected <- x[positions]
-  }
-  selected <- .tt_restore(x, selected)
-  attr(selected, ".thinkthen_function") <- NULL
-  # An index restored from the input describes the input's rows, not this subset's.
-  if (inherits(selected, "data.table")) {
-    attr(selected, "index") <- NULL
-    selected <- data.table::setalloccol(selected)
-  }
-  selected
-}
-

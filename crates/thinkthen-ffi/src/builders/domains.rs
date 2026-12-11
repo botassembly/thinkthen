@@ -8,13 +8,13 @@ use crate::{
     exports::{THINKTHEN_OK, operation},
     memory::{live, live_mut, text},
 };
-use thinkthen::{FunctionName, native};
+use thinkthen::{FunctionName, layer};
 unsafe fn words<'a>(
     data: *const *const u8,
     count: usize,
 ) -> Result<Vec<&'a str>, thinkthen::Error> {
     if count > 0 && data.is_null() {
-        return Err(native::abi_error());
+        return Err(layer::abi_error());
     }
     // SAFETY: callers lend count readable word pointers and NUL-terminated strings.
     unsafe {
@@ -22,7 +22,7 @@ unsafe fn words<'a>(
             .map(|i| {
                 let word = data.add(i).read();
                 if word.is_null() {
-                    return Err(native::argument_error(thinkthen::Code::UsageQuestion));
+                    return Err(layer::argument_error(thinkthen::Code::UsageQuestion));
                 }
                 text(word, usize::MAX)
             })

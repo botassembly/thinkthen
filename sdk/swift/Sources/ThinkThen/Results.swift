@@ -44,25 +44,13 @@ public struct Row<F: FunctionShape, Item: Sendable>: Sendable, Encodable, Equata
   public var isAnswered: Bool { status == .answered }
   public var isUnsure: Bool { status == .unsure }
   public var isFailed: Bool { status == .failed }
+  /// The answer, or the row's uncertainty or failure: the core gives an answered row its
+  /// answer, an unsure row its probability and a failed row its error.
   public var answer: F.Answer {
     get throws {
-      switch status {
-      case .answered:
-        guard let value else {
-          throw InternalError(code: .internalBug, message: "Answered result has no projected value")
-        }
-        return value
-      case .unsure:
-        guard let probability else {
-          throw InternalError(code: .internalBug, message: "Unsure result has no probability")
-        }
-        throw Unsure(probability: probability, row: erased)
-      case .failed:
-        guard let error else {
-          throw InternalError(code: .internalBug, message: "Failed result has no diagnostic")
-        }
-        throw Failed(error, rows: [erased])
-      }
+      if let value { return value }
+      if let error { throw Failed(error, rows: [erased]) }
+      throw Unsure(probability: probability ?? 0, row: erased)
     }
   }
   @discardableResult public func throwIfFailed() throws -> Self {
@@ -83,9 +71,6 @@ public struct Row<F: FunctionShape, Item: Sendable>: Sendable, Encodable, Equata
       status: status, probability: probability, error: error, saved: saved)
   }
   init(saved: JSONValue, item: Item, decoder: JSONDecoder) throws {
-    guard saved.object["function"]?.string == F.function.rawValue else {
-      throw CallError.contract(message: "Native row function does not match its Swift result")
-    }
     self.saved = saved
     self.item = item
     let fields = saved.object
@@ -96,19 +81,13 @@ public struct Row<F: FunctionShape, Item: Sendable>: Sendable, Encodable, Equata
     probability = try fields["probability"].map { try decodeJSON(Double.self, $0, decoder) }
     error = try fields["error"].map { try decodeJSON(RowFailure.self, $0, decoder) }
     detail = try fields["detail"].map { try decodeJSON(F.Detail.self, $0, decoder) }
-    if status == .answered {
-      guard let answer = fields["answer"] else {
-        throw CallError.contract(message: "Answered result has no answer field")
-      }
-      value = .some(try F.decodeAnswer(JSONEncoder().encode(answer), using: decoder))
-    } else {
-      value = nil
-    }
+    let answer = try JSONEncoder().encode(fields["answer"] ?? .null)
+    value = try status == .answered ? .some(F.decodeAnswer(answer, using: decoder)) : nil
   }
   public func encode(to encoder: any Encoder) throws { try saved.encode(to: encoder) }
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.saved == rhs.saved }
   public func hash(into hasher: inout Hasher) { hasher.combine(saved) }
-  public var description: String { printRow(saved) }
+  public var description: String { rowText(saved) }
   public var debugDescription: String { description }
 }
 
@@ -128,7 +107,36 @@ public struct AnyRow: Sendable, Encodable, Equatable, Hashable, CustomStringConv
   public var isAnswered: Bool { status == .answered }
   public var isUnsure: Bool { status == .unsure }
   public var isFailed: Bool { status == .failed }
-  public var description: String { printRow(saved) }
+  init(
+    item: any Sendable, function: FunctionName, position: Int, id: RecordID?, source: Source,
+    status: Status, probability: Double?, error: RowFailure?, saved: JSONValue
+  ) {
+    self.item = item
+    self.function = function
+    self.position = position
+    self.id = id
+    self.source = source
+    self.status = status
+    self.probability = probability
+    self.error = error
+    self.saved = saved
+  }
+  /// A row the library wrote, with the caller's record it answers.
+  init(saved: JSONValue, item: (any Sendable)?) throws {
+    let decoder = JSONDecoder()
+    let fields = saved.object
+    self.init(
+      item: item ?? JSONValue.null,
+      function: try decodeJSON(FunctionName.self, fields["function"], decoder),
+      position: try decodeJSON(Int.self, fields["position"], decoder),
+      id: try fields["id"].map { try decodeJSON(RecordID.self, $0, decoder) },
+      source: try decodeJSON(Source.self, fields["source"], decoder),
+      status: try decodeJSON(Status.self, fields["status"], decoder),
+      probability: try fields["probability"].map { try decodeJSON(Double.self, $0, decoder) },
+      error: try fields["error"].map { try decodeJSON(RowFailure.self, $0, decoder) },
+      saved: saved)
+  }
+  public var description: String { rowText(saved) }
   public var debugDescription: String { description }
   public func encode(to encoder: any Encoder) throws { try saved.encode(to: encoder) }
   public static func == (lhs: Self, rhs: Self) -> Bool { lhs.saved == rhs.saved }

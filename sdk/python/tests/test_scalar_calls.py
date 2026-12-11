@@ -71,7 +71,7 @@ def test_every_scalar_blank_failure_is_at_call_with_payload_and_no_request(
                 failure = raised.value
                 assert server.count() == 0
                 assert selected.decide("Ready?", "body").answered
-        assert failure.code is tt.ErrorCode.RECORD_EMPTY
+        assert failure.code == "record.empty"
         assert failure.http_status is None
         assert isinstance(failure, tt.NoAnswer)
         assert isinstance(failure, tt.ThinkThenError)
@@ -103,7 +103,7 @@ def test_service_failure_is_raised_before_any_scalar_answer_read(
             with client(server) as selected, pytest.raises(tt.Failed) as raised:
                 getattr(selected, function)(*args, **options)
             failure = raised.value
-        assert failure.code is tt.ErrorCode.BACKEND_STATUS
+        assert failure.code == "backend.status"
         assert failure.http_status == 503
         assert failure.rows[0].error is not None
         assert failure.rows[0].error.code is failure.code
@@ -124,7 +124,7 @@ def test_one_item_bulk_retains_failure_and_unsure_scalar_returns(
         rows = selected.decide_stream("Ready?", [""]).to_list()
         assert len(rows) == 1 and rows[0].failed
         assert rows[0].error is not None
-        assert rows[0].error.code is tt.ErrorCode.RECORD_EMPTY
+        assert rows[0].error.code == "record.empty"
         assert server.count() == 1
 
 
@@ -166,7 +166,7 @@ def test_scalar_annotate_returns_failed_children_and_explicit_check_is_recursive
         if failed_names:
             with pytest.raises(tt.Failed) as raised:
                 form.raise_if_failed()
-            assert raised.value.code is tt.ErrorCode.RECORD_MISSING
+            assert raised.value.code == "record.missing"
         else:
             assert form.raise_if_failed() is form
             with pytest.raises(tt.Unsure):
@@ -189,7 +189,7 @@ def test_async_unsure_scalar_and_one_item_failed_bulk_keep_their_states(
                 rows = await selected.decide_stream("Ready?", [""]).to_list()
                 assert len(rows) == 1 and rows[0].failed
                 assert rows[0].error is not None
-                assert rows[0].error.code is tt.ErrorCode.RECORD_EMPTY
+                assert rows[0].error.code == "record.empty"
 
         asyncio.run(run())
         assert server.count() == 1

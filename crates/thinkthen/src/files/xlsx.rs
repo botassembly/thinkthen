@@ -900,6 +900,16 @@ fn append<W: Write>(
         return Ok(());
     };
     let prefix = element_prefix(row_name)?;
+    write_cells(writer, row, &prefix, sheet.last_column, &cells)
+}
+
+pub(super) fn write_cells<W: Write>(
+    writer: &mut Writer<W>,
+    row: usize,
+    prefix: &str,
+    preceding_columns: usize,
+    cells: &[Answer],
+) -> Result<(), FileError> {
     for (offset, value) in cells.iter().enumerate() {
         let (kind, text) = match value {
             Answer::Empty => continue,
@@ -911,7 +921,7 @@ fn append<W: Write>(
         };
         let name = format!("{prefix}c");
         let mut cell = BytesStart::new(&name);
-        let address = format!("{}{row}", column_name(sheet.last_column + offset + 1));
+        let address = format!("{}{row}", column_name(preceding_columns + offset + 1));
         cell.push_attribute(("r", address.as_str()));
         cell.push_attribute(("t", kind));
         writer.write_event(Event::Start(cell)).map_err(local)?;

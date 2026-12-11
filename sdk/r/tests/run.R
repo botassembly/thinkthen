@@ -33,8 +33,14 @@ result <- tryCatch({
   verb <- request$question[["function"]]
   output <- tryCatch(invoke(records, request$question, client, request$name),
                      thinkthen_failed = identity)
-  if (verb == "filter" && !inherits(output, "thinkthen_failed")) {
-    list(kept = normal(output))
+  if (verb == "filter") {
+    # A filter's failure carries its kept records and its failed rows, and no other result.
+    if (!inherits(output, "thinkthen_failed")) list(kept = normal(output)) else {
+      failed <- output$rows
+      list(kept = normal(output$kept), failed = lapply(seq_len(nrow(failed)), function(i) {
+        list(position = failed$position[[i]], code = failed$error_code[[i]])
+      }))
+    }
   } else {
     if (inherits(output, "thinkthen_failed")) output <- output$outcomes
     check_rows(output, verb, length(case$expected))

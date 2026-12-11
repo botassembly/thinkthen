@@ -1,6 +1,6 @@
 namespace ThinkThen;
 
-/// <summary>Create answer rows for tests without opening a client or loading the native engine.</summary>
+/// <summary>Create answer rows for tests without opening a client; printing one loads the native engine.</summary>
 public static class ThinkThenModelFactory
 {
     /// <summary>Create an answered row with the supplied answer and optional metadata.</summary>

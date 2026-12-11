@@ -1,0 +1,27 @@
+[
+  {
+    "code": "usage.name",
+    "named": true,
+    "site": "form_name"
+  },
+  {
+    "code": "usage.function",
+    "named": true,
+    "site": "form_function"
+  },
+  {
+    "code": "usage.question",
+    "named": false,
+    "site": "answer_label"
+  },
+  {
+    "code": "usage.question",
+    "named": false,
+    "site": "saved_domain"
+  },
+  {
+    "code": "usage.threshold",
+    "named": false,
+    "site": "nonfinite_threshold"
+  }
+]

@@ -68,7 +68,7 @@ test("kept filter records precede one error holding every failed row", async () 
 test("one-record arrays and stream strings receive shared usage errors", async () => {
   const server = await backend(caseFor({}, [], []));
   const client = new sdk.Client({url:server.url});
-  const kindError = error => error instanceof TypeError && /decideStream/.test(error.message);
+  const kindError = error => error instanceof sdk.UsageError && error.code === "usage.record-kind" && /decideStream/.test(error.message);
   try {
     for (const collection of [["one", "two"], new Set(["one"]), (async function* () { yield "one"; })()]) {
       await assert.rejects(client.decide("Ready?", collection), kindError);
@@ -137,8 +137,9 @@ test("loadToolbox reads saved definitions through shared admission", async () =>
     const toolbox = await sdk.Toolbox.load(path);
     assert.deepEqual(toolbox.decide("ready"), definitions.ready);
     assert(Object.isFrozen(toolbox.decide("ready")));
-    assert.throws(() => toolbox.choose("ready"), sdk.UsageError);
-    assert.throws(() => toolbox.decide("absent"), sdk.UsageError);
+    // The library selects, so it refuses in its own code and words (the shared cases check them all).
+    assert.throws(() => toolbox.choose("ready"), error => error instanceof sdk.UsageError && error.code === "usage.function");
+    assert.throws(() => toolbox.decide("absent"), error => error instanceof sdk.UsageError && error.code === "usage.name" && /no question named `absent`/.test(error.message));
   } finally {await rm(directory, {recursive:true});}
 });
 
@@ -165,27 +166,6 @@ test("annotation entries extract their answers or throw typed errors in one step
     assert.throws(() => entries.choice_unsure.answer, error => error instanceof sdk.UnsureError && error.row === entries.choice_unsure && error.probability === entries.choice_unsure.probability);
     assert.throws(() => entries.missing.answer, error => error instanceof sdk.FailedError && error.row === entries.missing && error.code === "record.missing");
   } finally {await client.close(); await server.close();}
-});
-
-test("environment backend applies only when the caller omits it", async () => {
-  const previous = process.env.THINKTHEN_BACKEND;
-  const server = await backend(caseFor({}, [], [{answer:{type:"noul",noul:0.9}}]));
-  let inferred, explicit;
-  try {
-    process.env.THINKTHEN_BACKEND = "stub";
-    inferred = new sdk.Client({url:server.url});
-    assert.equal((await inferred.decide("Ready?", "evidence")).source.backend, "stub");
-    assert.equal(await server.count(), 0);
-    explicit = new sdk.Client({backend:"systemone",url:server.url});
-    assert.equal((await explicit.decide("Ready?", "evidence")).source.backend, "systemone");
-    assert.equal(await server.count(), 1);
-    process.env.THINKTHEN_BACKEND = "not-a-backend";
-    assert.throws(() => new sdk.Client(), error => error instanceof sdk.UsageError && error.code === "usage.backend");
-  } finally {
-    if (previous === undefined) delete process.env.THINKTHEN_BACKEND;
-    else process.env.THINKTHEN_BACKEND = previous;
-    await inferred?.close(); await explicit?.close(); await server.close();
-  }
 });
 
 test("rank rows retain original input records including failures and top limits", async () => {
@@ -393,7 +373,9 @@ test("scalar parent failure is distinct from one-item bulk and has no old error 
       });
     }
     assert.equal(client.usage.attempts,0n);
-    assert.equal(client.usage.activeCalls,0n);
+    // A call stops counting a moment after its error, so a settled usage read waits for that.
+    const [settled] = await client.call({operation:"usage",settled:true}).toArray();
+    assert.equal(BigInt(settled.active_calls),0n);
     const [row] = await client.decideStream("Ready?", [""]).toArray();
     assert.equal(row.status,"failed");
     assert.equal(row.error.code,"record.empty");

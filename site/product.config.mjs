@@ -17,6 +17,10 @@ export default {
   description: 'ThinkThen gives programs ten functions that judge records by meaning, from the shell, thirteen languages and three databases.',
   binary: 'thinkthen',
   binDir: process.env.SITE_BIN_DIR ?? '../target/release',
+  // Only scripts/site-check sets this: the every-ticket check builds the site without the
+  // program, so the option tables show a fixed line and version.json records the gap.
+  // Unset, the build fails without the program, and check.mjs refuses a dist built with it.
+  withoutProgram: process.env.SITE_WITHOUT_PROGRAM === '1',
   // The command that prints the version (and the build commit, when the program reports one).
   versionArgs: ['--version'],
   // The Zig example compiles the standard library on its first run with an empty cache.
@@ -31,7 +35,7 @@ export default {
   exampleLocalCaptureNotices: localNotices,
   exampleKeylessCaptures: ['error-key-missing'],
   // These fixtures bypass the recorder or produce machine-specific endpoint diagnostics.
-  exampleWithheldCaptures: ['backend-wire', 'error-reply', 'error-status', 'backend-route', 'error-transport', 'error-tls'],
+  exampleWithheldCaptures: ['error-reply', 'error-status', 'error-transport', 'error-tls'],
   // The language examples build with the shell's toolchains, offline.
   exampleSetup: ({ shell }) => {
     const packages = path.resolve(shell.SITE_PACKAGES ?? new URL('../target/site-packages', import.meta.url).pathname);
@@ -50,8 +54,6 @@ export default {
     GOPROXY: 'off',
     };
   },
-  // The README links to installation guides; shared site install lines live in src/data/site.json.
-  readmeInstallLines: false,
   logo: { light: './src/assets/thinkthen-wordmark-light.svg', dark: './src/assets/thinkthen-wordmark-dark.svg', replacesTitle: true },
   favicon: '/thinkthen-mark-dark.svg',
   // The link-preview card; scripts/social-card.mjs renders it to public/social-card.png.
@@ -74,7 +76,6 @@ export default {
   landing: {
     generators: [
       { pattern: '^answers/', generator: 'scripts/gen-answers.mjs', template: 'answers page', source: 'the question list entry in questions/' },
-      { pattern: '^reference/', generator: 'scripts/gen-reference.mjs', template: 'reference page', source: "the program's help text or schemas, written by the generator" },
     ],
   },
   // Navigation and agent reading order come from the same finite sitemap.

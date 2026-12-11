@@ -1,6 +1,6 @@
 ---
 title: Options
-description: Shared function options and the complete current help for audit, diff and recover, with their arguments, flags, defaults and environment variables.
+description: Shared function options and the complete current help for audit, diff, experiment, route and recover, with their arguments, flags, defaults and environment variables.
 goal: Someone writing a command or a script finds the option they need, what it does, and the environment variable that sets it.
 reader: A ThinkThen user or agent setting an option on the command line or in a script's environment
 kind: reference
@@ -37,7 +37,7 @@ These tables reproduce the current help, including inherited global flags, and l
 
 ### audit
 
-[Grade saved answers against labels](/command-line/guide/#check-saved-answers-against-labels), without a key or a model call.
+[Grade saved answers against labels](/command-line/guide/#check-saved-answers-against-labels), [fit a threshold on reviewed answers](/command-line/guide/#fit-a-threshold-on-reviewed-answers), [compare wordings](/command-line/guide/#compare-wordings-on-reviewed-answers) or [fit and apply side-question rules](/command-line/guide/#fit-side-questions-and-reuse-the-rule), without a key or a model call.
 
 <FunctionOptions name="audit" scope="command" />
 
@@ -46,6 +46,18 @@ These tables reproduce the current help, including inherited global flags, and l
 [Compare saved answers](/command-line/guide/#compare-saved-answers), either from two runs or with a changed bar.
 
 <FunctionOptions name="diff" scope="command" />
+
+### experiment
+
+[Run a side-question experiment](/command-line/guide/#run-a-side-question-experiment) from one JSON file. Experiment accepts, and its help lists, only the inherited `--backend`, `--model`, `--url`, `--batch`, `--max-requests`, `--usage`, `--quiet` and `--color`.
+
+<FunctionOptions name="experiment" scope="command" />
+
+### route
+
+[Route between backends](/command-line/guide/#route-records-between-backends) with a rule saved by `thinkthen experiment freeze`. Route accepts the inherited `--batch`, `--max-requests`, `--usage`, `--quiet` and `--color`.
+
+<FunctionOptions name="route" scope="command" />
 
 ### recover
 

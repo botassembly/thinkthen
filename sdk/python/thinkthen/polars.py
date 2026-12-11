@@ -7,9 +7,10 @@ from typing import Any, Generic, TypeVar
 
 import polars as pl
 
-from ._columns import ColumnMethods, annotation_definitions, answer_value, choice_domain
+from ._columns import ColumnMethods, annotation_definitions, choice_domain
 from ._decode import plain
-from ._types import Backend, BoundaryTag, ErrorCode, Function, Status
+from ._runtime import CODES
+from ._types import Backend, BoundaryTag, Function, Status
 
 _LABELS = pl.List(pl.Struct({"label": pl.String, "probability": pl.Float64}))
 _SPAN = {"text": pl.String, "start": pl.Int64, "end": pl.Int64}
@@ -32,7 +33,7 @@ _SOURCE = pl.Struct(
         "name": pl.String,
     }
 )
-_CODE = pl.Enum([item.value for item in ErrorCode])
+_CODE = pl.Enum(list(CODES))
 _ERROR = pl.Struct(
     {
         "code": _CODE,
@@ -65,7 +66,6 @@ def _shape(
     questions: dict[str, Any] | None = None,
     *,
     child: bool = False,
-    item_dtype: Any = pl.Null,
     domain: list[str] | None = None,
 ) -> dict[str, Any]:
     details = {
@@ -164,17 +164,12 @@ def series(
     rows: list[Any],
     function: str | None = None,
     question: object = None,
-    item_dtype: Any = None,
 ) -> pl.Series:
     function = function or (rows[0].function.value if rows else "decide")
     questions = (
         annotation_definitions(question, rows) if function == "annotate" else None
     )
-    dtype = pl.Struct(
-        _shape(
-            function, questions, item_dtype=item_dtype, domain=choice_domain(question)
-        )
-    )
+    dtype = pl.Struct(_shape(function, questions, domain=choice_domain(question)))
     return pl.Series(
         "result", [_project(plain(row)) for row in rows], dtype=dtype, strict=True
     )
@@ -269,9 +264,7 @@ class ThinkThenNamespace(_ColumnResults[pl.Series]):
             yield value.to_list() if isinstance(value, pl.Series) else value
 
     def _kept(self, rows: list[Any]) -> pl.Series:
-        return self._value.gather(
-            [row.position - 1 for row in rows if answer_value(row) is True]
-        )
+        return self._value.gather([row.position - 1 for row in rows if row.kept])
 
 
 @pl.api.register_dataframe_namespace("thinkthen")
@@ -282,7 +275,7 @@ class ThinkThenFrameNamespace(_ColumnResults[pl.DataFrame]):
         yield from self._value.iter_rows(named=True)
 
     def _kept(self, rows: list[Any]) -> pl.DataFrame:
-        kept = {row.position - 1 for row in rows if answer_value(row) is True}
+        kept = {row.position - 1 for row in rows if row.kept}
         return self._value.filter(
             pl.Series(
                 [index in kept for index in range(len(self._value))], dtype=pl.Boolean

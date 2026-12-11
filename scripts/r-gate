@@ -1,5 +1,5 @@
 #!/bin/sh
-# Install the vendored source package and test only the installed public API.
+# Build R's source package as R's package site would, install it, and test only its public API.
 set -eu
 cd "$(dirname "$0")/.."
 root=$PWD
@@ -17,13 +17,22 @@ case "${CARGO_TARGET_DIR:-target}" in
 esac
 export CARGO_TARGET_DIR
 scratch=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$scratch"; exit "$gate_status"' EXIT
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$scratch"; exit "$gate_status"' EXIT
 trap 'exit 1' HUP INT TERM
+step package
 mkdir "$scratch/library" "$scratch/home"
 # Copy the prepared dependency artifact before isolating the consumer library.
 jsonlite=$(Rscript --vanilla -e 'cat(find.package("jsonlite"))')
 cp -R "$jsonlite" "$scratch/library/jsonlite"
 scripts/r-package "$scratch"
+ls -l "$scratch"/thinkthen_*.tar.gz | awk '{print "R source package: " $5 " bytes"}'
+step install
 if ! R CMD INSTALL --library="$scratch/library" "$scratch"/thinkthen_*.tar.gz >"$scratch/install.log" 2>&1; then
   tail -80 "$scratch/install.log"
   exit 1
@@ -31,23 +40,24 @@ fi
 tail -3 "$scratch/install.log"
 profile=release
 if [ "${THINKTHEN_R_SOURCE_NATIVE:-0}" = 1 ] || [ -n "${THINKTHEN_COVERAGE_ROOT:-}" ]; then profile=debug; fi
-python3 scripts/package-profile "$CARGO_TARGET_DIR/thinkthen-r-artifacts.json" \
-    "$CARGO_TARGET_DIR/$profile/libthinkthen_r.a" "$profile" "$scratch/install.log"
+python3 scripts/package-profile "$CARGO_TARGET_DIR/thinkthen-ffi-artifacts.json" \
+    "$CARGO_TARGET_DIR/$profile/libthinkthen_ffi.a" "$profile" "$scratch/install.log"
 cargo build -p loopback --bin loopback --locked
-cp "$scratch/library/thinkthen/libs/thinkthen.so" "$CARGO_TARGET_DIR/debug/thinkthen-r.so"
 export THINKTHEN_LOOPBACK="$CARGO_TARGET_DIR/debug/loopback"
 # The driver copies prepared dependencies before isolating its consumer library.
 unset R_LIBS THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BASE_URL THINKTHEN_BATCH
 export R_LIBS_USER="$scratch/library${R_LIBS_USER:+:$R_LIBS_USER}"
+step tests
 status=0
 if [ "${1:-}" = --ideal ]; then
-  for test in contract interface typed-surface typed-frames surface frames; do
+  for test in interface typed-surface typed-frames surface frames; do
     Rscript --vanilla "$root/sdk/r/tests/$test.R" || status=1
   done
 else
   python3 sdk/r/tests/driver.py --root "$root" --library "$scratch/library" --scratch "$scratch" || status=1
 fi
 [ "$status" -eq 0 ] || exit "$status"
+step guide
 python3 scripts/guide-examples --surface r --inventory || status=1
 python3 scripts/guide-examples --surface r || status=1
 [ "$status" -eq 0 ] || exit "$status"

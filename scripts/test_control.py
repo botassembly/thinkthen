@@ -9,6 +9,10 @@ import time
 
 
 def read_line(stream, *, timeout=30):
+    # A loaded gate machine stretches every read as it stretches the stage's own limit
+    # (scripts/gate-stage), so the deadline takes the same multiplier.
+    scale = os.environ.get('THINKTHEN_GATE_LIMIT_SCALE', '')
+    timeout *= int(scale) if scale.isdigit() and int(scale) > 1 else 1
     messages = queue.Queue()
 
     def receive():

@@ -10,24 +10,21 @@ module ThinkThen
   type annotation_question = DecideQuestion | ChooseQuestion | TagQuestion | ScoreQuestion | FindQuestion | RecognizeQuestion | RelateQuestion
   type toolbox_question = annotation_question | FilterQuestion | RankQuestion
   module Error
-    attr_reader code: error_code
+    attr_reader code: Symbol
     attr_reader http_status: Integer?
-    def initialize: (?String?, code: error_code, ?http_status: Integer?) -> void
+    def initialize: (?String?, code: Symbol | String, ?http_status: Integer?) -> void
   end
   module NoAnswerError
   end
   class LibraryError < StandardError
     include Error
   end
-  class UnknownCodeError < LibraryError
-    attr_reader raw_code: Integer
-    attr_reader raw_name: String?
-    def initialize: (?String?, raw_code: Integer, ?raw_name: String?, ?http_status: Integer?) -> void
-  end
   class UsageError < ArgumentError
     include Error
   end
   class SetupError < LibraryError
+  end
+  class BackendError < LibraryError
   end
   class CancelledError < LibraryError
   end
@@ -42,7 +39,7 @@ module ThinkThen
   class FailedError < LibraryError
     include NoAnswerError
     attr_reader rows: Array[Result]
-    def initialize: (?String?, code: error_code, ?http_status: Integer?, ?rows: Array[Result]) -> void
+    def initialize: (?String?, code: Symbol | String, ?http_status: Integer?, ?rows: Array[Result]) -> void
   end
   class Result
     attr_reader function: function
@@ -107,12 +104,10 @@ module ThinkThen
   end
   class RowError < FailedError
     def to_json: (*untyped) -> String
-    attr_reader code: error_code
+    attr_reader code: Symbol
     attr_reader message: String
     attr_reader http_status: Integer?
-    attr_reader raw_code: Integer?
-    attr_reader raw_name: String?
-    def self.new: (code: error_code, message: String, ?http_status: Integer?, ?raw_code: Integer?, ?raw_name: String?) -> RowError
+    def self.new: (code: Symbol | String, message: String, ?http_status: Integer?) -> RowError
     def to_h: () -> Hash[String, json]
   end
   class RelationRule < Data
@@ -223,14 +218,16 @@ module ThinkThen
     def close: () -> nil
     def closed?: () -> bool
     def cancel: () -> nil
-    def initialize: (untyped, String, untyped, Cancel?, Question) -> void
+    def initialize: (untyped, String, untyped, Cancel?, ^(untyped, untyped, String?) -> untyped, ?hold: bool, ?filter: bool) -> void
     private
     def produce: (Enumerator::Yielder) -> void
     def pull: () -> untyped
     def release: () -> void
     def drive: () -> untyped
-    def blocking_next: (untyped) -> untyped
+    def settle: (Integer) -> void
+    def item: (untyped) -> untyped
     def supply_input: () -> untyped
+    def end_input: () -> nil
   end
   class AnnotationAnswers < Hash[String, Result]
     def []: (String | Symbol) -> untyped
@@ -335,6 +332,8 @@ module ThinkThen
                        | [R] (?backend: backend?, ?model: String?, ?url: String?, ?api_key: String | RedactedKey | nil, ?batch: Integer?, ?max_requests: Integer?, ?retry: RetryPolicy?) { (Client) -> R } -> R
     def close: () -> nil
     def closed?: () -> bool
+    def call: (Hash[String | Symbol, json], ?Enumerable[untyped]?, ?cancel: Cancel?) -> Rows[untyped]
+            | (Hash[String | Symbol, json], ?Enumerable[untyped]?, ?cancel: Cancel?) { (untyped) -> void } -> nil
     attr_reader api_key: RedactedKey?
     def decide: (String, untyped, ?threshold: threshold?, ?field: field?, ?yes_means: String?, ?no_means: String?, ?name: String?, ?cancel: Cancel?) -> decide_result
       | (DecideQuestion, untyped, ?name: String?, ?cancel: Cancel?) -> decide_result

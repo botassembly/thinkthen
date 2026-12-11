@@ -21,7 +21,6 @@ with tempfile.TemporaryDirectory(prefix='ruby-types-') as temporary:
     (stage / 'tests').mkdir()
     shutil.copy2(root / 'sdk/ruby/tests/typing.rb', stage / 'tests/typing.rb')
     shutil.copy2(root / 'sdk/ruby/Steepfile', stage / 'Steepfile')
-    subprocess.run([str(root / 'scripts/ruby-code-types'), str(stage / 'sig')], check=True)
     subprocess.run(['ruby', str(cache / 'bin/rbs'), '-I', 'sig', 'validate'], cwd=stage, env=env, check=True)
     checked = subprocess.run(['ruby', str(cache / 'bin/steep'), 'check', '-j', '2'], cwd=stage, env=env,
                              text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

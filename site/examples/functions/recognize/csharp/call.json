@@ -1,5 +1,0 @@
-{
-  "anchor": "var names = await client.RecognizeAsync(",
-  "before": 0,
-  "after": 2
-}

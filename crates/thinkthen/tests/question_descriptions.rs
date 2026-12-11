@@ -256,7 +256,7 @@ fn rank_level_descriptions_roundtrip_and_reach_both_backends() {
     }
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "layer")]
 #[test]
 fn native_question_snapshots_keep_filter_meanings_and_rank_descriptions() {
     for definition in [
@@ -264,10 +264,10 @@ fn native_question_snapshots_keep_filter_meanings_and_rank_descriptions() {
         json!({"function":"rank","question":"Priority?","levels":["low",{"name":"high","description":"Urgent"}],"top":2}),
     ] {
         let question = Question::from_json(&definition.to_string()).unwrap();
-        let builder = thinkthen::native::QuestionBuilder::snapshot(&question);
+        let builder = thinkthen::layer::QuestionBuilder::snapshot(&question);
         let rebuilt = builder.build().unwrap();
         assert_eq!(serde_json::to_value(&rebuilt).unwrap(), definition);
-        let snapshot = thinkthen::native::QuestionBuilder::snapshot(&rebuilt);
+        let snapshot = thinkthen::layer::QuestionBuilder::snapshot(&rebuilt);
         assert_eq!(
             serde_json::to_value(snapshot.build().unwrap()).unwrap(),
             definition

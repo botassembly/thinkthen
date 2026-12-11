@@ -2,7 +2,7 @@
 # Prepare small native dependencies and the pinned R sources for offline builds.
 set -eu
 cd "$(dirname "$0")/../.."
-: "${PM_JOB:?Run preparation through pm job}"
+: "${RELAY_JOB_ID:?Run preparation through relay-job}"
 . scripts/native-build-env
 prefix=$THINKTHEN_RUNTIME_PREFIX
 mkdir -p "$prefix/sources" "$prefix/bin"

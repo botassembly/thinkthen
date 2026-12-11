@@ -8,7 +8,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import product from '../product.config.mjs';
-import site from '../src/data/site.json' with { type: 'json' };
+import site from '../src/lib/site.mjs';
 import { binaryInfo } from '../src/lib/binary.mjs';
 import errors from '../src/data/errors.json' with { type: 'json' };
 import { EXAMPLES, exampleInputUrl } from '../src/lib/examples.mjs';
@@ -39,7 +39,7 @@ const git = (...a) => {
   const r = spawnSync('git', a, { encoding: 'utf8' });
   return r.status === 0 ? r.stdout.trim() : null;
 };
-const info = binaryInfo();
+const info = product.withoutProgram ? { version: site.version, commit: null } : binaryInfo();
 const commit = git('rev-parse', 'HEAD');
 const version = {
   version: site.version,
@@ -47,7 +47,7 @@ const version = {
   short: commit ? commit.slice(0, 7) : null,
   branch: git('rev-parse', '--abbrev-ref', 'HEAD'),
   built: new Date().toISOString(),
-  program: { version: info.version, commit: info.commit },
+  program: product.withoutProgram ? null : { version: info.version, commit: info.commit },
 };
 fs.writeFileSync(path.join(dist, 'version.json'), JSON.stringify(version, null, 2) + '\n');
 console.log(`host files: robots.txt, sitemap.xml, version.json (${site.version}${info.commit ? `, program commit ${info.commit.slice(0, 7)}` : ''})`);

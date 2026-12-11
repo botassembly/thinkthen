@@ -9,9 +9,22 @@
 static thinkthen_error error=THINKTHEN_ERROR_INIT;
 static thinkthen_client *client;
 static void ok(int rc) { if(rc!=THINKTHEN_OK)fprintf(stderr,"%s: %s\n",thinkthen_code_name(error.code),thinkthen_error_string(&error));assert(rc==THINKTHEN_OK); }
+/* A saved question, read as a toolbox entry of its own. */
 static thinkthen_question *question(const char *json) {
-    thinkthen_question *result=NULL;
-    ok(thinkthen_question_from_json(json,THINKTHEN_NUL_TERMINATED,&result,&error));return result;
+    char saved[1024];assert((size_t)snprintf(saved,sizeof saved,"{\"entries\":{\"q\":{\"question\":%s}}}",json)<sizeof saved);
+    thinkthen_toolbox *tools=NULL;thinkthen_question *result=NULL;
+    ok(thinkthen_toolbox_from_json(saved,THINKTHEN_NUL_TERMINATED,&tools,&error));
+    ok(thinkthen_toolbox_select(tools,"q",1,&result,&error));thinkthen_toolbox_free(tools);return result;
+}
+/* An annotate question from saved entries, given as name and JSON pairs; a toolbox holds no annotate. */
+static thinkthen_question *form(const char *field,size_t count,const char *const *entries) {
+    thinkthen_question *result=NULL;ok(thinkthen_question_new(THINKTHEN_FUNCTION_ANNOTATE,NULL,0,&result,&error));
+    if(field)ok(thinkthen_question_set_field(result,field,THINKTHEN_NUL_TERMINATED,&error));
+    for(size_t i=0;i+1<count;i+=2){
+        thinkthen_question *entry=question(entries[i+1]);
+        ok(thinkthen_question_add_entry(result,entries[i],THINKTHEN_NUL_TERMINATED,entry,&error));thinkthen_question_free(entry);
+    }
+    return result;
 }
 static thinkthen_row run(thinkthen_question *q,const char *text) {
     thinkthen_row row=THINKTHEN_ROW_INIT;
@@ -63,31 +76,24 @@ static void mismatches(void) {
     assert(thinkthen_row_answer_names(&row,&names,&count,&error)==mismatch && !names && count==77);
     assert(thinkthen_row_answer_relations(&row,&relations,&count,&error)==mismatch && !relations && count==77);
     assert(thinkthen_row_answer_entry(&row,"missing",THINKTHEN_NUL_TERMINATED,&entry,&error)==mismatch && !entry.private_data);
-    thinkthen_value *value=NULL;ok(thinkthen_row_values(&row,&value,&error));uint8_t bit=77;
-    assert(thinkthen_value_bool(value,&bit,&error)==mismatch && bit==77);
-    assert(thinkthen_value_number(value,&number,&error)==mismatch && number==77);
-    assert(thinkthen_value_rank(value,&rank,&error)==mismatch && rank==77);
-    assert(thinkthen_value_span(value,&span,&error)==mismatch && span.start==77);
-    assert(thinkthen_value_tag_count(value,&count,&error)==mismatch && count==77);
-    assert(thinkthen_value_name_count(value,&count,&error)==mismatch && count==77);
-    assert(thinkthen_value_relation_count(value,&count,&error)==mismatch && count==77);
-    assert(thinkthen_value_annotation_count(value,&count,&error)==mismatch && count==77);
-    thinkthen_value_free(value);thinkthen_row_free(&entry);thinkthen_row_free(&row);thinkthen_question_free(q);
+    const thinkthen_text *labels=NULL;
+    assert(thinkthen_row_answer_tag_labels(&row,&labels,&count,&error)==mismatch && !labels && count==77);
+    thinkthen_row_free(&entry);thinkthen_row_free(&row);thinkthen_question_free(q);
 }
 static void ownership(void) {
     const char *text="😀 Morgan works for Example Group.\nPlease refund my order.";
-    const char *definition="{\"function\":\"annotate\",\"questions\":{\"action\":{\"function\":\"find\",\"question\":\"Which line states the requested action?\"},\"topic\":{\"function\":\"choose\",\"question\":\"What is the message about?\",\"choices\":[\"billing\",\"shipping\",\"other\"]}}}";
+    const char *const entries[]={"action","{\"function\":\"find\",\"question\":\"Which line states the requested action?\"}",
+        "topic","{\"function\":\"choose\",\"question\":\"What is the message about?\",\"choices\":[\"billing\",\"shipping\",\"other\"]}"};
     for(unsigned unit=THINKTHEN_OFFSET_UTF8;unit<=THINKTHEN_OFFSET_UTF16;unit++) {
-        thinkthen_question *q=question(definition);
+        thinkthen_question *q=form(NULL,4,entries);
         thinkthen_call *call=NULL;
         const thinkthen_record_input input=THINKTHEN_TEXT_RECORD(text);
         ok(thinkthen_call_open_records_question(client,q,NULL,&input,1,sizeof input,unit,&call,&error));
         thinkthen_question_free(q);
         thinkthen_row parent=THINKTHEN_ROW_INIT,child=THINKTHEN_ROW_INIT,topic=THINKTHEN_ROW_INIT;
         ok(thinkthen_call_next(call,&parent,&error));
-        thinkthen_text selected={0};ok(thinkthen_row_selected_text(&parent,"action",THINKTHEN_NUL_TERMINATED,&selected,&error));
-        assert(selected.len==strlen(text) && !memcmp(selected.data,text,selected.len));
-        thinkthen_value *snapshot=NULL;ok(thinkthen_row_values(&parent,&snapshot,&error));
+        thinkthen_record_view original={0};ok(thinkthen_row_original(&parent,&original,&error));
+        assert(original.len==strlen(text) && !memcmp(original.data,text,original.len));
         ok(thinkthen_row_answer_entry(&parent,"action",THINKTHEN_NUL_TERMINATED,&child,&error));
         ok(thinkthen_row_answer_entry(&parent,"topic",THINKTHEN_NUL_TERMINATED,&topic,&error));
         thinkthen_call_free(call);
@@ -95,41 +101,47 @@ static void ownership(void) {
         assert(thinkthen_run_one(client,q,"",0,THINKTHEN_RECORD_TEXT,&parent,&error)==-THINKTHEN_CODE_RECORD_EMPTY);
         assert(parent.private_data==NULL);
         thinkthen_row_free(&parent);thinkthen_question_free(q);
-        ok(thinkthen_row_selected_text(&child,NULL,0,&selected,&error));
-        assert(selected.len==strlen(text) && !memcmp(selected.data,text,selected.len));
+        /* The entry owns its span's text after its parent, call and question are freed. */
         thinkthen_span span={0};ok(thinkthen_row_answer_span(&child,&span,&error));
         size_t bytes=(size_t)(strstr(text,"Please")-text);
         assert(span.present && span.start==bytes-(unit==THINKTHEN_OFFSET_UTF16?2:0));
+        assert(span.text.len==strlen(text+bytes) && !memcmp(span.text.data,text+bytes,span.text.len));
         thinkthen_buffer saved={0};ok(thinkthen_row_to_json(&child,&saved,&error));
         char expected[64];snprintf(expected,sizeof expected,"\"start\":%zu",bytes-3);assert(strstr((const char*)saved.data,expected));thinkthen_buffer_free(&saved);
-        thinkthen_buffer host={0};ok(thinkthen_row_host_json(&child,&host,&error));
-        snprintf(expected,sizeof expected,"\"start\":%zu",bytes-(unit==THINKTHEN_OFFSET_UTF16?2:0));assert(strstr((const char*)host.data,expected));thinkthen_buffer_free(&host);
         int choice=-1;ok(thinkthen_row_answer_choice(&topic,&choice,&error));assert(choice==0);
-        thinkthen_value *entry=NULL;ok(thinkthen_value_annotation_get(snapshot,"action",THINKTHEN_NUL_TERMINATED,&entry,&error));
-        ok(thinkthen_value_span(entry,&span,&error));assert(span.start==bytes-(unit==THINKTHEN_OFFSET_UTF16?2:0));
-        thinkthen_record_view original={0};ok(thinkthen_value_original(snapshot,&original,&error));assert(original.len==strlen(text) && !memcmp(original.data,text,original.len));
-        thinkthen_value_free(entry);thinkthen_value_free(snapshot);thinkthen_row_free(&child);thinkthen_row_free(&topic);
+        thinkthen_row_free(&child);thinkthen_row_free(&topic);
     }
 }
 static void selected(void) {
     const char *json="{\"id\":\"kept\",\"body\":\"😀 Before.\\nPlease refund my order.\",\"other\":\"É Other.\\nPlease refund my order.\"}";
     const char *body="😀 Before.\nPlease refund my order.",*other="É Other.\nPlease refund my order.";
-    thinkthen_question *q=question("{\"function\":\"annotate\",\"field\":\"/body\",\"questions\":{\"action\":{\"function\":\"find\",\"question\":\"Which line states the requested action?\"},\"override\":{\"function\":\"find\",\"question\":\"Which line states the requested action?\",\"field\":\"/other\"}}}");
+    const char *const entries[]={"action","{\"function\":\"find\",\"question\":\"Which line states the requested action?\"}",
+        "override","{\"function\":\"find\",\"question\":\"Which line states the requested action?\",\"field\":\"/other\"}"};
+    thinkthen_question *q=form("/body",4,entries);
     thinkthen_row row=THINKTHEN_ROW_INIT,child=THINKTHEN_ROW_INIT;
     ok(thinkthen_run_one(client,q,json,THINKTHEN_NUL_TERMINATED,THINKTHEN_RECORD_JSON,&row,&error));thinkthen_question_free(q);
-    thinkthen_text text={0};ok(thinkthen_row_selected_text(&row,"action",THINKTHEN_NUL_TERMINATED,&text,&error));assert(text.len==strlen(body) && !memcmp(text.data,body,text.len));
-    ok(thinkthen_row_selected_text(&row,"override",THINKTHEN_NUL_TERMINATED,&text,&error));assert(text.len==strlen(other) && !memcmp(text.data,other,text.len));
-    assert(thinkthen_row_selected_text(&row,"missing",THINKTHEN_NUL_TERMINATED,&text,&error)==-THINKTHEN_CODE_USAGE_NAME);
-    ok(thinkthen_row_answer_entry(&row,"action",THINKTHEN_NUL_TERMINATED,&child,&error));thinkthen_row_free(&row);
-    ok(thinkthen_row_selected_text(&child,NULL,0,&text,&error));thinkthen_span span={0};ok(thinkthen_row_answer_span(&child,&span,&error));
-    assert(span.present && span.end<=text.len && !memcmp(text.data+span.start,span.text.data,span.text.len));thinkthen_row_free(&child);
+    /* Each entry's span indexes the field it reads: the form's, or its own override. */
+    thinkthen_span span={0};
+    ok(thinkthen_row_answer_entry(&row,"action",THINKTHEN_NUL_TERMINATED,&child,&error));ok(thinkthen_row_answer_span(&child,&span,&error));
+    assert(span.present && span.end<=strlen(body) && !memcmp(body+span.start,span.text.data,span.text.len));
+    ok(thinkthen_row_answer_entry(&row,"override",THINKTHEN_NUL_TERMINATED,&child,&error));ok(thinkthen_row_answer_span(&child,&span,&error));
+    assert(span.present && span.end<=strlen(other) && !memcmp(other+span.start,span.text.data,span.text.len));
+    thinkthen_row_free(&row);thinkthen_row_free(&child);
     q=question("{\"function\":\"find\",\"question\":\"Which line states the requested action?\"}");
     const char *object="{\"id\":\"drop\",\"b\":\"Second\",\"a\":\"First\"}";
     ok(thinkthen_run_one(client,q,object,THINKTHEN_NUL_TERMINATED,THINKTHEN_RECORD_JSON,&row,&error));thinkthen_question_free(q);
-    ok(thinkthen_row_selected_text(&row,NULL,0,&text,&error));const char *normalized="{\"a\":\"First\",\"b\":\"Second\"}";assert(text.len==strlen(normalized) && !memcmp(text.data,normalized,text.len));thinkthen_row_free(&row);
+    /* A whole JSON record is read as its fields without the id, in key order. */
+    const char *normalized="{\"a\":\"First\",\"b\":\"Second\"}";int rc=thinkthen_row_answer_span(&row,&span,&error);
+    assert(rc==THINKTHEN_OK || rc==THINKTHEN_UNSURE);
+    if(rc==THINKTHEN_OK && span.present){assert(span.end<=strlen(normalized) && !memcmp(normalized+span.start,span.text.data,span.text.len));}
+    thinkthen_row_free(&row);
 }
 static void forms(const char *scenario) {
-    thinkthen_question *q=question("{\"function\":\"annotate\",\"questions\":{\"refund\":{\"function\":\"decide\",\"question\":\"Does the customer request a refund?\",\"threshold\":{\"low\":0.2,\"high\":0.8}},\"topic\":{\"function\":\"choose\",\"question\":\"What is the message about?\",\"choices\":[\"billing\",\"shipping\",\"other\"]},\"urgency\":{\"function\":\"score\",\"question\":\"How urgent is the request?\",\"levels\":[\"routine\",\"urgent\"]}}}");
+    const char *const entries[]={
+        "refund","{\"function\":\"decide\",\"question\":\"Does the customer request a refund?\",\"threshold\":{\"low\":0.2,\"high\":0.8}}",
+        "topic","{\"function\":\"choose\",\"question\":\"What is the message about?\",\"choices\":[\"billing\",\"shipping\",\"other\"]}",
+        "urgency","{\"function\":\"score\",\"question\":\"How urgent is the request?\",\"levels\":[\"routine\",\"urgent\"]}"};
+    thinkthen_question *q=form(NULL,6,entries);
     thinkthen_row row=run(q,"Please refund my order.");
     int rc=thinkthen_row_err_if_failed(&row,&error);
     assert(row.status==THINKTHEN_STATUS_ANSWERED && row.error_code==0);

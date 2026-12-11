@@ -15,12 +15,14 @@ stopifnot(nrow(failed$outcomes) == 3L, nrow(failed$rows) == 2L)
 stopifnot(identical(plain(tt_decide(c(NA_character_, ""), "Ready?", client = stub, errors = "na")), c(NA, NA)))
 stopifnot(identical(tt_decide(character(), "Ready?", client = stub), logical()))
 stopifnot(identical(tt_rank(c("alpha", "bravo", "charlie"), "How much?", c("low", "medium", "high"), client = stub), c(3, 1, 2)))
-# Feature: filter returns original kept records and retains failures in its condition.
+# Feature: filter returns original kept records and retains its failed rows in its condition,
+# with no other results: the library gives a filter only its kept and failed rows.
 input <- c("alpha", NA_character_, "bravo", "charlie")
 failure <- condition(tt_filter(input,"Ready?",client=stub),"thinkthen_failed","record.missing")
-judged <- failure$outcomes
-kept <- failure$kept
-stopifnot(identical(kept,input[judged$position[which(judged$answer)]]),nrow(failure$rows)==1L)
+missing <- tt_decide(details=TRUE,NA_character_,"Ready?",client=stub)$error_message
+stopifnot(is.null(failure$outcomes), identical(failure$kept, tt_filter(input[-2],"Ready?",client=stub)),
+  nrow(failure$rows)==1L, identical(failure$rows$position,2), identical(failure$rows$item,NA_character_),
+  identical(conditionMessage(failure), paste0("failed: record.missing: ", missing)))
 # Feature: annotation answers are typed columns, directly from a reusable toolbox.
 tools <- tt_toolbox(list(ready = tt_decide_question("Ready?"), team = tt_choose_question("Team?", c("billing", "shipping"))))
 answers <- tt_annotate(c("alpha", "bravo"), tools, client = stub)
@@ -57,10 +59,6 @@ stopifnot(inherits(failures,"tbl_df"),identical(failures$position,c(2,3)),is.lis
  any(grepl(".thinkthen_failures",capture.output(print(result$value)),fixed=TRUE)))
 failed <- condition(tt_decide(input,"Ready?",threshold=band,client=stub),"thinkthen_failed","record.missing")
 stopifnot(identical(conditionMessage(failed),summary),inherits(failed,"thinkthen_no_answer"))
-# Feature: filter keeps paid-for outcomes beside kept originals after failure.
-input <- c("alpha", NA_character_, "bravo", "charlie")
-failed <- condition(tt_filter(input,"Ready?",client=stub),"thinkthen_failed")
-stopifnot(identical(failed$rows$position,2),identical(failed$kept,input[failed$outcomes$position[which(failed$outcomes$answer)]]))
 # Feature: a call with no failure stays a plain value with no warning.
 clean <- caught(tt_decide(c("alpha", "bravo"), "Ready?", client = stub, errors = "na"))
 stopifnot(identical(clean$value, tt_answer(tt_decide(details = TRUE, c("alpha", "bravo"), "Ready?", client = stub))),
@@ -147,3 +145,93 @@ tt_close(usage_client)
 stopifnot(identical(tt_usage(usage_client), usage_before))
 usage_before$attempts <- 9
 stopifnot(tt_usage(usage_client)$attempts == 0)
+
+# Feature: the general call runs an operation R has no function for, with or without a client.
+report <- tt_call(list(operation = "describe"))
+stopifnot(length(report) == 1L, length(report[[1]]$operations) > 0L)
+described <- tt_client(backend = "stub")
+stopifnot(identical(tt_call(list(operation = "describe"), client = described), report))
+called <- tt_call(list(operation = "ask", question = list(`function` = "decide", question = "Ready?"),
+                       records = list("alpha", "bravo")), client = described)
+stopifnot(identical(vapply(called, function(row) row$position, numeric(1)), c(1, 2)),
+          identical(vapply(called, function(row) row$answer, logical(1)),
+                    tt_decide(c("alpha", "bravo"), "Ready?", client = described)))
+condition(tt_call(list(operation = "no such operation"), client = described), "thinkthen_usage_error")
+# A request R cannot write is an argument error, not a question error.
+condition(tt_call(list(operation = "describe", x = NA_real_)), "thinkthen_usage_error", "usage.argument")
+# A filter asked for its kept and failed rows that fails records raises R's failed condition with those rows.
+failed <- condition(tt_call(list(operation = "ask", question = list(`function` = "filter", question = "Ready?"),
+                                 kept_and_failed = TRUE, records = list("alpha", NULL)), client = described),
+                    "thinkthen_failed", "record.missing")
+stopifnot(length(failed$rows) == 1L, identical(failed$rows[[1]]$position, 2L))
+tt_close(described)
+condition(tt_call(list(operation = "describe"), client = described), "thinkthen_usage_error", "usage.closed")
+cat("R general call passed\n")
+
+# Feature: the layer starts no threads of its own; a read waits in short slices on R's thread.
+threads <- function() {
+  status <- "/proc/self/status"
+  if (!file.exists(status)) return(NA_integer_)
+  as.integer(sub("^Threads:\\s*", "", grep("^Threads:", readLines(status), value = TRUE)))
+}
+before <- threads()
+for (i in 1:3) tt_call(list(operation = "describe"))
+stopifnot(is.na(before) || identical(threads(), before))
+cat("R layer threads checked\n")
+
+# Feature: a value R cannot write as a record is a record error, raised by R itself.
+record_stub <- tt_client(backend = "stub")
+condition(tt_decide(structure("a", class = "x"), "Ready?", client = record_stub), "thinkthen_record_error", "record.invalid")
+# Usage needs a real client; the private stub R uses to admit questions is never read.
+condition(tt_usage(NULL), "thinkthen_usage_error", "usage.argument")
+tt_close(record_stub)
+cat("R record error and usage without a client passed\n")
+
+# Feature: a saved details table is the library's saved rows, whatever R did to the table.
+saver <- tt_client(backend = "stub")
+texts <- c("é🙂\n 答🙂 ", "Ada knows Bea at Acme")
+tools <- tt_toolbox(list(ready = tt_decide_question("Ready?"), team = tt_choose_question("Team?", c("billing", "shipping"))))
+calls <- list(
+  decide = list(question = list(`function` = "decide", question = "Ready?"), run = function(...) tt_decide(..., "Ready?")),
+  choose = list(question = list(`function` = "choose", question = "Team?", choices = list("billing", "shipping")),
+                run = function(...) tt_choose(..., "Team?", c("billing", "shipping"))),
+  tag = list(question = list(`function` = "tag", question = "Tags?", labels = list("left", "right")),
+             run = function(...) tt_tag(..., "Tags?", c("left", "right"))),
+  score = list(question = list(`function` = "score", question = "How much?", levels = list("low", "high")),
+               run = function(...) tt_score(..., "How much?", c("low", "high"))),
+  rank = list(question = list(`function` = "rank", question = "How much?", levels = list("low", "high")),
+              run = function(...) tt_rank(..., "How much?", c("low", "high"))),
+  find = list(question = list(`function` = "find", question = "Which line?"), run = function(...) tt_find(..., "Which line?")),
+  annotate = list(question = list(`function` = "annotate", questions = list(
+      ready = list(`function` = "decide", question = "Ready?"),
+      team = list(`function` = "choose", question = "Team?", choices = list("billing", "shipping")))),
+    run = function(...) tt_annotate(..., tools)),
+  recognize = list(question = list(`function` = "recognize", kinds = list("person")),
+                   run = function(...) tt_recognize(..., "person")),
+  relate = list(question = list(`function` = "relate", rules = list(list(source = "person", target = "person", relation = "knows"))),
+                run = function(...) tt_relate(..., rule)))
+read_saved <- function(path) lapply(readLines(path, encoding = "UTF-8"), jsonlite::fromJSON, simplifyVector = FALSE)
+for (verb in names(calls)) {
+  details <- calls[[verb]]$run(texts, details = TRUE, client = saver)
+  called <- tt_call(list(operation = "ask", question = calls[[verb]]$question, records = as.list(texts)), client = saver)
+  saved <- lapply(called, function(row) if (is.null(row$saved)) row else row$saved)
+  path <- tempfile(fileext = ".jsonl")
+  tt_details_write(details, path)
+  stopifnot(identical(read_saved(path), saved))
+  tt_details_write(details[c(2, 1), ], path)
+  stopifnot(identical(read_saved(path), saved[c(2, 1)]))
+  tt_details_write(details[2, ], path)
+  stopifnot(identical(read_saved(path), saved[2]))
+}
+tt_close(saver)
+cat("R saved details are the library's saved rows\n")
+
+# Feature: an infinite or NaN bar, which JSON cannot carry, is the library's threshold refusal.
+bar_stub <- tt_client(backend = "stub")
+for (bar in list(Inf, -Inf, NaN, c(.2, Inf))) {
+  condition(tt_decide(details = TRUE, "text", "Ready?", threshold = bar, client = bar_stub), "thinkthen_usage_error", "usage.threshold")
+}
+condition(tt_find(details = TRUE, "text", "Where?", threshold = NaN, client = bar_stub), "thinkthen_usage_error", "usage.threshold")
+condition(tt_filter_question("Ready?", threshold = Inf), "thinkthen_usage_error", "usage.threshold")
+tt_close(bar_stub)
+cat("R nonfinite bars passed\n")

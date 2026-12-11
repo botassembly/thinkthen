@@ -7,26 +7,31 @@ case "${1:-}" in
   "") ;;
   *) echo 'usage: scripts/python-gate [--guide-framework]' >&2; exit 2 ;;
 esac
-exec uv run --offline --no-project --python 3.10 \
-  --with 'maturin>=1.5,<2' --with 'pytest>=8,<9' \
-  --with 'ruff>=0.11,<1' --with 'mypy>=1.19,<2' \
-  --with 'pandas>=2.2' --with pandas-stubs --with 'polars>=1.0' -- sh -eu <<'CHECKS'
+exec python3 scripts/python_checkers.py --offline -- sh -eu <<'CHECKS'
 root=$PWD
 scratch=$(mktemp -d)
-trap 'gate_status=$?; trap - EXIT; set +e; rm -rf "$scratch"; exit "$gate_status"' EXIT
+# Print each step's seconds when the next begins, and the last one's at exit.
+step() {
+    step_now=$(date +%s)
+    if [ -n "${step_name:-}" ]; then printf 'Step %s: %s seconds\n' "$step_name" "$((step_now - step_start))"; fi
+    step_name=${1:-} step_start=$step_now
+}
+trap 'gate_status=$?; trap - EXIT; set +e; step; rm -rf "$scratch"; exit "$gate_status"' EXIT
+step lint
 trap 'exit 1' HUP INT TERM
-python sdk/python/relation_type.py
 python_checks=0
-ruff check sdk/python --exclude _codes.py --exclude _contract.py || python_checks=1
-ruff format --check sdk/python --exclude _codes.py --exclude _contract.py || python_checks=1
+ruff check sdk/python || python_checks=1
+ruff format --check sdk/python || python_checks=1
 mypy --enable-incomplete-feature=TypeForm --strict --no-incremental sdk/python/thinkthen/*.py sdk/python/tests || python_checks=1
 python scripts/python-docs-check --ideal || python_checks=1
 python scripts/day-one-docs-test --surface python --surface pandas --surface polars || python_checks=1
 ruff check --select F401,F841,ERA,BLE,E722,S110 scripts/python_guide_examples.py scripts/pandas_guide_examples.py scripts/polars_guide_examples.py scripts/python-guide-examples || python_checks=1
 [ "$python_checks" = 0 ]
+step build
 cargo build -p loopback -p thinkthen --bins --locked
 mkdir "$scratch/wheels"
-(cd sdk/python && python -c 'import build_backend, sys; build_backend.build_wheel(sys.argv[1], {"build-args": "--locked --profile dev"})' "$scratch/wheels")
+(cd sdk/python && python -c 'import maturin, sys; maturin.build_wheel(sys.argv[1], {"build-args": "--locked --profile dev"})' "$scratch/wheels")
+step install
 python -m venv "$scratch/venv"
 uv pip install --offline --python "$scratch/venv/bin/python" "$scratch"/wheels/*.whl
 installed_package=$("$scratch/venv/bin/python" -c 'import sysconfig; print(sysconfig.get_paths()["purelib"] + "/thinkthen")')
@@ -55,6 +60,7 @@ guide_controls() {
     done
 }
 if [ "${THINKTHEN_GUIDE_FRAMEWORK_ONLY:-0}" = 1 ]; then
+    step guide-framework
     uv pip install --offline --python "$scratch/venv/bin/python" 'pandas>=2.2' 'polars>=1.0' pandas-stubs
     guide_status=0
     for surface in python pandas polars; do
@@ -72,10 +78,13 @@ runtime_check() {
 }
 # The installed wheel runs the literal ideal guide after optional table dependencies.
 uv pip install --offline --python "$scratch/venv/bin/python" 'pytest>=8,<9'
-runtime_check "$scratch/venv/bin/python" -m pytest "$root/sdk/python/tests/test_readme.py" -q --tb=short
+step module-abi-fixtures
 runtime_check "$scratch/venv/bin/python" "$root/scripts/module-abi-fixtures" python "$installed_package" --runtime "$scratch/venv/bin/python"
+step release-stub
 runtime_check "$scratch/venv/bin/python" "$root/scripts/release/python.py" "$root/construction/stub.json"
+step conformance
 runtime_check "$scratch/venv/bin/python" "$root/sdk/python/tests/conformance.py" --cases "$root/conformance" --scratch "$scratch"
+step without-tables
 runtime_check "$scratch/venv/bin/python" - <<'BASE'
 import asyncio
 import sys
@@ -104,10 +113,14 @@ async def check_async():
             assert await rows.to_list() == []
 asyncio.run(check_async())
 BASE
+step typing-examples
 uv pip install --offline --python "$scratch/venv/bin/python" 'pandas>=2.2' 'polars>=1.0' pandas-stubs
 runtime_check mypy --enable-incomplete-feature=TypeForm --strict --no-incremental --python-executable "$scratch/venv/bin/python" "$root/sdk/python/tests/typing_examples.py"
+step guide-examples
 runtime_check "$scratch/venv/bin/python" "$root/scripts/python-guide-examples" "$scratch/venv/bin/python"
+step guide-controls
 runtime_check guide_controls
-runtime_check "$scratch/venv/bin/python" -m pytest "$root/sdk/python/tests" --ignore="$root/sdk/python/tests/test_readme.py" -q --tb=short
+step pytest
+runtime_check "$scratch/venv/bin/python" -m pytest "$root/sdk/python/tests" -q --tb=short
 [ "$runtime_checks" = 0 ]
 CHECKS

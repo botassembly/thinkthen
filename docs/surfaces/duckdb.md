@@ -20,7 +20,7 @@ Rule 1 has one trap, and it is SQL's own: `ELSE`, `coalesce` and `NOT IN` all tr
 
 ## Load the extension
 
-1. Download the DuckDB archive for your platform and `SHA256SUMS` from the [0.2.0 release](https://github.com/botassembly/thinkthen/releases/tag/v0.2.0). [Verify the checksum](../../README.md#verify-a-download), then extract it.
+1. Download the DuckDB archive for your platform and `SHA256SUMS` from the [release page](https://github.com/botassembly/thinkthen/releases/latest). [Verify the checksum](https://github.com/botassembly/thinkthen/blob/main/README.md#verify-a-download), then extract it.
 2. Use DuckDB 2.0.0. DuckDB loads an extension only into the version it was built for.
 3. Start the shell with `duckdb -unsigned`. The extension is unsigned, and this turns off DuckDB's signature check for the session, so load only the file you verified. In Python, open the connection with `duckdb.connect(config={'allow_unsigned_extensions': 'true'})`.
 4. Run `LOAD` with the full path to the file. Some DuckDB builds refuse a relative path, the 2.0.0 command for macOS among them.
@@ -539,7 +539,7 @@ One statement is all or nothing. If it is cancelled or fails, nothing it would h
 
 ## Settings
 
-The extension reads `THINKTHEN_API_KEY` and `THINKTHEN_BACKEND` from the environment of the DuckDB process. To choose settings yourself, set them for the session.
+The extension reads `THINKTHEN_API_KEY` and `THINKTHEN_BACKEND` from the environment of the DuckDB process. It does not read your home configuration file. To give it backends of your own, set `THINKTHEN_SQL_CONFIG` in the environment of the DuckDB process to the absolute path of a [configuration file](https://thinkthen.dev/configuration/); a relative path is a `usage.settings` error. To choose settings yourself, set them for the session.
 
 ```sql
 SET thinkthen_model = '...';
@@ -567,7 +567,7 @@ Stop a statement the way DuckDB stops any statement: Ctrl-C in its shell, or you
 
 | What happened | What you get |
 | --- | --- |
-| A mistake in the call, such as a bad threshold, a missing list, `low` and `high` on filter, or a column your query does not have | The statement fails before anything is sent. The error carries a code such as `usage.threshold` |
+| A mistake in the call, such as a bad threshold, a missing list, `low` and `high` on filter, or a column your query does not have | The statement fails before anything is sent. The error carries a code such as `usage.threshold`, or `usage.argument` for an argument of the wrong type, as in `threshold := 'high'` |
 | The engine could not start, such as no API key | The statement fails before anything is sent, with a code such as `usage.key-missing` |
 | The statement was cancelled | The statement fails with DuckDB's own interrupt error |
 | A record could not be judged, or the service failed | A row with `status` of `failed`, a NULL `answer`, and the reason in `error_code` and `error_message`. The statement goes on |
@@ -586,17 +586,13 @@ A raised error is DuckDB's `Invalid Input Error`, and its message starts with th
 
 When an error is raised for failed records, treat any rows your program had already read from that statement as not returned. A client that collects the whole result first sees only the error. A client that reads the result a piece at a time can receive rows before the error reaches it. Either way the statement has failed and nothing is saved.
 
-## Upgrading from 0.1
+## Any operation
 
-The baseline is the database implementation in the [published 0.1.2 source](https://proxy.golang.org/github.com/botassembly/thinkthen/@v/v0.1.2.zip).
+`thinkthen_call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as JSON in its `result` column. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes. This asks whether `describe` is one of them:
 
-| 0.1.2 | Now |
-| --- | --- |
-| Scalar calls return a bare answer or NULL | Table calls return an answer with `status`, probability and errors |
-| Keyed `_many` calls take JSON objects and return `key`/`value` | The query/table input and position/id/result columns shown above |
-| Separate details/probability functions | State and detail columns on each result |
-| find selects among supplied units | find returns a span within each record |
+```sql
+SELECT list_contains(json_extract_string(result, '$.operations[*].name'), 'describe') AS listed
+FROM thinkthen_call('{"operation": "describe"}');
+```
 
-Update stored queries and dependent views using this database’s calling convention. The public SQL driver ticket proves the shared contract; each database ticket proves these statements against its built extension.
-
----
+It runs only operations that read no file and start no program, and asks only the backend your session's settings choose. Any other request fails with `usage.not-allowed` before it does anything. A request needs an `operation`: to ask a question this way, use `"ask"` and put the records in the request's `records`.

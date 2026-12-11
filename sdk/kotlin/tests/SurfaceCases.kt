@@ -59,9 +59,22 @@ private suspend fun serialization() {
         check(raw !is Row.Failed)
         val array = client.decide("Ready?", buildJsonArray { add("alpha"); add("beta") })
         check(array.position == 1L && array !is Row.Failed)
+        // Feature: a collection given to a one-record call compiles and is refused at the call with the core's words.
+        suspend fun refused(kind: String, call: suspend () -> Row<*, *>) {
+            try { call(); error("Accepted $kind as one record") }
+            catch (failure: UsageException) { check(failure.code == "usage.record-kind" && "Stream" in failure.message.orEmpty()) { "$kind: $failure" } }
+        }
         val many: Any = listOf("alpha", "beta")
-        try { client.decide("Ready?", many); error("Accepted a list as one record") }
-        catch (failure: IllegalArgumentException) { check("decideStream" in failure.message.orEmpty()) }
+        refused("a value typed as Any") { client.decide("Ready?", many) }
+        refused("a List") { client.decide("Ready?", listOf("alpha", "beta")) }
+        refused("an array") { client.choose("Which team?", arrayOf("alpha", "beta"), listOf("billing", "support")) }
+        refused("a Sequence") { client.decide(DecideQuestion("Ready?"), sequenceOf("alpha", "beta")) }
+        refused("a Flow") { client.decide("Ready?", listOf("alpha", "beta").asFlow()) }
+        // Feature: a threshold of infinity or NaN gets the core's refusal.
+        for (threshold in listOf(Threshold.cut(Double.NaN), Threshold.cut(Double.POSITIVE_INFINITY), Threshold.band(0.2, Double.POSITIVE_INFINITY))) {
+            try { client.decide("Ready?", "alpha", threshold = threshold); error("Accepted $threshold") }
+            catch (failure: UsageException) { check(failure.code == "usage.threshold") { "$threshold: ${failure.code}" } }
+        }
     }
 }
 
@@ -86,7 +99,7 @@ private suspend fun identifiers() {
             check(rows.size == invalid.size)
             rows.forEachIndexed { index, row ->
                 check(row.position == index.toLong() + 1L)
-                check(row is Row.Failed && codeName(row.error.code) == "record.invalid")
+                check(row is Row.Failed && row.error.code == "record.invalid")
             }
             failedCall("record.missing") { client.decide("Ready?", null) }
             failedCall("record.missing") { client.decide("Ready?", JsonNull) }
@@ -103,7 +116,7 @@ private suspend fun toolboxes() {
     choices.clear()
     for (name in listOf("absent", "ready")) {
         try { tools.choose(name); error("Selected a missing choose question") }
-        catch (failure: ThinkThenException) { check(codeName(failure.code) == "usage.argument" && name in failure.message.orEmpty()) }
+        catch (failure: UsageException) { check(failure.code == if (name == "absent") "usage.name" else "usage.function") }
     }
     val selected: ChooseQuestion<String> = tools.choose("route")
     ThinkThen { backend = Backend.STUB }.use { client ->
@@ -122,7 +135,7 @@ private suspend fun toolboxes() {
         check(route.answer() == direct.answer())
         check(row.answer().decide("ready").isAnswered && row.answer().decide("ready").item === row.item)
         try { row.answer().choose("ready"); error("Selected a decide answer as choose") }
-        catch (failure: ThinkThenException) { check(codeName(failure.code) == "usage.argument") }
+        catch (failure: UsageException) { check(failure.code == "usage.function") }
         val fromToolbox = Toolbox(mapOf("route" to selected, "ready" to DecideQuestion("Ready?"))).forAnnotation()
         check(client.annotate(fromToolbox, "refund") == row)
         try { ranking.forAnnotation(); error("Accepted rank for annotation") } catch (failure: IllegalArgumentException) { check("priority" in failure.message.orEmpty()) }
@@ -150,7 +163,7 @@ private suspend fun originals() {
             // A named yes scenario makes ownership expectations independent of arbitrary stub answers.
             check(kept.size == 2 && kept[0] === first && kept[1] === last)
             val filterFailure = failure.rows.single()
-            check(codeName(failure.code) == "record.missing" && filterFailure.function == FunctionName.FILTER && filterFailure.position == 2L && filterFailure.item == null)
+            check(failure.code == "record.missing" && filterFailure.function == FunctionName.FILTER && filterFailure.position == 2L && filterFailure.item == null)
             val cleanKept = client.filter("Ready?", listOf(first, last)).toList()
             check(cleanKept.size == 2 && cleanKept[0] === first && cleanKept[1] === last)
             val ranked = client.rank("Priority?", records.asFlow(), levels = listOf("low", "high"), top = 1).toList()
@@ -203,7 +216,7 @@ private fun redaction() {
         ThinkThen { backend = Backend.SYSTEMONE; apiKey = key; url = "http://example.invalid" }.close()
         error("Expected URL policy refusal")
     } catch (failure: ThinkThenException) { failure }
-    check(codeName(failure.code) == "usage.url")
+    check(failure.code == "usage.url")
     generateSequence<Throwable>(failure) { it.cause }.forEach { check(secret !in it.toString()) }
 }
 
@@ -220,7 +233,36 @@ fun main(args: Array<String>) = runBlocking {
     plainValues()
     closedClient()
     descriptions()
+    generalCall()
     javaParity()
+}
+
+// Feature: the general call runs an operation with no typed function and passes its results on whole.
+private suspend fun generalCall() {
+    ThinkThen { backend = Backend.STUB }.use { client ->
+        client.decide("Ready?", "alpha")
+        val report = client.call(buildJsonObject { put("operation", "describe") }).single()
+        check(report.getValue("operations").jsonArray.isNotEmpty()) { "describe lists no operations" }
+        val usage = client.call(buildJsonObject { put("operation", "usage") }).single()
+        check("attempts" in usage) { "usage through the general call: $usage" }
+        val rows = client.call(buildJsonObject {
+            put("operation", "ask")
+            putJsonObject("question") { put("function", "decide"); put("question", "Ready?") }
+            putJsonArray("records") { add("alpha"); add("beta") }
+        }).toList()
+        check(rows.map { it.getValue("position").jsonPrimitive.long } == listOf(1L, 2L)) { "ask through the general call: $rows" }
+        // A kept-only ask through the general call ends with the failed records' error.
+        try {
+            client.call(buildJsonObject {
+                put("operation", "ask"); put("kept_only", true)
+                putJsonObject("question") { put("function", "filter"); put("question", "Ready?") }
+                putJsonArray("records") { add(JsonNull); add("ready") }
+            }).toList()
+            error("A kept-only call hid its failed record")
+        } catch (failure: FailedException) { check(failure.code == "record.missing") }
+        try { client.call(buildJsonObject { put("operation", "absent") }).toList(); error("Accepted an unknown operation") }
+        catch (failure: UsageException) { check(failure.code.startsWith("usage.")) }
+    }
 }
 
 // Feature: a caller serializer failure keeps its cause and leaves the client usable.
@@ -260,16 +302,16 @@ private suspend fun savedToolboxes(directory: Path) {
     }
     for (malformed in Json.parseToJsonElement(java.nio.file.Files.readString(directory.resolve("malformed.json"))).jsonArray) {
         try { Toolbox.fromJson(malformed.jsonPrimitive.content); error("Accepted malformed saved toolbox") }
-        catch (failure: ThinkThenException) { check(codeName(failure.code) == "usage.question") }
+        catch (failure: ThinkThenException) { check(failure.code == "usage.question") }
     }
 }
 
 private suspend fun failedCall(code: String, call: suspend () -> Any?): Row.Failed<*> {
     val failure = try { call(); error("Scalar failure must throw at the call") }
         catch (failure: FailedException) { failure }
-    check(codeName(failure.code) == code)
+    check(failure.code == code)
     val row = failure.rows.single()
-    check(codeName(row.error.code) == code)
+    check(row.error.code == code)
     return row
 }
 
@@ -286,7 +328,7 @@ private suspend fun answers() {
         val missing = client.decideStream("Ready?", listOf<String?>(null)).single()
         check(missing.isFailed && missing.probability == null)
         val failed = try { missing.answer(); error("Failed answered") } catch (failure: FailedException) { failure }
-        check(codeName(failed.code) == "record.missing")
+        check(failed.code == "record.missing")
         failedCall("record.empty") { client.decide("Ready?", "   ") }
         check(answered.toString() == answered.answer().toString())
 
@@ -323,7 +365,7 @@ private suspend fun closedClient() {
     client.close()
     client.close()
     try { client.decide("Ready?", "alpha"); error("Closed client answered") }
-    catch (failure: ThinkThenException) { check(codeName(failure.code) == "usage.closed") }
+    catch (failure: ThinkThenException) { check(failure.code == "usage.closed") }
 }
 
 // Feature: descriptions say what a choice, label, level, yes or no means; an unknown key is refused.
@@ -333,21 +375,19 @@ private suspend fun descriptions() {
         check(client.decide("Ready?", "alpha", yesMeans = "ready to ship", noMeans = "needs work").isAnswered)
         check(client.rank("Priority?", listOf("alpha", "beta"), listOf("low", "high"), descriptions = mapOf("high" to "Urgent")).toList().size == 2)
         // The engine refuses a description for a name the question lacks; Kotlin passes it through untouched.
-        // The same request sent straight to the engine through the Java driver, with no Kotlin code involved.
+        // The same request through the general call, which hands it to the engine as written.
         val engine = try {
-            dev.thinkthen.internal.DriverClient("""{"backend":"stub"}""".toByteArray()).use { driver ->
-                driver.open("""{"question":{"function":"tag","question":"Which?","labels":[{"name":"billing","description":""}],"descriptions":{"shipping":"Parcels"}}}""".toByteArray()).use { it.next() }
-            }
+            client.call(Json.parseToJsonElement("""{"operation":"ask","question":{"function":"tag","question":"Which?","labels":[{"name":"billing","description":""}],"descriptions":{"shipping":"Parcels"}},"records":["alpha"]}""").jsonObject).toList()
             error("The engine accepted an unknown description name")
-        } catch (failure: dev.thinkthen.internal.DriverException) { failure.error() }
+        } catch (failure: ThinkThenException) { failure }
         val unknown = TagQuestion("Which?", listOf("billing"), descriptions = mapOf("billing" to "", "shipping" to "Parcels"))
         check(unknown.descriptions == mapOf("billing" to "", "shipping" to "Parcels"))
         val refused = try { client.tag(unknown, "alpha"); error("Accepted an unknown description name") }
             catch (failure: ThinkThenException) { failure }
-        check(refused.code.wireName == engine.name() && refused.message == engine.message()) { "Kotlin: ${refused.code.wireName} ${refused.message}; engine: ${engine.name()} ${engine.message()}" }
+        check(refused.code == engine.code && refused.message == engine.message) { "Kotlin: ${refused.code} ${refused.message}; engine: ${engine.code} ${engine.message}" }
         check("which is not one of" !in refused.message.orEmpty())
         try { Toolbox(mapOf("tags" to unknown)); error("A toolbox accepted an unknown description name") }
-        catch (failure: ThinkThenException) { check(failure.code.wireName == engine.name()) }
+        catch (failure: ThinkThenException) { check(failure.code == engine.code) }
         val saved = Toolbox(mapOf("route" to ChooseQuestion("Which team?", listOf("billing", "support"), descriptions = mapOf("billing" to "Money questions"))))
         check(Toolbox.fromJson(saved.toJson()) == saved) { "${Toolbox.fromJson(saved.toJson())} != $saved from ${saved.toJson()}" }
         val definitions = JsonObject(Json.parseToJsonElement(saved.toJson()).jsonObject.required("entries").jsonObject.mapValues { it.value.jsonObject.required("question") })
@@ -366,10 +406,8 @@ private fun javaParity() {
     constants("Status", Status::class.java)
     constants("FunctionName", FunctionName::class.java)
     constants("BoundaryTag", BoundaryTag::class.java)
-    constants("ErrorCode", ErrorCode::class.java)
-    constants("ErrorCode\$Family", ErrorFamily::class.java)
     for (name in listOf("Row", "Span", "Mention", "Entity", "Relation", "RelationRule", "Source", "RowError",
-        "ThinkThen", "ThinkThenException", "UnsureException", "LabelDetail", "LevelDetail", "RecognizeDetail", "RelationDetail",
+        "ThinkThen", "ThinkThenException", "UsageException", "SetupException", "BackendException", "CancelledException", "InternalException", "UnsureException", "LabelDetail", "LevelDetail", "RecognizeDetail", "RelationDetail",
         "KindDetail", "PieceDetail", "Toolbox", "Threshold", "Pointer", "RetryPolicy", "AnnotationQuestions", "Annotations")) {
         Class.forName("dev.thinkthen.$name")
         Class.forName("dev.thinkthen.kotlin.$name")

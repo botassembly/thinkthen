@@ -9,6 +9,7 @@ verified: 2026-11-16
 import Example from '../../../components/Example.astro';
 import InstallLine from '../../../components/InstallLine.astro';
 import Fact from '../../../components/Fact.astro';
+import ReleaseFile from '../../../components/ReleaseFile.astro';
 
 Choose the command for shell scripts, a language package for your program, or an extension for your database. The language packages and database archives include their matching engine; you do not install the command first.
 
@@ -40,20 +41,20 @@ Go and Swift resolve a versioned source dependency. Use the version in their gui
 
 ### Native libraries and database downloads
 
-The [release files](https://github.com/botassembly/thinkthen/releases/tag/v0.2.0) include the C, C++, Zig and database archives. Choose the archive for the machine that will run your program or database. C, C++, Zig, DuckDB and SQLite archives are supplied for Linux x86-64, Linux arm64, macOS on Apple silicon and Windows x86-64. Follow each guide's compiler and runtime requirements.
+The [release files](https://github.com/botassembly/thinkthen/releases/latest) include the C, C++, Zig and database archives. Choose the archive for the machine that will run your program or database. C, C++, Zig, DuckDB and SQLite archives are supplied for Linux x86-64, Linux arm64, macOS on Apple silicon and Windows x86-64. Follow each guide's compiler and runtime requirements.
 
 These are the Linux x86-64 downloads; choose the corresponding platform file on the release page for another machine:
 
 | Archive | Download |
 | --- | --- |
-| C | [C archive](https://github.com/botassembly/thinkthen/releases/download/v0.2.0/thinkthen-c-0.2.0-linux-x86_64.tar.gz) |
-| C++ | [C++ archive](https://github.com/botassembly/thinkthen/releases/download/v0.2.0/thinkthen-cpp-0.2.0-linux-x86_64.tar.gz), together with the C archive above |
-| Zig | [Zig archive](https://github.com/botassembly/thinkthen/releases/download/v0.2.0/thinkthen-zig-0.2.0-linux-x86_64.tar.gz) |
-| DuckDB | [DuckDB archive](https://github.com/botassembly/thinkthen/releases/download/v0.2.0/thinkthen-duckdb-0.2.0-linux-x86_64.tar.gz) |
-| SQLite | [SQLite archive](https://github.com/botassembly/thinkthen/releases/download/v0.2.0/thinkthen-sqlite-0.2.0-linux-x86_64.tar.gz) |
-| PostgreSQL | [PostgreSQL archive](https://github.com/botassembly/thinkthen/releases/download/v0.2.0/thinkthen-postgres-0.2.0-18-linux-x86_64.tar.gz) |
+| C | <ReleaseFile file="thinkthen-c-{version}-linux-x86_64.tar.gz" /> |
+| C++ | <ReleaseFile file="thinkthen-cpp-{version}-linux-x86_64.tar.gz" />, together with the C archive above |
+| Zig | <ReleaseFile file="thinkthen-zig-{version}-linux-x86_64.tar.gz" /> |
+| DuckDB | <ReleaseFile file="thinkthen-duckdb-{version}-linux-x86_64.tar.gz" /> |
+| SQLite | <ReleaseFile file="thinkthen-sqlite-{version}-linux-x86_64.tar.gz" /> |
+| PostgreSQL | <ReleaseFile file="thinkthen-postgres-{version}-18-linux-x86_64.tar.gz" /> |
 
-Download [SHA256SUMS](https://github.com/botassembly/thinkthen/releases/download/v0.2.0/SHA256SUMS) too. [Check the archive](#download-a-release-file) and [verify its origin](#check-where-a-download-came-from) before loading or linking it. Substitute your archive's file name in the checksum commands below.
+Download <ReleaseFile file="SHA256SUMS" /> too. [Check the archive](#download-a-release-file) and [verify its origin](#check-where-a-download-came-from) before loading or linking it. Substitute your archive's file name in the checksum commands below.
 
 - **DuckDB:** use DuckDB 2.0.0 and allow unsigned extensions. Load the verified extension by its absolute path. ThinkThen is not in DuckDB's community repository; `INSTALL thinkthen FROM community` does not install it.
 - **SQLite:** use SQLite 3.41.0 or later with extension loading enabled. Load the library once per connection with `.load` in the shell or your application's extension-loading API.
@@ -111,12 +112,12 @@ Cargo builds the command from source and puts it in `~/.cargo/bin`.
 
 ## Download a release file
 
-The [<Fact k="version" /> release](https://github.com/botassembly/thinkthen/releases/tag/v0.2.0) holds one file for each platform, and a `SHA256SUMS` file to check them with:
+The <Fact k="version" /> release holds one file for each platform, and <ReleaseFile file="SHA256SUMS" /> to check them with:
 
-- `thinkthen-0.2.0-linux-x86_64.tar.gz`
-- `thinkthen-0.2.0-linux-arm64.tar.gz`
-- `thinkthen-0.2.0-macos-arm64.tar.gz`
-- `thinkthen-0.2.0-windows-x86_64.zip`
+- <ReleaseFile file="thinkthen-{version}-linux-x86_64.tar.gz" />
+- <ReleaseFile file="thinkthen-{version}-linux-arm64.tar.gz" />
+- <ReleaseFile file="thinkthen-{version}-macos-arm64.tar.gz" />
+- <ReleaseFile file="thinkthen-{version}-windows-x86_64.zip" />
 
 Each file holds the command, its manual page `thinkthen.1`, and its licenses. The command isn't signed, so check the download before you run it.
 
@@ -124,18 +125,7 @@ Each file holds the command, its manual page `thinkthen.1`, and its licenses. Th
 
 These steps download the x86-64 file, check it, unpack it, and put `thinkthen` on your `PATH` for this shell. On arm64, write `arm64` in place of `x86_64`.
 
-```sh
-v=0.2.0
-url=https://github.com/botassembly/thinkthen
-url=$url/releases/download/v$v
-file=thinkthen-$v-linux-x86_64.tar.gz
-curl -fsSLO "$url/$file"
-curl -fsSLO "$url/SHA256SUMS"
-sha256sum --check --ignore-missing SHA256SUMS
-mkdir "thinkthen-$v"
-tar -xzf "$file" -C "thinkthen-$v"
-export PATH="$PWD/thinkthen-$v:$PATH"
-```
+<InstallLine k="install.linux" />
 
 The check prints the file name and `OK`. Anything else means the download is damaged or altered, so download it again. To find `thinkthen` in new shells, add its folder to `PATH` in your shell profile.
 
@@ -143,45 +133,21 @@ The check prints the file name and `OK`. Anything else means the download is dam
 
 In Terminal:
 
-```sh
-v=0.2.0
-url=https://github.com/botassembly/thinkthen
-url=$url/releases/download/v$v
-file=thinkthen-$v-macos-arm64.tar.gz
-curl -fsSLO "$url/$file"
-curl -fsSLO "$url/SHA256SUMS"
-grep " $file\$" SHA256SUMS | shasum -a 256 --check
-mkdir "thinkthen-$v"
-tar -xzf "$file" -C "thinkthen-$v"
-export PATH="$PWD/thinkthen-$v:$PATH"
-```
+<InstallLine k="install.macos" />
 
 The check prints the file name and `OK`. If macOS then blocks `thinkthen` because it isn't signed, clear the download mark from the folder:
 
-```sh
-xattr -dr com.apple.quarantine "thinkthen-$v"
-```
+<InstallLine k="install.macosUnblock" />
 
 ### Windows
 
 Download the zip and `SHA256SUMS` into one folder. In PowerShell, in that folder, check the zip:
 
-```powershell
-$zip = 'thinkthen-0.2.0-windows-x86_64.zip'
-$sums = Get-Content .\SHA256SUMS
-$line = $sums | Where-Object { $_.EndsWith(" $zip") }
-$want = "$line".Split(' ')[0]
-$got = (Get-FileHash $zip -Algorithm SHA256).Hash
-if ($want -and $got -eq $want) { 'OK' } else { 'No match' }
-```
+<InstallLine k="install.windows" lang="powershell" />
 
 On `No match`, download the zip again. On `OK`, unpack it and put it on your `PATH` for this session:
 
-```powershell
-Unblock-File $zip
-Expand-Archive $zip .\thinkthen-0.2.0
-$env:Path = "$PWD\thinkthen-0.2.0;$env:Path"
-```
+<InstallLine k="install.windowsUnpack" lang="powershell" />
 
 `Unblock-File` clears the download mark. Windows policy can still block a command that isn't signed.
 

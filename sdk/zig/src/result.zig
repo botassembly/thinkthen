@@ -1,10 +1,10 @@
 const std = @import("std");
+const c = @import("c");
+const native = @import("native.zig");
 const r = @import("row.zig");
 const q = @import("questions.zig");
 const d = @import("diagnostic.zig");
 const t = @import("types.zig");
-const c = @import("c");
-const native = @import("native.zig");
 const A = std.mem.Allocator;
 pub fn Answer(comptime Q: type, comptime Record: type) type {
     return switch (Q.function) {
@@ -32,7 +32,6 @@ pub fn Row(comptime Q: type, comptime Record: type) type {
         payload: union(r.Status) { answered: Answer(Q, Record), unsure: void, failed: void },
         saved: []const u8,
         identity: std.json.Value,
-        display: []const u8,
         const Self = @This();
         pub fn answer(self: Self, diag: ?*d.Diagnostic) d.AnswerError!Answer(Q, Record) {
             d.clear(diag);
@@ -81,9 +80,12 @@ pub fn Row(comptime Q: type, comptime Record: type) type {
         /// Saved rows have canonical character offsets and no original record.
         pub fn jsonParse(allocator: A, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!Self {
             if (Record != void) @compileError("saved rows contain no item; parse Row(Question, void)");
-            const raw = try r.Row(Q.function).jsonParse(allocator, source, options);
-            const saved = std.json.Stringify.valueAlloc(allocator, raw, .{ .emit_null_optional_fields = false }) catch return error.OutOfMemory;
-            return convert(Q, Record, allocator, raw, saved, {}) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.UnexpectedToken;
+            var exact = options;
+            exact.parse_numbers = false;
+            exact.allocate = .alloc_always;
+            const value = try std.json.innerParse(std.json.Value, allocator, source, exact);
+            const saved = std.json.Stringify.valueAlloc(allocator, value, .{}) catch return error.OutOfMemory;
+            return read(Q, Record, allocator, value, value, saved, {}) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.UnexpectedToken;
         }
         pub fn eql(self: Self, other: Self) bool {
             if (self.status != other.status or self.probability != other.probability or self.position != other.position or !equalId(self.id, other.id) or !equalSource(self.source, other.source) or !equalFailure(self.failure, other.failure)) return false;
@@ -108,8 +110,16 @@ pub fn Row(comptime Q: type, comptime Record: type) type {
             if (Q.function == .tag and Q.Choice != []const u8) return std.meta.eql(self.payload.answered, other.payload.answered);
             return equalOptionalValue(self.identity.object.get("answer"), other.identity.object.get("answer"));
         }
+        /// Print the core's text for the row: its answer, `unsure`, or `failed: ` and the reason.
         pub fn format(self: Self, writer: *std.Io.Writer) std.Io.Writer.Error!void {
-            try writer.writeAll(self.display);
+            // A saved row read with no client may print before the library has loaded.
+            native.ready() catch return;
+            var text: c.thinkthen_buffer = .{};
+            var err: c.thinkthen_buffer = .{};
+            _ = native.function("thinkthen_general_row_string")(self.saved.ptr, self.saved.len, &text, &err);
+            defer native.function("thinkthen_buffer_free")(&text);
+            defer native.function("thinkthen_buffer_free")(&err);
+            try writer.writeAll(d.bytes(text));
         }
         pub fn jsonStringify(self: Self, writer: anytype) !void {
             try writer.print("{s}", .{self.saved});
@@ -125,16 +135,19 @@ fn sortedNames(comptime T: type) [@typeInfo(T).@"struct".field_names.len][:0]con
     }.less);
     return names;
 }
-fn convert(comptime Q: type, comptime Record: type, arena: A, host: r.Row(Q.function), saved: []const u8, item: Record) d.Error!Row(Q, Record) {
+/// Build a row from the row as the library wrote it (`value`, offsets in bytes) and its
+/// saved form (`identity`, offsets in characters), both already parsed.
+fn read(comptime Q: type, comptime Record: type, arena: A, value: std.json.Value, identity: std.json.Value, saved: []const u8, item: Record) d.Error!Row(Q, Record) {
+    const host = r.Row(Q.function).jsonParseFromValue(arena, value, .{ .allocate = .alloc_if_needed }) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.Internal;
+    return convert(Q, Record, arena, host, identity, saved, item);
+}
+fn convert(comptime Q: type, comptime Record: type, arena: A, host: r.Row(Q.function), identity: std.json.Value, saved: []const u8, item: Record) d.Error!Row(Q, Record) {
     const state = host.status();
-    const identity = std.json.parseFromSliceLeaky(std.json.Value, arena, saved, .{ .allocate = .alloc_always, .parse_numbers = false }) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.Internal;
-    const canonical: r.Row(Q.function) = .{ .position = host.position, .id = host.id, .source = host.source, .outcome = r.outcome(Q.function, arena, identity, .{ .allocate = .alloc_if_needed }) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.Internal };
-    const display = try std.fmt.allocPrint(arena, "{f}", .{canonical});
     var result: Row(Q, Record) = .{ .status = state, .probability = host.probability(), .failure = if (state == .failed) host.outcome.failed else null, .detail = switch (host.outcome) {
         .answered => |v| v.detail,
         .unsure => |v| v.detail,
         .failed => null,
-    }, .position = host.position, .id = host.id, .source = host.source, .item = item, .payload = undefined, .saved = saved, .identity = identity, .display = display };
+    }, .position = host.position, .id = host.id, .source = host.source, .item = item, .payload = undefined, .saved = saved, .identity = identity };
     result.payload = switch (state) {
         .failed => .failed,
         .unsure => .unsure,
@@ -174,18 +187,17 @@ fn convert(comptime Q: type, comptime Record: type, arena: A, host: r.Row(Q.func
     };
     return result;
 }
-pub fn take(comptime Q: type, comptime Record: type, arena: A, row: c.thinkthen_row, item: Record) d.Error!Row(Q, Record) {
-    var host_buffer: c.thinkthen_buffer = .{};
-    var saved_buffer: c.thinkthen_buffer = .{};
-    var err = d.emptyError();
-    try d.check(native.function("thinkthen_row_host_json")(&row, &host_buffer, &err), &err, null);
-    defer native.function("thinkthen_buffer_free")(&host_buffer);
-    try d.check(native.function("thinkthen_row_to_json")(&row, &saved_buffer, &err), &err, null);
-    defer native.function("thinkthen_buffer_free")(&saved_buffer);
-    const saved = try arena.dupe(u8, d.bytes(saved_buffer));
-    const options: std.json.ParseOptions = .{ .allocate = .alloc_always, .parse_numbers = false };
-    const host = std.json.parseFromSliceLeaky(r.Row(Q.function), arena, d.bytes(host_buffer), options) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.Internal;
-    return convert(Q, Record, arena, host, saved, item);
+/// One row of a call, parsed once into `value`. A row whose spans count other
+/// numbers in bytes than in characters carries its saved form as `saved`.
+/// `raw` is the row's own text when the caller still holds it.
+pub fn take(comptime Q: type, comptime Record: type, arena: A, raw: ?[]const u8, value: std.json.Value, item: Record) d.Error!Row(Q, Record) {
+    if (value != .object) return error.Internal;
+    if (value.object.get("saved")) |identity| {
+        const saved = std.json.Stringify.valueAlloc(arena, identity, .{}) catch return error.OutOfMemory;
+        return read(Q, Record, arena, value, identity, saved, item);
+    }
+    const saved = if (raw) |text| try arena.dupe(u8, text) else std.json.Stringify.valueAlloc(arena, value, .{}) catch return error.OutOfMemory;
+    return read(Q, Record, arena, value, value, saved, item);
 }
 
 pub fn AnyRow(comptime Record: type) type {
@@ -200,11 +212,17 @@ pub fn DynamicAnnotations(comptime Record: type) type {
         pub fn get(self: @This(), comptime function: t.Function, name: []const u8, diag: ?*d.Diagnostic) error{Usage}!Row(q.QuestionType(function), Record) {
             if (comptime !@hasField(AnyRow(Record), @tagName(function))) @compileError("annotate cannot hold this function");
             d.clear(diag);
+            var found = false;
             for (self.entries) |entry| if (std.mem.eql(u8, entry.name, name)) {
                 if (std.mem.eql(u8, @tagName(std.meta.activeTag(entry.value)), @tagName(function))) return @field(entry.value, @tagName(function));
+                found = true;
                 break;
             };
-            if (diag) |target| target.set(.{ .code = .usage_question, .message = "the form has no entry of that name and function" });
+            // Both are usage errors the library makes for its own forms; it words them.
+            const code: []const u8 = if (found) "usage.function" else "usage.name";
+            const site: []const u8 = if (found) "form_function" else "form_name";
+            // The refusal's words land in diag; this lookup's one error is Usage.
+            _ = @intFromError(d.layerSite(code, site, name, diag));
             return error.Usage;
         }
     };
@@ -217,8 +235,9 @@ fn projectChild(comptime Q: type, comptime Record: type, arena: A, parent: r.Row
     var fields = entry.object.iterator();
     while (fields.next()) |field| try standalone.put(arena, field.key_ptr.*, field.value_ptr.*);
     inline for (.{ "position", "id", "source" }) |field| if (canonical.object.get(field)) |value| try standalone.put(arena, field, value);
-    const saved = try std.json.Stringify.valueAlloc(arena, std.json.Value{ .object = standalone }, .{});
-    return convert(Q, Record, arena, host, saved, item);
+    const identity: std.json.Value = .{ .object = standalone };
+    const saved = try std.json.Stringify.valueAlloc(arena, identity, .{});
+    return convert(Q, Record, arena, host, identity, saved, item);
 }
 
 fn equalValue(left: std.json.Value, right: std.json.Value) bool {

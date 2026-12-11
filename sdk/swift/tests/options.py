@@ -13,7 +13,6 @@ flags = []
 for flag in ("-target", "-sdk", "-resource-dir", "-swift-version"):
     if flag in arguments:
         flags += [flag, arguments[arguments.index(flag) + 1]]
-flags += ["-Xcc", next(value for value in arguments if value.startswith("-fmodule-map-file="))]
 temporary = tempfile.TemporaryDirectory(prefix="thinkthen-swift-signatures-")
 source = Path(temporary.name) / "Readme.swift"
 # Feature: Swift required domains and numeric-only thresholds are compile-time contracts.

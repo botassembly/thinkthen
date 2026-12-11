@@ -74,7 +74,7 @@ func TestSavedToolbox(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, input := range cases {
-		if _, err := tt.ParseToolbox([]byte(input)); !errors.Is(err, tt.CodeUsageQuestion) {
+		if _, err := tt.ParseToolbox([]byte(input)); !errors.Is(err, tt.Code("usage.question")) {
 			t.Fatalf("shared usage code: %v", err)
 		}
 	}

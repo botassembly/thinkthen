@@ -12,15 +12,6 @@ public struct Backend: RawRepresentable, Sendable, Codable, Hashable {
   public static let openAI = Self(rawValue: "openai")
   /// The stub value.
   public static let stub = Self(rawValue: "stub")
-  /// Decode this value from its canonical JSON representation.
-  public init(from decoder: any Decoder) throws {
-    self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
-  }
-  /// Encode this value in its canonical JSON representation.
-  public func encode(to encoder: any Encoder) throws {
-    var container = encoder.singleValueContainer()
-    try container.encode(rawValue)
-  }
 }
 /// A function name, including functions added by a newer engine.
 public struct FunctionName: RawRepresentable, Sendable, Codable, Hashable {
@@ -48,18 +39,20 @@ public struct FunctionName: RawRepresentable, Sendable, Codable, Hashable {
   public static let relate = Self(rawValue: "relate")
   /// The annotate value.
   public static let annotate = Self(rawValue: "annotate")
-  /// Decode this value from its canonical JSON representation.
-  public init(from decoder: any Decoder) throws {
-    self.init(rawValue: try decoder.singleValueContainer().decode(String.self))
-  }
-  /// Encode this value in its canonical JSON representation.
-  public func encode(to encoder: any Encoder) throws {
-    var container = encoder.singleValueContainer()
-    try container.encode(rawValue)
-  }
 }
-/// The typed JSONValue value exchanged with the engine.
-public enum JSONValue: Sendable, Codable, Equatable, Hashable {
+/// Any JSON value, such as a request for the general call or one of its results.
+public enum JSONValue: Sendable, Codable, Equatable, Hashable, ExpressibleByStringLiteral,
+  ExpressibleByBooleanLiteral, ExpressibleByIntegerLiteral, ExpressibleByFloatLiteral,
+  ExpressibleByArrayLiteral, ExpressibleByDictionaryLiteral
+{
+  public init(stringLiteral value: String) { self = .string(value) }
+  public init(booleanLiteral value: Bool) { self = .bool(value) }
+  public init(integerLiteral value: Int64) { self = .integer(value) }
+  public init(floatLiteral value: Double) { self = .number(value) }
+  public init(arrayLiteral elements: JSONValue...) { self = .array(elements) }
+  public init(dictionaryLiteral elements: (String, JSONValue)...) {
+    self = .object(Dictionary(elements, uniquingKeysWith: { _, last in last }))
+  }
   /// A JSON null value.
   case null
   /// A JSON boolean value.
@@ -126,7 +119,7 @@ public enum Record: Sendable, Codable, Equatable, Hashable, ExpressibleByStringL
   public static func encoding<T: Encodable>(_ value: T) throws -> Record {
     do {
       return .json(try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(value)))
-    } catch { throw UsageError(code: .usageArgument, message: String(describing: error)) }
+    } catch { throw layerError("usage.argument") }
   }
 }
 /// The typed RecordID value exchanged with the engine.
@@ -230,39 +223,32 @@ public struct RetryPolicy: Sendable, Codable, Equatable, Hashable {
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     maxRetries = try c.decodeIfPresent(Int.self, forKey: .maxRetries)
-    initialBackoff = try c.decodeIfPresent(Int64.self, forKey: .initialBackoff).map {
-      .milliseconds($0)
+    initialBackoff = try c.decodeIfPresent(Double.self, forKey: .initialBackoff).map {
+      .microseconds($0 * 1000)
     }
-    attemptTimeout = try c.decodeIfPresent(Int64.self, forKey: .attemptTimeout).map {
-      .milliseconds($0)
+    attemptTimeout = try c.decodeIfPresent(Double.self, forKey: .attemptTimeout).map {
+      .microseconds($0 * 1000)
     }
   }
-  func milliseconds(_ value: Duration) throws -> Int64 {
-    let x = value.components
-    let (seconds, overflow) = x.seconds.multipliedReportingOverflow(by: 1000)
-    let (total, sumOverflow) = seconds.addingReportingOverflow(
-      x.attoseconds / 1_000_000_000_000_000)
-    guard !overflow, !sumOverflow, x.attoseconds % 1_000_000_000_000_000 == 0 else {
-      throw CallError.encoding(
-        message: "Duration cannot be represented as integer milliseconds")
-    }
-    return total
-  }
-  /// Encode this value in its canonical JSON representation.
+  /// Encode the times in milliseconds as written; the library refuses a time it cannot use.
   public func encode(to encoder: any Encoder) throws {
+    func milliseconds(_ value: Duration) -> Double {
+      Double(value.components.seconds) * 1000 + Double(value.components.attoseconds) / 1e15
+    }
     var c = encoder.container(keyedBy: CodingKeys.self)
     try c.encodeIfPresent(maxRetries, forKey: .maxRetries)
-    try c.encodeIfPresent(initialBackoff.map { try milliseconds($0) }, forKey: .initialBackoff)
-    try c.encodeIfPresent(attemptTimeout.map { try milliseconds($0) }, forKey: .attemptTimeout)
+    try c.encodeIfPresent(initialBackoff.map(milliseconds), forKey: .initialBackoff)
+    try c.encodeIfPresent(attemptTimeout.map(milliseconds), forKey: .attemptTimeout)
   }
 }
 /// The typed Settings value exchanged with the engine.
 public struct Settings: Sendable, Codable, Equatable, CustomStringConvertible,
   CustomDebugStringConvertible, CustomReflectable
 {
-  /// The selected backend name.
-  public let backend: Backend, url: URL?, model: String?, apiKey: APIKey?, batch: Int?,
-    retry: RetryPolicy?
+  /// The backend; nil lets the library choose it.
+  public let backend: Backend?
+  /// The remaining client settings.
+  public let url: URL?, model: String?, apiKey: APIKey?, batch: Int?, retry: RetryPolicy?
   /// Client send allowance; nil is unlimited and zero forbids sends.
   public let maxRequests: UInt64?
   /// Create this value from its typed fields.
@@ -270,17 +256,13 @@ public struct Settings: Sendable, Codable, Equatable, CustomStringConvertible,
     backend: Backend? = nil, url: URL? = nil, model: String? = nil, apiKey: APIKey? = nil,
     batch: Int? = nil, maxRequests: UInt64? = nil, retry: RetryPolicy? = nil
   ) {
-    self.backend = backend ?? Self.defaultBackend
+    self.backend = backend
     self.url = url
     self.model = model
     self.apiKey = apiKey
     self.batch = batch
     self.maxRequests = maxRequests
     self.retry = retry
-  }
-  private static var defaultBackend: Backend {
-    ProcessInfo.processInfo.environment["THINKTHEN_BACKEND"].map(Backend.init(rawValue:))
-      ?? .systemOne
   }
   enum CodingKeys: String, CodingKey {
     case backend, url, model, batch, retry
@@ -290,7 +272,7 @@ public struct Settings: Sendable, Codable, Equatable, CustomStringConvertible,
   /// Decode this value from its canonical JSON representation.
   public init(from decoder: any Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
-    backend = try c.decodeIfPresent(Backend.self, forKey: .backend) ?? Self.defaultBackend
+    backend = try c.decodeIfPresent(Backend.self, forKey: .backend)
     url = try c.decodeIfPresent(URL.self, forKey: .url)
     model = try c.decodeIfPresent(String.self, forKey: .model)
     apiKey = try c.decodeIfPresent(String.self, forKey: .apiKey).map(APIKey.init)
@@ -298,15 +280,21 @@ public struct Settings: Sendable, Codable, Equatable, CustomStringConvertible,
     maxRequests = try c.decodeIfPresent(UInt64.self, forKey: .maxRequests)
     retry = try c.decodeIfPresent(RetryPolicy.self, forKey: .retry)
   }
-  /// Encode this value in its canonical JSON representation.
+  /// Encode every setting but the key, which never leaves the client.
   public func encode(to encoder: any Encoder) throws {
     var c = encoder.container(keyedBy: CodingKeys.self)
-    try c.encode(backend, forKey: .backend)
+    try c.encodeIfPresent(backend, forKey: .backend)
     try c.encodeIfPresent(url, forKey: .url)
     try c.encodeIfPresent(model, forKey: .model)
     try c.encodeIfPresent(batch, forKey: .batch)
     try c.encodeIfPresent(maxRequests, forKey: .maxRequests)
     try c.encodeIfPresent(retry, forKey: .retry)
+  }
+  /// The settings as the library reads them, the key included.
+  func wire() throws -> JSONValue {
+    var fields = try JSONDecoder().decode(JSONValue.self, from: JSONEncoder().encode(self)).object
+    if let apiKey { fields["api_key"] = .string(apiKey.value) }
+    return .object(fields)
   }
   /// A readable value summary; credentials remain redacted.
   public var description: String { "Settings(apiKey: <redacted>)" }
@@ -314,108 +302,4 @@ public struct Settings: Sendable, Codable, Equatable, CustomStringConvertible,
   public var debugDescription: String { description }
   /// A reflection view that never reveals the credential.
   public var customMirror: Mirror { Mirror(self, children: ["apiKey": "<redacted>"]) }
-}
-/// The typed ABIVersion value exchanged with the engine.
-public struct ABIVersion: Sendable, Equatable { public let major: UInt32, minor: UInt32 }
-/// The typed IterationIssue value exchanged with the engine.
-public enum IterationIssue: Sendable, Equatable { case alreadyIterated, concurrentNext }
-/// An error reported while opening or reading a ThinkThen call.
-struct CallError: LocalizedError, Sendable, Equatable, CustomStringConvertible {
-  /// An extensible category for errors originating in this package.
-  public struct Kind: RawRepresentable, Sendable, Hashable {
-    /// The stable wire spelling; names from newer engines remain representable.
-    public let rawValue: String
-    /// Preserve a stable name, including a name added by a newer engine.
-    public init(rawValue: String) { self.rawValue = rawValue }
-    /// The engine value.
-    public static let engine = Self(rawValue: "engine")
-    /// The engineVersion value.
-    public static let engineVersion = Self(rawValue: "engineVersion")
-    /// The encoding value.
-    public static let encoding = Self(rawValue: "encoding")
-    /// The contract value.
-    public static let contract = Self(rawValue: "contract")
-    /// The recordSource value.
-    public static let recordSource = Self(rawValue: "recordSource")
-    /// The toolboxSelection value.
-    public static let toolboxSelection = Self(rawValue: "toolboxSelection")
-    /// The iteration value.
-    public static let iteration = Self(rawValue: "iteration")
-  }
-  /// The recognized kind, or the local error category.
-  public let kind: Kind
-  /// The engine diagnostic, with credential contents redacted.
-  public let message: String
-  /// The record failure, or nil when the outcome did not fail.
-  public let failure: RowFailure?
-  /// The readable diagnostic shown by localizedDescription.
-  public var errorDescription: String? { message }
-  /// A readable value summary; credentials remain redacted.
-  public var description: String { message }
-  /// Create this value from its typed fields.
-  public init(kind: Kind, message: String, failure: RowFailure? = nil) {
-    self.kind = kind
-    self.message = message
-    self.failure = failure
-  }
-  /// Wrap a record failure without changing its stable code or message.
-  public static func engine(_ failure: RowFailure) -> Self {
-    Self(kind: .engine, message: failure.message, failure: failure)
-  }
-  /// Report a value that could not be encoded.
-  public static func encoding(message: String) -> Self { Self(kind: .encoding, message: message) }
-  /// Report a malformed native response.
-  public static func contract(message: String) -> Self { Self(kind: .contract, message: message) }
-  /// Report an error while reading the caller's input source.
-  public static func recordSource(message: String) -> Self {
-    Self(kind: .recordSource, message: message)
-  }
-  /// Describe an incompatible native ABI version.
-  public static func engineVersion(required: ABIVersion, found: ABIVersion) -> Self {
-    Self(
-      kind: .engineVersion,
-      message:
-        "Native ABI \(found.major).\(found.minor) does not support required ABI \(required.major).\(required.minor)"
-    )
-  }
-  /// Report a saved entry that does not have the requested function.
-  public static func toolboxSelection(name: String, expected: FunctionName) -> Self {
-    Self(kind: .toolboxSelection, message: "Toolbox question \(name) must use \(expected.rawValue)")
-  }
-  /// Report an invalid attempt to iterate the single-pass stream.
-  public static func iteration(_ issue: IterationIssue) -> Self {
-    Self(
-      kind: .iteration,
-      message: issue == .alreadyIterated
-        ? "Rows have already been iterated" : "Rows cannot be advanced concurrently")
-  }
-}
-func typedError(_ error: any Error, setup: Bool = false) -> any Error {
-  if error is CancellationError || error is any ThinkThenError || error is any NoAnswer {
-    return error
-  }
-  if let transport = error as? CallError {
-    let code =
-      transport.failure?.code
-      ?? (transport.kind == .engineVersion
-        ? .usageABI
-        : [.encoding, .iteration, .toolboxSelection].contains(transport.kind)
-          ? .usageArgument : .internalBug)
-    let httpStatus = transport.failure?.httpStatus
-    if setup { return SetupError(code: code, message: transport.message, httpStatus: httpStatus) }
-    if transport.kind == .contract {
-      return InternalError(code: code, message: transport.message, httpStatus: httpStatus)
-    }
-    if code.family == "usage" || transport.kind == .encoding || transport.kind == .toolboxSelection
-      || transport.kind == .iteration
-    {
-      return UsageError(code: code, message: transport.message, httpStatus: httpStatus)
-    }
-    return InternalError(code: code, message: transport.message, httpStatus: httpStatus)
-  }
-  if setup { return SetupError(code: .localIO, message: String(describing: error)) }
-  if error is EncodingError {
-    return UsageError(code: .usageArgument, message: String(describing: error))
-  }
-  return InternalError(code: .internalBug, message: String(describing: error))
 }

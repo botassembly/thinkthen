@@ -11,6 +11,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 
+from package_readme import PACKAGES, package_readme
 from release_notice_check import contents, declared_notices
 
 def python_wheelhouse(package):
@@ -35,9 +36,7 @@ INPUTS = {
                  ('extensions/postgres/*.sql', 'share/extension/*.sql'),
                  ('extensions/postgres/*.control', 'share/extension/*.control')],
     'swift': [('sdk/swift/Package.swift', 'Package.swift'), ('sdk/swift/README.md', 'README.md'),
-              ('LICENSE', 'LICENSE'), ('sdk/swift/Sources/CThinkThen/anchor.c', 'Sources/CThinkThen/anchor.c'),
-              ('crates/thinkthen-ffi/include/thinkthen.h', 'Sources/CThinkThen/include/thinkthen.h'),
-              ('sdk/swift/Sources/ThinkThen/*.swift', 'Sources/ThinkThen/*.swift')],
+              ('LICENSE', 'LICENSE'), ('sdk/swift/Sources/ThinkThen/*.swift', 'Sources/ThinkThen/*.swift')],
 }
 DUCKDB_TERMS = {'DUCKDB-LICENSE': None, 'YYJSON-LICENSE': 'third_party/yyjson/LICENSE'}
 GENERATED = {'command': 'thinkthen.1', 'go': 'native/dependencies.txt', 'swift': 'VERSION'}
@@ -51,7 +50,10 @@ def stage(family, destination, root, built=None):
             if built is not None and path.suffix == '.sql': path = built / path.name
             target = destination / (str(PurePosixPath(pattern).parent / path.name) if '*' in pattern else pattern)
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(path, target)
+            if pattern == 'README.md' and family in PACKAGES:
+                target.write_text(package_readme(family, root), encoding='utf-8')
+            else:
+                shutil.copy2(path, target)
 
 
 def duckdb_terms(source, destination):

@@ -14,14 +14,25 @@ export function sections(text) {
     }
     if (current === 'args') {
       const m = line.match(/^ {2}(\S+)\s*(.*)$/);
-      if (m) out.args.push({ name: m[1], ...brackets(m[2].trim()) });
+      if (m) out.args.push({ name: m[1], raw: m[2].trim(), ...brackets(m[2].trim()) });
+      else continued(out.args, line);
     }
     if (current === 'options') {
       const m = line.match(/^\s+(?:(-\w), )?(--[\w-]+)((?:\[=<[^>]+>\])|(?:(?: <[^>]+>)+))?\s*(.*)$/);
-      if (m) out.options.push({ short: m[1] ?? '', flag: m[2], value: (m[3] ?? '').trim(), ...brackets(m[4].trim()) });
+      if (m) out.options.push({ short: m[1] ?? '', flag: m[2], value: (m[3] ?? '').trim(), raw: m[4].trim(), ...brackets(m[4].trim()) });
+      else continued(out.options, line);
     }
   }
+  for (const item of [...out.args, ...out.options]) delete item.raw;
   return out;
+}
+
+// Long help puts an entry's description on the indented lines below its name.
+function continued(items, line) {
+  const item = items.at(-1);
+  if (!item || !/^\s+\S/.test(line)) return;
+  item.raw = `${item.raw} ${line.trim()}`.trim();
+  Object.assign(item, brackets(item.raw));
 }
 
 // "Backend name [THINKTHEN_BACKEND; default: systemone] [possible values: a, b]"

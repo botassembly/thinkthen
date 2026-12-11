@@ -44,7 +44,7 @@ def test_filter_delivers_kept_records_then_raises_one_error_for_failures(
         for record in selected.filter("Ready?", RECORDS, threshold=CUT):
             kept.append(record)  # noqa: PERF402 - keep what arrives before the error.
     assert kept == ["refund"]
-    assert raised.value.code is tt.ErrorCode.RECORD_MISSING
+    assert raised.value.code == "record.missing"
     assert [row.position for row in raised.value.rows] == [1]
     assert raised.value.rows[0].item is None
 
@@ -52,7 +52,8 @@ def test_filter_delivers_kept_records_then_raises_one_error_for_failures(
 def test_filter_refuses_removed_coercion_and_every_row_view(server: Loopback) -> None:
     with connect(server) as selected:
         for errors in ("coerce", "ignore"):
-            with pytest.raises(TypeError, match="errors"):
+            # Any option a filter question lacks gets the core's refusal.
+            with pytest.raises(tt.UsageError, match="errors"):
                 cast(Any, selected).filter(
                     "Ready?", RECORDS, threshold=CUT, errors=errors
                 )
@@ -88,9 +89,7 @@ def test_rank_rows_keep_their_original_object_even_when_conversion_fails() -> No
         assert row.item is records[row.position - 1]
         if row.position == 3:
             assert row.failed
-            assert (
-                row.error is not None and row.error.code is tt.ErrorCode.RECORD_INVALID
-            )
+            assert row.error is not None and row.error.code == "record.invalid"
             with pytest.raises(tt.Failed):
                 _ = row.answer
 

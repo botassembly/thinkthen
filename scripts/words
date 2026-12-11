@@ -24,6 +24,11 @@ if len(sys.argv) == 2:
     if not pattern:
         sys.exit('private pattern file must not be empty')
     private = re.compile(pattern, re.IGNORECASE)
+civic = {
+    'site/examples/side-questions-civic/plain.jsonl',
+    'site/examples/side-questions-civic/statements.jsonl',
+}
+civic_phrase = 'which coincides with legacy variant nomenclature (AF010238.1)'
 failed = False
 for entry in paths:
     if not entry:
@@ -50,6 +55,10 @@ for entry in paths:
             line = line.replace("character-entities-legacy", "character-entities")
         checked = re.sub(r"\blegacy_stdio_definitions(?:\.lib)?\b", "", line)
         private_checked = checked
+        # Public CIViC statement 8998 names "legacy variant nomenclature"; the
+        # private-name check still reads the whole line.
+        if path.as_posix() in civic and civic_phrase in checked:
+            checked = checked.replace(civic_phrase, civic_phrase.replace('legacy ', ''), 1)
         # The maker credit is approved only in these three public documents.
         if path.as_posix() in {
             'site/src/components/Footer.astro',

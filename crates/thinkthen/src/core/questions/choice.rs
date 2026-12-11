@@ -54,11 +54,13 @@ pub(super) fn validate<C: Choice>(options: &[AnswerOption]) -> Result<(), Error>
             .map(AnswerOption::label)
             .eq(domain.iter().map(Choice::label))
     {
-        return Err(question_error(
-            "the saved domain does not match the enum's declared labels and order",
-        ));
+        return Err(domain_mismatch());
     }
     Ok(())
+}
+/// The refusal for a saved domain that is not the caller's enum, in order.
+pub(crate) fn domain_mismatch() -> Error {
+    question_error("the saved domain does not match the enum's declared labels and order")
 }
 pub(super) fn options<C: Choices>() -> Result<Vec<AnswerOption>, Error> {
     C::ALL

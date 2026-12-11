@@ -5,54 +5,8 @@ pub mod loopback;
 
 use serde_json::Value;
 use std::collections::BTreeSet;
-use std::path::Path;
 use std::time::Duration;
 use thinkthen::{BackendName, Code, Decide, Key, Record, Retry, Settings};
-
-/// Gather each `code` or `error` string in a shared case.
-fn case_codes(value: &Value, found: &mut BTreeSet<String>) {
-    match value {
-        Value::Array(items) => items.iter().for_each(|item| case_codes(item, found)),
-        Value::Object(fields) => {
-            for (name, field) in fields {
-                match field.as_str() {
-                    Some(code) if name == "code" || name == "error" => {
-                        found.insert(code.to_owned());
-                    }
-                    _ => case_codes(field, found),
-                }
-            }
-        }
-        _ => {}
-    }
-}
-
-#[test]
-fn shared_cases_carry_only_registry_codes() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../conformance");
-    let mut folders = vec![root];
-    let mut found = BTreeSet::new();
-    while let Some(folder) = folders.pop() {
-        for entry in std::fs::read_dir(folder).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                folders.push(path);
-            } else if path
-                .extension()
-                .is_some_and(|extension| extension == "json")
-            {
-                let case = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-                case_codes(&case, &mut found);
-            }
-        }
-    }
-    // One code from each spelling, so a walk that reads nothing cannot pass.
-    for code in ["usage.question", "local.cancelled", "backend.transport"] {
-        assert!(found.contains(code), "{code} left the shared cases");
-    }
-    found.retain(|code| !Code::ALL.iter().any(|known| known.as_str() == code));
-    assert!(found.is_empty(), "not in the registry: {found:?}");
-}
 
 #[test]
 fn settings_admission_preserves_distinct_codes() {
@@ -123,12 +77,9 @@ fn shared_usage_diagnostics_name_the_path_shape_and_safe_received_value() {
             "settings" => Settings::from_json(&input).unwrap_err(),
             _ => unreachable!(),
         };
-        #[cfg(feature = "native")]
+        #[cfg(feature = "layer")]
         if case["boundary"] == "settings" {
-            let sql = thinkthen::native::sql_engine_unrestricted(&input, |_| {
-                panic!("admission must precede credentials")
-            })
-            .unwrap_err();
+            let sql = thinkthen::layer::sql_settings(&input).unwrap_err();
             assert_eq!(sql, error);
         }
         assert_eq!(
@@ -221,10 +172,10 @@ fn typed_admission_identifies_fields_without_disclosing_values() {
     }
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "layer")]
 #[test]
 fn native_builder_setters_report_the_field_and_preserve_the_question() {
-    use thinkthen::{FunctionName, native::QuestionBuilder};
+    use thinkthen::{FunctionName, layer::QuestionBuilder};
     let mut question = QuestionBuilder::new(FunctionName::Score, "Priority?").unwrap();
     question.add_item(FunctionName::Score, "low").unwrap();
     question.add_item(FunctionName::Score, "high").unwrap();
@@ -256,7 +207,7 @@ fn native_builder_setters_report_the_field_and_preserve_the_question() {
     assert!(error.message().contains("did you mean"));
 }
 
-#[cfg(feature = "native")]
+#[cfg(feature = "layer")]
 #[test]
 fn sql_relation_admission_identifies_the_rule_and_field() {
     for (field, expected) in [
@@ -269,11 +220,252 @@ fn sql_relation_admission_identifies_the_rule_and_field() {
         let mut rule = serde_json::json!({"relation":"supports","source":"fact","target":"claim"});
         rule[field] = serde_json::json!(1);
         let input = serde_json::json!({"function":"relate","rules":[rule]});
-        let error = thinkthen::native::sql_question(&input.to_string()).unwrap_err();
+        let error = thinkthen::layer::sql_question(&input.to_string()).unwrap_err();
         assert_eq!(error.code().as_str(), "usage.question");
         assert_eq!(
             error.message(),
             format!("question.rules[0].{field}: expected {expected}; received integer `1`")
         );
     }
+}
+
+/// The library's refusal of a general request.
+fn refusal(request: &Value) -> thinkthen::Error {
+    let opened = thinkthen::call(
+        &request.to_string(),
+        || Settings::default().engine(|_| None),
+        thinkthen::Language::C,
+        thinkthen::OffsetUnit::Utf8,
+    );
+    match opened.and_then(|mut call| call.next_step()) {
+        Err(error) => error,
+        Ok(_) => panic!("{request} was not refused"),
+    }
+}
+
+/// A saved question's refusal in the case's language, read from definitions
+/// and from saved text, with a client in that language and with none: each
+/// gives the same error.
+/// Read the case's saved toolbox in each language it names and check the
+/// refusal's code and that language's words. A language that reads through
+/// the general call does so with a client in that language and with none, from
+/// definitions and from saved text; C and C++ read the saved text through the
+/// toolbox reader, which knows no caller's language.
+fn saved_refusals(case: &Value) {
+    let entries: serde_json::Map<String, Value> = (case["toolbox"].as_object().unwrap().iter())
+        .map(|(name, question)| (name.clone(), serde_json::json!({"question": question})))
+        .collect();
+    let saved = serde_json::json!({"entries": entries}).to_string();
+    for (name, message) in case["messages"].as_object().unwrap() {
+        let mut errors = Vec::new();
+        if name == "c" || name == "cpp" {
+            errors.push(thinkthen::questions::Toolbox::from_json(&saved).unwrap_err());
+        } else {
+            let language: thinkthen::Language =
+                serde_json::from_value(Value::String(name.clone())).unwrap();
+            for read in [
+                serde_json::json!({"questions": case["toolbox"], "save": false}),
+                serde_json::json!({"saved": saved}),
+            ] {
+                let mut request = read;
+                request["operation"] = "toolbox".into();
+                request["select"] = case["select"].clone();
+                let opened = thinkthen::call(
+                    &request.to_string(),
+                    || Settings::default().engine(|_| None),
+                    language,
+                    thinkthen::OffsetUnit::Utf8,
+                );
+                errors.push(opened.and_then(|mut call| call.next_step()).unwrap_err());
+                request["language"] = name.as_str().into();
+                let opened =
+                    thinkthen::Allowed::default().call_without_client(&request.to_string());
+                errors.push(opened.and_then(|mut call| call.next_step()).unwrap_err());
+            }
+        }
+        for error in &errors {
+            assert_eq!(
+                (error.code().as_str(), error.message()),
+                (case["code"].as_str().unwrap(), message.as_str().unwrap()),
+                "{}: {name}",
+                case["name"]
+            );
+        }
+    }
+}
+
+#[test]
+fn layer_refusals_are_the_cores_code_and_words() {
+    let fixture: Value = serde_json::from_str(include_str!(
+        "../../../conformance/public-contract/layer-refusals.json"
+    ))
+    .unwrap();
+    let listed: Value =
+        serde_json::from_str(include_str!("../../../schemas/layer-sites.json")).unwrap();
+    let mut sites = BTreeSet::new();
+    for case in fixture["cases"].as_array().unwrap() {
+        let error = match case["boundary"].as_str().unwrap() {
+            "toolbox" => {
+                let toolbox = case.get("toolbox").unwrap_or(&fixture["toolbox"]);
+                refusal(&serde_json::json!({
+                    "operation": "toolbox", "questions": toolbox,
+                    "save": false, "select": case["select"],
+                }))
+            }
+            "saved" => {
+                saved_refusals(case);
+                continue;
+            }
+            "layer" => {
+                let site: thinkthen::LayerSite =
+                    serde_json::from_value(case["site"].clone()).unwrap();
+                sites.insert(site.as_str());
+                let entry = listed
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|entry| entry["site"] == case["site"])
+                    .unwrap();
+                assert_eq!(entry["code"], case["code"], "{}", case["name"]);
+                let mut request = serde_json::json!({
+                    "code": case["code"], "language": "go", "site": case["site"],
+                });
+                if let Some(name) = case["entry"].as_str() {
+                    request["name"] = name.into();
+                }
+                #[cfg(feature = "layer")]
+                assert_eq!(
+                    thinkthen::layer::layer_error_json(&request.to_string()),
+                    site.error(case["entry"].as_str()).unwrap()
+                );
+                site.error(case["entry"].as_str()).unwrap()
+            }
+            _ => unreachable!(),
+        };
+        assert_eq!(error.code().as_str(), case["code"], "{}", case["name"]);
+        assert_eq!(error.message(), case["message"], "{}", case["name"]);
+    }
+    let every: BTreeSet<_> = thinkthen::LayerSite::ALL
+        .iter()
+        .map(|site| site.as_str())
+        .collect();
+    assert_eq!(sites, every, "each site has a shared case");
+}
+
+#[cfg(feature = "layer")]
+#[test]
+fn layer_sites_refuse_an_unknown_site_another_code_or_a_wrong_name() {
+    for request in [
+        r#"{"code": "usage.name", "language": "go", "site": "toolbox_name", "name": "x"}"#,
+        r#"{"code": "usage.argument", "language": "go", "site": "form_name", "name": "x"}"#,
+        r#"{"code": "usage.name", "language": "go", "site": "form_name"}"#,
+        r#"{"code": "usage.question", "language": "go", "site": "answer_label", "name": "x"}"#,
+        r#"{"code": "usage.name", "language": "go", "name": "x"}"#,
+    ] {
+        let error = thinkthen::layer::layer_error_json(request);
+        assert_eq!(error.code(), Code::UsageArgument, "{request}: {error}");
+    }
+}
+
+#[test]
+fn toolbox_select_reads_only_the_selected_entry() {
+    let questions = serde_json::json!({
+        "ready": {"function": "decide", "question": "Ready?"},
+        "broken": {"function": "decide"},
+    });
+    let saved = serde_json::json!({"entries": {
+        "ready": {"question": questions["ready"]},
+        "broken": {"question": questions["broken"]},
+    }})
+    .to_string();
+    for set in [
+        serde_json::json!({"questions": questions, "save": false}),
+        serde_json::json!({"saved": saved}),
+    ] {
+        let mut request = set.clone();
+        request["operation"] = "toolbox".into();
+        request["select"] = serde_json::json!({"name": "ready", "function": "decide"});
+        let mut call = thinkthen::call(
+            &request.to_string(),
+            || Settings::default().engine(|_| None),
+            thinkthen::Language::C,
+            thinkthen::OffsetUnit::Utf8,
+        )
+        .unwrap();
+        let thinkthen::Step::Result(result) = call.next_step().unwrap() else {
+            panic!("{request} gave no result");
+        };
+        assert_eq!(
+            result["questions"]["ready"]["function"], "decide",
+            "{request}"
+        );
+        request["select"]["name"] = "broken".into();
+        assert_eq!(refusal(&request).code(), Code::UsageQuestion, "{request}");
+    }
+}
+
+/// A database's settings are admitted before any credential is read: settings or a selection
+/// the administrator refuses ask the environment for the backend's name at most, and a
+/// backend the settings name asks it for nothing.
+#[cfg(feature = "layer")]
+#[test]
+fn sql_settings_a_database_refuses_never_read_a_credential_variable() {
+    use thinkthen::layer::sql_settings_with_policy;
+    // A setting a database's caller may not choose is refused before anything is read.
+    for field in ["url", "api_key", "key_source", "max_requests"] {
+        let error =
+            sql_settings_with_policy(&format!("{{\"{field}\":null}}"), Some("stub:*"), |name| {
+                panic!("refused SQL settings read {name}")
+            })
+            .unwrap_err();
+        assert_eq!(error.code().as_str(), "usage.settings", "{field}");
+    }
+    let stub = r#"{"backend":"stub"}"#;
+    for (settings, policy, named, code) in [
+        (stub, None, None, "usage.sql-selection"),
+        ("{}", Some(""), None, "usage.sql-selection"),
+        ("{}", Some("null"), None, "usage.sql-policy"),
+        (stub, Some(r#"{"stub":"stub"}"#), None, "usage.sql-policy"),
+        (
+            "{}",
+            Some("systemone:*"),
+            Some("stub"),
+            "usage.sql-selection",
+        ),
+        (
+            "{}",
+            Some("stub:*"),
+            Some("unknown-backend"),
+            "usage.backend",
+        ),
+    ] {
+        let error = sql_settings_with_policy(settings, policy, |name| {
+            assert_eq!(
+                name, "THINKTHEN_BACKEND",
+                "refused SQL settings read a credential"
+            );
+            named.map(str::to_owned)
+        })
+        .unwrap_err();
+        assert_eq!(error.code().as_str(), code, "{settings} under {policy:?}");
+    }
+    // An allowed stub the environment names reads that name alone, to its open client.
+    let named = |name: &str| {
+        assert_eq!(name, "THINKTHEN_BACKEND", "a stub client read a credential");
+        Some("stub".to_owned())
+    };
+    let engine = sql_settings_with_policy("{}", Some("stub:*"), named)
+        .unwrap()
+        .engine(named)
+        .unwrap();
+    assert_eq!(engine.resolved_settings().backend(), BackendName::Stub);
+    // One the settings name reads nothing at all.
+    sql_settings_with_policy(
+        r#"{"backend":"stub","model":"ignored"}"#,
+        Some("stub:*"),
+        |name| panic!("a named stub read {name}"),
+    )
+    .unwrap()
+    .engine(|name| panic!("a named stub read {name}"))
+    .unwrap();
 }

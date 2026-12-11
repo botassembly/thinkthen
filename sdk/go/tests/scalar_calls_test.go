@@ -2,6 +2,7 @@ package consumer
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"slices"
 	"strings"
@@ -9,6 +10,28 @@ import (
 
 	tt "github.com/botassembly/thinkthen/sdk/go/thinkthen"
 )
+
+// settledActive gives the active calls and attempts once every call has stopped its work.
+// A call stops counting a moment after its last row or error, so a settled usage read
+// waits for that.
+func settledActive(t *testing.T, c *tt.Client) (calls, attempts uint64) {
+	t.Helper()
+	var totals struct {
+		ActiveCalls    uint64 `json:"active_calls"`
+		ActiveAttempts uint64 `json:"active_attempts"`
+	}
+	var failure error
+	for row, err := range c.Call(context.Background(), map[string]any{"operation": "usage", "settled": true}) {
+		if err == nil {
+			err = json.Unmarshal(row, &totals)
+		}
+		failure = errors.Join(failure, err)
+	}
+	if failure != nil {
+		t.Fatalf("settled usage failed: %v", failure)
+	}
+	return totals.ActiveCalls, totals.ActiveAttempts
+}
 
 // Feature: every scalar boundary promotes only its own failed row and preserves engine error identity.
 func TestGuideScalarFailuresAtTheCall(t *testing.T) {
@@ -56,7 +79,7 @@ func TestGuideScalarFailuresAtTheCall(t *testing.T) {
 		t.Run(call.name+"/blank", func(t *testing.T) {
 			err := call.call("")
 			var native *tt.Error
-			if !errors.Is(err, tt.CodeRecordEmpty) || !errors.Is(err, tt.ErrRecord) || !errors.Is(err, tt.ErrNoAnswer) || !errors.As(err, &native) || native.Error() == "" {
+			if !errors.Is(err, tt.Code("record.empty")) || !errors.Is(err, tt.ErrRecord) || !errors.Is(err, tt.ErrNoAnswer) || !errors.As(err, &native) || native.Error() == "" {
 				t.Fatalf("blank scalar error lost its code or classification: %v", err)
 			}
 		})
@@ -65,7 +88,7 @@ func TestGuideScalarFailuresAtTheCall(t *testing.T) {
 		t.Fatal("blank scalar input reached the backend")
 	}
 	rows := collect(t, c.DecideAll(ctx, tt.DecideQuestion{Question: "Ready?"}, slices.Values([]string{""})))
-	if len(rows) != 1 || !rows[0].IsFailed() || !errors.Is(rows[0].Err(), tt.CodeRecordEmpty) {
+	if len(rows) != 1 || !rows[0].IsFailed() || !errors.Is(rows[0].Err(), tt.Code("record.empty")) {
 		t.Fatal("one-item bulk call promoted or dropped its failed row")
 	}
 	if b.command(t, "count") != "0" {
@@ -79,20 +102,19 @@ func TestGuideScalarFailuresAtTheCall(t *testing.T) {
 		t.Run(call.name+"/service", func(t *testing.T) {
 			err := call.call("Please refund my order.")
 			var native *tt.Error
-			if !errors.Is(err, tt.CodeBackendStatus) || !errors.Is(err, tt.ErrBackend) || !errors.Is(err, tt.ErrNoAnswer) || errors.Is(err, tt.ErrUnsure) || !errors.As(err, &native) {
+			if !errors.Is(err, tt.Code("backend.status")) || !errors.Is(err, tt.ErrBackend) || !errors.Is(err, tt.ErrNoAnswer) || errors.Is(err, tt.ErrUnsure) || !errors.As(err, &native) {
 				t.Fatalf("service failure was not returned at the call: %v", err)
 			}
 			if status, ok := native.HTTPStatus(); !ok || status != 503 || !strings.Contains(native.Error(), "503") {
 				t.Fatalf("service error lost its payload: %v", err)
 			}
-			usage, err := c.Usage()
-			if err != nil || usage.ActiveCalls != 0 || usage.ActiveAttempts != 0 {
-				t.Fatalf("scalar failure left active work: %v %v", usage, err)
+			if calls, attempts := settledActive(t, c); calls != 0 || attempts != 0 {
+				t.Fatalf("scalar failure left active work: %d calls, %d attempts", calls, attempts)
 			}
 		})
 	}
 	_, err := tt.Answer(c.Decide(ctx, tt.DecideQuestion{Question: "Ready?"}, "Please refund my order."))
-	if !errors.Is(err, tt.CodeBackendStatus) || !errors.Is(err, tt.ErrNoAnswer) || errors.Is(err, tt.ErrUnsure) {
+	if !errors.Is(err, tt.Code("backend.status")) || !errors.Is(err, tt.ErrNoAnswer) || errors.Is(err, tt.ErrUnsure) {
 		t.Fatal("composed read changed a failed call into uncertainty")
 	}
 }

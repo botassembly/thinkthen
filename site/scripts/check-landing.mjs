@@ -448,11 +448,10 @@ try {
       }],
       ['Find Python choose and not sure', async (notes) => {
         await menu('SDKs', '/sdks/python/', notes);
-        const summary = await page.$('details#choose > summary, #choose + details > summary, .sl-heading-wrapper:has(#choose) + details > summary');
-        if (!summary) throw new Error('Python choose disclosure is missing');
-        notes.push({ action: 'disclosure', label: await summary.evaluate((node) => node.textContent.trim()) });
-        await summary.click();
-        if (!await summary.evaluate((node) => node.parentElement.open)) throw new Error('Choose did not open');
+        // The page is the Python guide, whose choose section is not folded.
+        const heading = await page.$('#choose-with-your-own-choices');
+        if (!heading) throw new Error('Python choose section is missing');
+        notes.push({ action: 'section', label: await heading.evaluate((node) => node.textContent.trim()) });
         return answer(['Topic.BILLING', 'topic.unsure', 'team_for(topic.answer)']);
       }],
       ['Find pandas collection failures', async (notes) => {

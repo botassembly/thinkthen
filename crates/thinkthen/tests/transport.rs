@@ -11,20 +11,39 @@ use thinkthen::{Decide, Outcome, Record, Settings};
 fn transport_causes_name_the_backend_without_credentials() {
     let refused = UnavailableBackend::new().unwrap();
     let (reset, _, _) = Loopback::holding(HeldReply::Reset).unwrap();
+    let (reset_body, _, _) = Loopback::holding(HeldReply::ResetBody).unwrap();
+    let (closed, _, _) = Loopback::holding(HeldReply::Close).unwrap();
     let (timeout, _, _) = Loopback::holding(HeldReply::Headers).unwrap();
-    for (url, cause) in [
-        (refused.base(), "connection refused"),
-        (reset.base(), "connection reset"),
-        (timeout.base(), "timeout"),
+    for (case, url, cause, timeout_ms) in [
+        ("refused", refused.base(), "connection refused", 200),
+        (
+            "reset before headers",
+            reset.base(),
+            "connection reset",
+            15_000,
+        ),
+        ("stalled headers", timeout.base(), "timeout", 200),
+        (
+            "closed before headers",
+            closed.base(),
+            "connection closed unexpectedly",
+            15_000,
+        ),
+        (
+            "reset during body",
+            reset_body.base(),
+            "connection reset",
+            15_000,
+        ),
     ] {
-        // Darwin keeps a bound non-listening TCP port silent instead of refusing it.
+        // On Darwin the unavailable backend resets each connection instead of refusing it.
         if cfg!(target_os = "macos") && cause == "connection refused" {
             continue;
         }
         let client = Settings::from_json(
             &json!({
                 "backend":"openai", "url":format!("{url}?private-query={KEY}"),
-                "retry":{"max_retries":0,"attempt_timeout_ms":200}
+                "retry":{"max_retries":0,"attempt_timeout_ms":timeout_ms}
             })
             .to_string(),
         )
@@ -43,7 +62,13 @@ fn transport_causes_name_the_backend_without_credentials() {
         };
         assert_eq!(error.code().as_str(), "backend.transport");
         let expected = format!("the openai backend could not be reached: {cause}");
-        assert_eq!(error.message(), expected);
+        let os_error = std::error::Error::source(error)
+            .and_then(|source| source.downcast_ref::<ureq::Error>())
+            .and_then(|source| match source {
+                ureq::Error::Io(error) => error.raw_os_error(),
+                _ => None,
+            });
+        assert_eq!(error.message(), expected, "{case}; OS error {os_error:?}");
         assert!(!json!(rows).to_string().contains(KEY));
     }
 }

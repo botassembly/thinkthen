@@ -6,7 +6,7 @@ pub mod loopback;
 
 use loopback::{KEY, Loopback, Reply};
 use serde_json::json;
-use thinkthen::{Batch, Cut, Engine, Key, Question, Record, Settings, Tag};
+use thinkthen::{BackendName, Batch, Cut, Engine, Key, Question, Record, Settings, Tag};
 
 fn settings(server: &Loopback) -> Settings {
     Settings::default()
@@ -130,8 +130,26 @@ fn one_missing_label_or_failed_record_fails_the_whole_row() {
 #[test]
 fn multi_ask_records_span_requests_at_the_byte_limit() {
     let question = Tag::with_strings("What?", ["shipping", "billing"]).unwrap();
+    // System One may send a long text once instead (tests/side_question_cost.rs);
+    // the OpenAI format always quotes it in each question.
+    let quoting = || {
+        Loopback::start(|request| {
+            let questions = request.json().unwrap()["questions"].as_array().unwrap().len();
+            Reply::json(
+                200,
+                &json!({"answers": vec![json!({"type": "predicate", "probability": 0.9}); questions]}),
+            )
+        })
+        .unwrap()
+    };
+    let engine = |server: &Loopback| {
+        settings(server)
+            .with_backend(BackendName::OpenAi)
+            .engine(|_| None)
+            .unwrap()
+    };
     // Measure the wire overhead rather than copying the request encoding.
-    let server = Loopback::noul(0.9).unwrap();
+    let server = quoting();
     engine(&server)
         .rows(&question, [Record::text("x".repeat(100))])
         .unwrap()
@@ -145,7 +163,7 @@ fn multi_ask_records_span_requests_at_the_byte_limit() {
         (vec![23_000, 23_001], vec!["answered", "answered"], 1),
         (vec![24_000, 24_001], vec!["answered", "answered"], 2),
     ] {
-        let server = Loopback::noul(0.9).unwrap();
+        let server = quoting();
         let mut rows = Vec::new();
         engine(&server)
             .rows(

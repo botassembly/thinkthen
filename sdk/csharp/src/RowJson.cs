@@ -10,8 +10,8 @@ internal static class RowJson
     internal static void Write(Utf8JsonWriter writer,IRowValue row)
     {
         writer.WriteStartObject();
-        writer.WriteString("function",Contract.FunctionName((int)row.Function));
-        writer.WriteString("status",Contract.StatusName((int)row.Status));
+        writer.WriteString("function",Json.Name(row.Function));
+        writer.WriteString("status",Json.Name(row.Status));
         writer.WriteNumber("position",row.Position);
         if(row.Id is not null) Property(writer,"id",row.Id);
         Property(writer,"source",row.Source);
@@ -83,7 +83,7 @@ internal static class RowJson
         {
             case Source source:
                 writer.WriteString("question_identity", source.QuestionIdentity);
-                writer.WriteString("backend", Contract.BackendName((int)source.Backend));
+                writer.WriteString("backend", Json.Name(source.Backend));
                 writer.WriteString("model", source.Model);
                 if (source.Name is not null) writer.WriteString("name", source.Name);
                 break;

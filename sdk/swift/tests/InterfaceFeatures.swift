@@ -18,9 +18,9 @@ func settledFilter(_ client: Client) async throws {
     for try await record in client.filter(question, records: inputs) { delivered.append(record) }
     preconditionFailure("filter silently dropped failed records")
   } catch let failure as Failed {
-    precondition(failure.code == .recordMissing)
+    precondition(failure.code == "record.missing")
     precondition(failure.rows.map(\.position) == [1, inputs.count])
-    precondition(failure.rows.last?.error?.code == .recordEmpty)
+    precondition(failure.rows.last?.error?.code == "record.empty")
   }
   // Missing input shifts positions, which are part of the arbitrary stub key.
   // Named yes/no guide scenarios independently prove the answer projection.
@@ -63,7 +63,7 @@ func settledRank(_ client: Client) async throws {
     "How urgent?", records: inputs + [.missing], levels: ["routine", "urgent"], top: 3
   ).collect()
   precondition(mixed.count == 4 && mixed.last?.item == .missing)
-  precondition(mixed.last?.error?.code == .recordMissing)
+  precondition(mixed.last?.error?.code == "record.missing")
 
 }
 
@@ -93,7 +93,7 @@ func settledQuestionMeanings(_ client: Client) async throws {
     _ = try await client.decide("Ready?", record: "  \n")
     preconditionFailure("blank scalar input returned a result")
   } catch let failure as Failed {
-    precondition(failure.code == .recordEmpty && failure.rows.count == 1)
+    precondition(failure.code == "record.empty" && failure.rows.count == 1)
   }
 
 }

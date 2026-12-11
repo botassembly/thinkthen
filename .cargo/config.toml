@@ -1,0 +1,8 @@
+# A bare `cargo test` must not read the developer's ThinkThen configuration or
+# freeze-lock state (ticket 0882). When the variables are unset, every process cargo
+# starts reads them under target/test-home instead of ~/.config and ~/.local/state.
+# A value already set wins, so the gate's fresh folders (scripts/test_home.py) and an
+# exported XDG_CONFIG_HOME are kept.
+[env]
+XDG_CONFIG_HOME = { value = "target/test-home/config", relative = true }
+XDG_STATE_HOME = { value = "target/test-home/state", relative = true }

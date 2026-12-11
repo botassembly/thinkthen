@@ -73,7 +73,7 @@ def test_record_conversion_failures_keep_positions_without_backend_requests(
             backend=tt.Backend(backend), url=server.url, api_key="synthetic", batch=1
         )
         if kind == "cycle":
-            with pytest.raises(TypeError, match="decide_stream"):
+            with pytest.raises(tt.UsageError, match="decide_stream"):
                 client.decide("Ready?", invalid_value(kind))
         else:
             with pytest.raises(tt.Failed) as raised:

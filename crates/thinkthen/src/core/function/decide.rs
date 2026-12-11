@@ -44,9 +44,8 @@ impl super::Function for Decide {
         record: &crate::core::AdmittedRecord,
         _limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
-        let field = record.field();
         Ok(vec![Ask::YesNo {
-            instructions: super::quoted(field, &self.text),
+            instructions: super::evidence(record, &self.text),
             yes: self.yes.clone(),
             no: self.no.clone(),
         }])

@@ -16,7 +16,9 @@ use thinkthen::{Batch, Decide, Engine, Key, Pointer, Record, Settings};
 const QUESTION: &str = "Is it a refund request?";
 
 fn engine(server: &Loopback, batch: Option<usize>) -> Engine {
-    let mut settings = Settings::default()
+    // A 503 case checks which rows fail, not resend waits.
+    let mut settings = Settings::from_json(r#"{"retry": {"max_retries": 0}}"#)
+        .unwrap()
         .url(server.base())
         .api_key(Key::new(KEY).unwrap());
     if let Some(batch) = batch {

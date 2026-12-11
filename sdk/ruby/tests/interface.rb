@@ -88,31 +88,14 @@ def ruby_interface
   equal(:"usage.closed",raises(ThinkThen::UsageError) { rows.next }.code,"closed call")
   client.close
   equal(:"usage.closed",raises(ThinkThen::UsageError) { client.decide("Ready?","record") }.code,"closed client")
-  ruby_backend_environment
   ThinkThen.configure { |config| config.backend = :stub }
   ThinkThen.decide("Ready?","record")
   ThinkThen.close
   ThinkThen.configure { |config| config.backend = :stub }
   ThinkThen.close
-  retry_policy = ThinkThen::RetryPolicy.new(initial_backoff:0.25,attempt_timeout:2.5)
-  equal(250,retry_policy.to_h.fetch("initial_backoff_ms"),"retry seconds")
-  equal(2500,retry_policy.to_h.fetch("attempt_timeout_ms"),"timeout seconds")
   %i[WireValue NativeContract Row FilterRow Answered Unsure Failed].each do |name|
     assert(!ThinkThen.constants.include?(name),"removed/private constant #{name}")
   end
-end
-
-# Feature: a client with no backend reads THINKTHEN_BACKEND; an explicit backend wins.
-def ruby_backend_environment
-  ENV["THINKTHEN_BACKEND"] = "stub"
-  ThinkThen::Client.open { |client| equal(:stub, client.decide("Refund?", "Please refund my order.").source.backend, "environment backend") }
-  ENV["THINKTHEN_BACKEND"] = "no-such-backend"
-  equal(:"usage.backend", raises(ThinkThen::UsageError) { ThinkThen::Client.open {} }.code, "unknown environment backend")
-  ThinkThen::Client.open(backend: :stub) { |client| assert(client.decide("Refund?", "Please refund my order.").answered?, "explicit backend wins") }
-  ENV.delete("THINKTHEN_BACKEND")
-  equal(:"usage.key-missing", raises(ThinkThen::SetupError) { ThinkThen::Client.open {} }.code, "unset means the default backend")
-ensure
-  ENV.delete("THINKTHEN_BACKEND")
 end
 
 # Feature: top rank retains the original object of a generated input, as required.
@@ -171,4 +154,40 @@ def ruby_usage
   client.close
 ensure
   client&.close
+end
+
+# Feature: the general call reaches an operation Ruby has no typed method for, and streams records.
+def ruby_general_call
+  ThinkThen::Client.open(backend: :stub) do |client|
+    described = client.call({operation: "describe"}).to_a
+    equal(1, described.length, "describe gives one result")
+    assert(described.first.fetch("operations").any? { |operation| operation.fetch("name") == "usage" }, "describe lists usage")
+    assert(described.first.frozen?, "general results are frozen values")
+    usage = client.call({"operation" => "usage"}).first
+    equal(0, usage.fetch("attempts"), "usage through the general call")
+    rows = client.call({"operation" => "ask", "question" => {"function" => "decide", "question" => "Ready?"}}, ["first", nil]).to_a
+    equal([1, 2], rows.map { |row| row.fetch("position") }, "records stream through the general call")
+    equal(%w[answered failed], rows.map { |row| row.fetch("status") }, "a missing record fails in its own row")
+    raises(ThinkThen::UsageError) { client.call({"operation" => "no-such-operation"}).to_a }
+  end
+end
+
+# Feature: each of the library's six classes reaches Ruby as its own error.
+# A fault in ThinkThen (InternalError) has no input that reaches it on purpose.
+def ruby_error_classes
+  ThinkThen::Client.open(backend: :stub) do |client|
+    equal(:"usage.threshold", raises(ThinkThen::UsageError) { client.decide("Ready?", "record", threshold: 0.0) }.code, "usage class")
+    equal(:"record.missing", raises(ThinkThen::FailedError) { client.decide("Ready?", nil) }.code, "record class")
+    token = ThinkThen::Cancel.new
+    token.cancel
+    equal(:"local.cancelled", raises(ThinkThen::CancelledError) { client.decide("Ready?", "record", cancel: token) }.code, "cancelled class")
+  end
+  equal(:"usage.key-missing", raises(ThinkThen::SetupError) { ThinkThen::Client.open(backend: :systemone) {} }.code, "setup class")
+  path = File.join(ENV.fetch("THINKTHEN_CASES"), "typed", "decide-rejected-key.json")
+  Backend.open(path) do |backend|
+    ThinkThen::Client.open(backend: :systemone, url: backend.url, api_key: "synthetic-loopback-key") do |client|
+      error = raises(ThinkThen::BackendError) { client.decide("Ready?", "evidence") }
+      equal([:"backend.status", 401], [error.code, error.http_status], "backend class")
+    end
+  end
 end

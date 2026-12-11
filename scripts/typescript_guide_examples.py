@@ -180,7 +180,7 @@ def run_refusals(consumer, negative):
                    ('concatenate', 'topic + ""', 'TypeError'), ('number', '+topic', 'TypeError'),
                    ('order', 'topic > 0.5', 'TypeError'),
                    ('missing-await', 'tt.decide("Ready?", "body").answer', r'TypeError.*await'),
-                   ('single-array', 'await tt.decide("Ready?", ["body"])', r'TypeError.*decideStream'),
+                   ('single-array', 'await tt.decide("Ready?", ["body"])', r'UsageError.*decideStream'),
                    ('filter-bars', 'await tt.filter("Ready?", ["body"], {threshold:{low:0.2,high:0.8}}).toArray()', r'UsageError.*decideStream'),
                    ('nested-filter', 'await tt.annotate({bad:{function:"filter",question:"Ready?"}}, "body")', 'UsageError')]
     path = consumer / 'refusal.mjs'

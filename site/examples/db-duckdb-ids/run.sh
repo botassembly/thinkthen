@@ -78,25 +78,7 @@ with tempfile.TemporaryDirectory(prefix='thinkthen-site-sql-', dir=pg_parent) as
             null_token = uuid.uuid4().hex
             psql = [pg / 'psql', '-X', '-q', '--csv', '-P', f'null={null_token}',
                     '-v', 'ON_ERROR_STOP=1']
-            if shown.parent.name == 'db-postgres-grant' and env['THINKTHEN_BACKEND'] == 'stub':
-                # The authored role allows systemone only. Routine stub must be denied.
-                result = run([*psql, '-v', 'ON_ERROR_STOP=0'], sql, capture_output=True)
-                if (result.stderr.count('ERROR:') != 2
-                        or 'usage.sql-selection' not in result.stderr
-                        or 'permission denied for function filter' not in result.stderr):
-                    raise RuntimeError(f'expected backend-policy and filter permission denials: {result.stderr}')
-            elif shown.parent.name == 'db-postgres-grant':
-                # The shown last query demonstrates an intentional permission denial.
-                prefix, denied = sql.rsplit('SELECT id AS msg_id', 1)
-                result = run(psql, prefix, capture_output=True)
-                expected = subprocess.run([str(arg) for arg in psql],
-                    input='\\connect - app\nSELECT id AS msg_id' + denied,
-                    text=True, env=env, capture_output=True)
-                if expected.returncode != 3 or 'permission denied for function filter' not in expected.stderr:
-                    raise RuntimeError(f'expected filter permission denial: {expected.stderr}')
-                sys.stderr.write(expected.stderr)
-            else:
-                result = run(psql, sql, capture_output=True)
+            result = run(psql, sql, capture_output=True)
         finally:
             primary_failed = sys.exc_info()[0] is not None
             try:

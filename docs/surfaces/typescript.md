@@ -16,7 +16,7 @@ Three rules hold for every function on this page.
 
 1. **Reading the answer throws when there is none.** On a successfully returned scalar result, `result.answer` can throw `tt.UnsureError`. On a bulk result, form entry or saved row, it can also throw `tt.FailedError`. A missing answer never reads as "no" or as an empty value.
 2. **Checking the state never throws.** `result.answered`, `result.unsure`, `result.failed`, `result.probability` and `result.error` are always safe to read.
-3. **Printing never throws.** `console.log(result)`, `String(result)` and `` `${result}` `` show the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints.
+3. **Printing a result a call returned never throws.** `console.log(result)`, `String(result)` and `` `${result}` `` show the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints. The core prints each row, so printing a row you built yourself that the core refuses, such as one with no source, or a choose or find row with no probability, throws `tt.UsageError`.
 
 ## decide
 
@@ -262,7 +262,7 @@ for await (const refundRequest of tt.filter("Does the customer request a refund?
 
 filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `threshold: 0.7` moves the bar. Two bars are refused: TypeScript does not compile them, and plain JavaScript throws `tt.UsageError`. When you want not sure, use `tt.decideStream`, as in the section above.
 
-If a record fails, you still get every kept record first. Then filter throws one `tt.FailedError`, and its `rows` holds every failed result with its `.item`.
+Over an array or any other source, filter drops its own reference to each record it declines when the next kept record comes back, and to records declined after the last kept one when the call ends. Your array still holds its records. If a record fails, you still get every kept record first. Then filter throws one `tt.FailedError`, and its `rows` holds every failed result with its `.item`.
 
 ```ts
 try {
@@ -486,11 +486,11 @@ A record is a string, or an object or other JSON-like value. `field: "/text"` pi
 
 Give object records an `id`: a string, a whole number or a `bigint`. Each result carries it back as `.id`.
 
-A one-record call given an array throws `TypeError` and names the `Stream` form. A blank record (an empty string, only spaces, or `{}`) rejects the scalar call with `tt.FailedError` and code `record.empty` before any service request. The corresponding stream, even with one input, retains a failed row instead.
+A one-record call given an array throws `tt.UsageError` with code `usage.record-kind`, naming the `Stream` form. A blank record (an empty string, only spaces, or `{}`) rejects the scalar call with `tt.FailedError` and code `record.empty` before any service request. The corresponding stream, even with one input, retains a failed row instead.
 
 ## Async
 
-Every call is asynchronous. A one-record call gives a promise of its result, and a many-record call gives an async iterable for `for await`. There is no second, blocking set of functions. A failed scalar parent rejects its promise at `await`; an unsure result fulfills it normally. Stream startup or cancellation errors can reject iteration, while per-record failures remain stream rows.
+Every call is asynchronous. A one-record call gives a promise of its result, and a many-record call gives an async iterable for `for await`. There is no second, blocking set of functions. A failed scalar parent rejects its promise at `await`; an unsure result fulfills it normally. Stream startup or cancellation errors can reject iteration, while per-record failures remain stream rows. While a stream waits for your next record from an async source, a result that finishes meanwhile comes when that record arrives or your input ends. An array goes to the engine whole, so its batches stay full however slowly you read; any other iterable is read one record at a time, and a batch waiting more than 100 ms for its next record goes out part-filled.
 
 ```ts
 import * as tt from "thinkthen";
@@ -526,6 +526,8 @@ There is one type per function, such as `tt.ChooseQuestion` and `tt.ScoreQuestio
 const toolbox = await tt.Toolbox.load("toolbox.json");
 const topic = await tt.choose(toolbox.choose("topic"), { id: "a1", text: "Where is my parcel?" });
 ```
+
+`toolbox.choose` throws `tt.UsageError` with the code `usage.name` when the toolbox has no entry of that name, and `usage.function` when the entry asks another function.
 
 ## Settings
 
@@ -570,41 +572,38 @@ const isRefund = await tt.decide(
 
 Calling `stop.abort()` stops the call, which throws `tt.CancelledError`. Any `AbortSignal` works, such as `AbortSignal.timeout(5000)`.
 
+## Any operation
+
+`client.call(request)` runs any operation the library offers, from an object that names it, and yields each result as plain JSON values; a whole number too large for a JavaScript number comes back as a `bigint`. `{operation: "describe"}` lists the operations with the schema of each request and result, and the error codes; `tt.describe()` gives the same report without a client. An operation added to the library is callable this way the day it lands, before it has a typed function. `tt.call(request)` does the same on the shared client, and `client.call(request, records)` sends more records after any the request carries.
+
 ## Errors
+
+The library gives every error a class, and each class is one error type. `code` is the error's code as a string, such as `"usage.threshold"`, and the message is the library's.
 
 | What happened | When it throws | What is thrown |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold or an array given to a one-record call | When you `await` the call, or at the first step of a `for await` | `tt.UsageError`, `TypeError` |
+| A mistake in the call, such as a bad threshold or an array given to a one-record call | When you `await` the call, or at the first step of a `for await` | `tt.UsageError` |
 | The client could not start, such as no API key | When you `await` the call, or at `new tt.Client()` | `tt.SetupError` |
+| The backend refused or failed the whole call | When you `await` the call, or at the next step of a `for await` | `tt.BackendError` |
 | The call was cancelled | When you `await` the call, or at the next step of a `for await` | `tt.CancelledError` |
-| A scalar judgement failed, including blank input or service failure on its row | When you await the call | `tt.FailedError` |
-| A bulk result or form entry failed | At its answer read or `throwIfFailed()` | `tt.FailedError` |
-| A scalar annotate parent failed | When you await the call; bulk keeps a failed form | `tt.FailedError` at the scalar call or a later bulk read/check |
-| An answered annotate parent contains failed entries | Call returns it; a failed-entry read or explicit form check throws | `tt.FailedError` |
+| A fault in ThinkThen | Wherever it happens | `tt.InternalError` |
+| A one-record judgement failed, including blank input or a service failure on its row | When you await the call | `tt.FailedError` |
+| A many-record result or form entry failed | At its answer read or `throwIfFailed()` | `tt.FailedError` |
+| A filter's records failed | After the kept records, once | `tt.FailedError` with every failed row |
+| A one-record annotate parent failed | When you await the call; a stream keeps a failed form | `tt.FailedError` at the call or a later failed-form read or check |
+| An answered annotate parent contains failed entries | The call returns it; reading a failed entry or checking the form throws | `tt.FailedError` |
 | Not sure | When you read the answer | `tt.UnsureError` |
-| You print a result, store it, or ask about its state | Never | |
+| You print a result a call returned, store it, or ask about its state | Never | |
 
 JavaScript's `catch` takes everything, so test what you caught with `instanceof` and throw the rest again. Two parents let you test by meaning:
 
 - `error instanceof tt.NoAnswerError` is true for `tt.UnsureError` and `tt.FailedError`: there was no answer to read.
 - `error instanceof tt.ThinkThenError` is true for everything that went wrong, including `tt.FailedError`. It is false for `tt.UnsureError`, because not sure is a result and not an error.
 
-`tt.FailedError` is the renamed concrete `RecordError`; wire codes such as `record.empty` stay unchanged. Other call errors keep their existing classifications and payloads. It carries `code`, `httpStatus`, `row` and `rows`, the failed results, each affected record included once. A form contributes its first failed entry in question-name order, carrying the form's record, position, id and source. `tt.UnsureError` carries `probability` and `row`.
+`tt.FailedError` carries `code`, `httpStatus`, `row` and `rows`, the failed results, each affected record included once. A form contributes its first failed entry in question-name order, carrying the form's record, position, id and source. `tt.CancelledError` is named `AbortError`, and its `cause` is the signal's reason. `tt.UnsureError` carries `probability` and `row`.
 
 Three things JavaScript itself decides, which no library can change:
 
 - `if (result)` is always true. Read `result.answer`.
 - `result === "billing"` is always false. Compare `result.answer`. TypeScript reports the comparison; the lint rule above reports the always-true condition.
 - Joining a result to a string with `+`, comparing it with `==`, and using it as a number all throw `TypeError`, in every state, so the first run shows the slip. To print a result, use a template literal, `String(result)` or `console.log(result)`.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://registry.npmjs.org/thinkthen/-/thinkthen-0.1.2.tgz). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| `Call<T>.value` and nullable answers | Await the result, then read `.answer`; scalar failures reject at the call and unsure throws at the answer read. Bulk results retain all three states |
-| `Engine` and `question(...)` | `Client` and typed saved questions |
-| Per-call `.facts` and `.details` | Client usage and result detail |
-
-Code using the pre-release `RecordError` name must use `FailedError`. Filter aggregation, one-element streams and failed form entries retain their existing result behavior; no wire error code is renamed.

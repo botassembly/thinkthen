@@ -1,0 +1,10 @@
+#!/bin/sh
+# Regenerate the committed schemas, headers and generated binding files from the
+# Rust code, and print what changed as a patch, for a checkout that builds Rust
+# only through a build job.
+set -eu
+cd "$(dirname "$0")/.."
+cargo run --quiet --locked -p thinkthen --example schema
+cargo run --quiet --locked -p thinkthen-ffi --example headers
+git add --intent-to-add schemas
+git diff --binary

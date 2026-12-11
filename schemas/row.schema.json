@@ -1,6 +1,2395 @@
 {
+  "$defs": {
+    "AnnotateFunction": {
+      "const": "annotate",
+      "type": "string"
+    },
+    "AnnotationEntry": {
+      "oneOf": [
+        {
+          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
+          "oneOf": [
+            {
+              "description": "An accepted typed answer.",
+              "properties": {
+                "answer": {
+                  "description": "The function's typed answer.",
+                  "type": "boolean"
+                },
+                "detail": {
+                  "$ref": "#/$defs/NoDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": {
+                  "$ref": "#/$defs/Probability",
+                  "description": "A defined aggregate probability, when the function has one."
+                },
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer",
+                "probability"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A result inside a threshold band, without an answer key.",
+              "properties": {
+                "detail": {
+                  "$ref": "#/$defs/NoDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": {
+                  "$ref": "#/$defs/Probability",
+                  "description": "The probability behind the result."
+                },
+                "status": {
+                  "const": "unsure",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "probability"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A failure belonging to this record.",
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "description": "The typed failure.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "record.json",
+                        "record.missing",
+                        "record.too-large",
+                        "record.invalid",
+                        "record.empty",
+                        "backend.transport",
+                        "backend.status",
+                        "backend.reply"
+                      ],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "function": {
+              "const": "decide",
+              "type": "string"
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
+          "oneOf": [
+            {
+              "description": "An accepted typed answer.",
+              "properties": {
+                "answer": {
+                  "description": "The function's typed answer.",
+                  "type": "string"
+                },
+                "detail": {
+                  "$ref": "#/$defs/LabelDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": {
+                  "$ref": "#/$defs/Probability",
+                  "description": "A defined aggregate probability, when the function has one."
+                },
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer",
+                "probability"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A result inside a threshold band, without an answer key.",
+              "properties": {
+                "detail": {
+                  "$ref": "#/$defs/LabelDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": {
+                  "$ref": "#/$defs/Probability",
+                  "description": "The probability behind the result."
+                },
+                "status": {
+                  "const": "unsure",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "probability"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A failure belonging to this record.",
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "description": "The typed failure.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "record.json",
+                        "record.missing",
+                        "record.too-large",
+                        "record.invalid",
+                        "record.empty",
+                        "backend.transport",
+                        "backend.status",
+                        "backend.reply"
+                      ],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "function": {
+              "const": "choose",
+              "type": "string"
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
+          "oneOf": [
+            {
+              "description": "An accepted typed answer.",
+              "properties": {
+                "answer": {
+                  "description": "The function's typed answer.",
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "detail": {
+                  "$ref": "#/$defs/LabelDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": false,
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A failure belonging to this record.",
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "description": "The typed failure.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "record.json",
+                        "record.missing",
+                        "record.too-large",
+                        "record.invalid",
+                        "record.empty",
+                        "backend.transport",
+                        "backend.status",
+                        "backend.reply"
+                      ],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "function": {
+              "const": "tag",
+              "type": "string"
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
+          "oneOf": [
+            {
+              "description": "An accepted typed answer.",
+              "properties": {
+                "answer": {
+                  "description": "The function's typed answer.",
+                  "format": "double",
+                  "type": "number"
+                },
+                "detail": {
+                  "$ref": "#/$defs/LevelDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": false,
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A failure belonging to this record.",
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "description": "The typed failure.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "record.json",
+                        "record.missing",
+                        "record.too-large",
+                        "record.invalid",
+                        "record.empty",
+                        "backend.transport",
+                        "backend.status",
+                        "backend.reply"
+                      ],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "function": {
+              "const": "score",
+              "type": "string"
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
+          "oneOf": [
+            {
+              "description": "An accepted typed answer.",
+              "properties": {
+                "answer": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/$defs/Span"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ],
+                  "description": "The selected span, or explicit null when no line answers."
+                },
+                "detail": {
+                  "$ref": "#/$defs/NoDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": {
+                  "$ref": "#/$defs/Probability",
+                  "description": "A defined aggregate probability, when the function has one."
+                },
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer",
+                "probability"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A result inside a threshold band, without an answer key.",
+              "properties": {
+                "detail": {
+                  "$ref": "#/$defs/NoDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": {
+                  "$ref": "#/$defs/Probability",
+                  "description": "The probability behind the result."
+                },
+                "status": {
+                  "const": "unsure",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "probability"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A failure belonging to this record.",
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "description": "The typed failure.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "record.json",
+                        "record.missing",
+                        "record.too-large",
+                        "record.invalid",
+                        "record.empty",
+                        "backend.transport",
+                        "backend.status",
+                        "backend.reply"
+                      ],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "function": {
+              "const": "find",
+              "type": "string"
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
+          "oneOf": [
+            {
+              "description": "An accepted typed answer.",
+              "properties": {
+                "answer": {
+                  "description": "The function's typed answer.",
+                  "items": {
+                    "$ref": "#/$defs/Name"
+                  },
+                  "type": "array"
+                },
+                "detail": {
+                  "$ref": "#/$defs/RecognizeDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": false,
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A failure belonging to this record.",
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "description": "The typed failure.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "record.json",
+                        "record.missing",
+                        "record.too-large",
+                        "record.invalid",
+                        "record.empty",
+                        "backend.transport",
+                        "backend.status",
+                        "backend.reply"
+                      ],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "function": {
+              "const": "recognize",
+              "type": "string"
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        },
+        {
+          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
+          "oneOf": [
+            {
+              "description": "An accepted typed answer.",
+              "properties": {
+                "answer": {
+                  "description": "The function's typed answer.",
+                  "items": {
+                    "$ref": "#/$defs/Relation"
+                  },
+                  "type": "array"
+                },
+                "detail": {
+                  "$ref": "#/$defs/PairDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": false,
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer"
+              ],
+              "type": "object"
+            },
+            {
+              "description": "A failure belonging to this record.",
+              "properties": {
+                "error": {
+                  "additionalProperties": false,
+                  "description": "The typed failure.",
+                  "properties": {
+                    "code": {
+                      "enum": [
+                        "record.json",
+                        "record.missing",
+                        "record.too-large",
+                        "record.invalid",
+                        "record.empty",
+                        "backend.transport",
+                        "backend.status",
+                        "backend.reply"
+                      ],
+                      "type": "string"
+                    },
+                    "http_status": {
+                      "format": "uint16",
+                      "maximum": 65535,
+                      "minimum": 0,
+                      "type": "integer"
+                    },
+                    "message": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "code",
+                    "message"
+                  ],
+                  "type": "object"
+                },
+                "status": {
+                  "const": "failed",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "error"
+              ],
+              "type": "object"
+            }
+          ],
+          "properties": {
+            "function": {
+              "const": "relate",
+              "type": "string"
+            }
+          },
+          "required": [
+            "function"
+          ],
+          "type": "object",
+          "unevaluatedProperties": false
+        }
+      ]
+    },
+    "BackendName": {
+      "description": "The backend selected by a caller, independent of its wire representation.",
+      "oneOf": [
+        {
+          "const": "systemone",
+          "description": "systemone",
+          "type": "string"
+        },
+        {
+          "const": "openai",
+          "description": "openai",
+          "type": "string"
+        },
+        {
+          "const": "stub",
+          "description": "stub",
+          "type": "string"
+        }
+      ]
+    },
+    "ChooseFunction": {
+      "const": "choose",
+      "type": "string"
+    },
+    "Code": {
+      "description": "A stable error identity shared by every caller and backend.",
+      "oneOf": [
+        {
+          "const": "usage.threshold",
+          "description": "usage.threshold",
+          "type": "string"
+        },
+        {
+          "const": "usage.question",
+          "description": "usage.question",
+          "type": "string"
+        },
+        {
+          "const": "usage.name",
+          "description": "usage.name",
+          "type": "string"
+        },
+        {
+          "const": "usage.settings",
+          "description": "usage.settings",
+          "type": "string"
+        },
+        {
+          "const": "usage.backend",
+          "description": "usage.backend",
+          "type": "string"
+        },
+        {
+          "const": "usage.url",
+          "description": "usage.url",
+          "type": "string"
+        },
+        {
+          "const": "usage.key-missing",
+          "description": "usage.key-missing",
+          "type": "string"
+        },
+        {
+          "const": "usage.batch",
+          "description": "usage.batch",
+          "type": "string"
+        },
+        {
+          "const": "usage.pointer",
+          "description": "usage.pointer",
+          "type": "string"
+        },
+        {
+          "const": "usage.sql-policy",
+          "description": "usage.sql-policy",
+          "type": "string"
+        },
+        {
+          "const": "usage.sql-selection",
+          "description": "usage.sql-selection",
+          "type": "string"
+        },
+        {
+          "const": "usage.abi",
+          "description": "usage.abi",
+          "type": "string"
+        },
+        {
+          "const": "usage.closed",
+          "description": "usage.closed",
+          "type": "string"
+        },
+        {
+          "const": "usage.function",
+          "description": "usage.function",
+          "type": "string"
+        },
+        {
+          "const": "usage.record-kind",
+          "description": "usage.record-kind",
+          "type": "string"
+        },
+        {
+          "const": "usage.offsets",
+          "description": "usage.offsets",
+          "type": "string"
+        },
+        {
+          "const": "usage.argument",
+          "description": "usage.argument",
+          "type": "string"
+        },
+        {
+          "const": "usage.option",
+          "description": "usage.option",
+          "type": "string"
+        },
+        {
+          "const": "usage.column",
+          "description": "usage.column",
+          "type": "string"
+        },
+        {
+          "const": "usage.sheet",
+          "description": "usage.sheet",
+          "type": "string"
+        },
+        {
+          "const": "usage.output",
+          "description": "usage.output",
+          "type": "string"
+        },
+        {
+          "const": "usage.table",
+          "description": "usage.table",
+          "type": "string"
+        },
+        {
+          "const": "usage.experiment",
+          "description": "usage.experiment",
+          "type": "string"
+        },
+        {
+          "const": "usage.held-out-spent",
+          "description": "usage.held-out-spent",
+          "type": "string"
+        },
+        {
+          "const": "usage.saved-answers",
+          "description": "usage.saved-answers",
+          "type": "string"
+        },
+        {
+          "const": "usage.shell",
+          "description": "usage.shell",
+          "type": "string"
+        },
+        {
+          "const": "usage.price",
+          "description": "usage.price",
+          "type": "string"
+        },
+        {
+          "const": "usage.not-allowed",
+          "description": "usage.not-allowed",
+          "type": "string"
+        },
+        {
+          "const": "record.json",
+          "description": "record.json",
+          "type": "string"
+        },
+        {
+          "const": "record.missing",
+          "description": "record.missing",
+          "type": "string"
+        },
+        {
+          "const": "record.too-large",
+          "description": "record.too-large",
+          "type": "string"
+        },
+        {
+          "const": "record.invalid",
+          "description": "record.invalid",
+          "type": "string"
+        },
+        {
+          "const": "record.empty",
+          "description": "record.empty",
+          "type": "string"
+        },
+        {
+          "const": "backend.transport",
+          "description": "backend.transport",
+          "type": "string"
+        },
+        {
+          "const": "backend.status",
+          "description": "backend.status",
+          "type": "string"
+        },
+        {
+          "const": "backend.reply",
+          "description": "backend.reply",
+          "type": "string"
+        },
+        {
+          "const": "local.cancelled",
+          "description": "local.cancelled",
+          "type": "string"
+        },
+        {
+          "const": "local.io",
+          "description": "local.io",
+          "type": "string"
+        },
+        {
+          "const": "local.toolbox",
+          "description": "local.toolbox",
+          "type": "string"
+        },
+        {
+          "const": "local.accounting",
+          "description": "local.accounting",
+          "type": "string"
+        },
+        {
+          "const": "local.request-limit",
+          "description": "local.request-limit",
+          "type": "string"
+        },
+        {
+          "const": "local.eval",
+          "description": "local.eval",
+          "type": "string"
+        },
+        {
+          "const": "internal.bug",
+          "description": "internal.bug",
+          "type": "string"
+        }
+      ]
+    },
+    "DecideFunction": {
+      "const": "decide",
+      "type": "string"
+    },
+    "FilterFunction": {
+      "const": "filter",
+      "type": "string"
+    },
+    "FindFunction": {
+      "const": "find",
+      "type": "string"
+    },
+    "KindDetail": {
+      "additionalProperties": false,
+      "description": "Kind probabilities for one proposed name.",
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kinds": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Probability"
+          },
+          "type": "object"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end",
+        "kinds"
+      ],
+      "type": "object"
+    },
+    "LabelDetail": {
+      "additionalProperties": false,
+      "description": "Probability for every named label.",
+      "properties": {
+        "labels": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Probability"
+          },
+          "type": "object"
+        }
+      },
+      "required": [
+        "labels"
+      ],
+      "type": "object"
+    },
+    "LevelDetail": {
+      "additionalProperties": false,
+      "description": "Probabilities in the question's level order.",
+      "properties": {
+        "levels": {
+          "items": {
+            "$ref": "#/$defs/Probability"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "levels"
+      ],
+      "type": "object"
+    },
+    "Name": {
+      "additionalProperties": false,
+      "description": "A recognized name and its typed support probability.",
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "probability": {
+          "$ref": "#/$defs/Probability"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "start",
+        "end",
+        "probability"
+      ],
+      "type": "object"
+    },
+    "NoDetail": false,
+    "PairDetail": {
+      "additionalProperties": false,
+      "description": "Recognized names and complete probabilities for allowed relation pairs.",
+      "properties": {
+        "names": {
+          "items": {
+            "$ref": "#/$defs/Name"
+          },
+          "type": "array"
+        },
+        "pairs": {
+          "items": {
+            "$ref": "#/$defs/Relation"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "names",
+        "pairs"
+      ],
+      "type": "object"
+    },
+    "PieceDetail": {
+      "additionalProperties": false,
+      "description": "Boundary probabilities for one original piece.",
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tags": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Probability"
+          },
+          "type": "object"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end",
+        "tags"
+      ],
+      "type": "object"
+    },
+    "Probability": {
+      "description": "A finite probability from 0 to 1, inclusive.\n\nSerialization and [`Self::get`] retain full precision.",
+      "format": "double",
+      "maximum": 1,
+      "minimum": 0,
+      "type": "number"
+    },
+    "RankFunction": {
+      "const": "rank",
+      "type": "string"
+    },
+    "RecognizeDetail": {
+      "additionalProperties": false,
+      "description": "Complete typed name-recognition detail.",
+      "properties": {
+        "names": {
+          "items": {
+            "$ref": "#/$defs/KindDetail"
+          },
+          "type": "array"
+        },
+        "pieces": {
+          "items": {
+            "$ref": "#/$defs/PieceDetail"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "pieces",
+        "names"
+      ],
+      "type": "object"
+    },
+    "RecognizeFunction": {
+      "const": "recognize",
+      "type": "string"
+    },
+    "RecordId": {
+      "anyOf": [
+        {
+          "description": "A signed JSON integer.",
+          "format": "int64",
+          "type": "integer"
+        },
+        {
+          "description": "An unsigned JSON integer beyond the signed range.",
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        {
+          "description": "A string, including numeric-looking strings.",
+          "type": "string"
+        }
+      ],
+      "description": "A record's exact caller-supplied identity."
+    },
+    "RelateFunction": {
+      "const": "relate",
+      "type": "string"
+    },
+    "Relation": {
+      "additionalProperties": false,
+      "description": "One allowed relation and its probability.",
+      "properties": {
+        "either": {
+          "type": "boolean"
+        },
+        "probability": {
+          "$ref": "#/$defs/Probability"
+        },
+        "relation": {
+          "type": "string"
+        },
+        "source": {
+          "$ref": "#/$defs/RelationName"
+        },
+        "target": {
+          "$ref": "#/$defs/RelationName"
+        }
+      },
+      "required": [
+        "source",
+        "target",
+        "relation",
+        "probability"
+      ],
+      "type": "object"
+    },
+    "RelationName": {
+      "additionalProperties": false,
+      "description": "One relation endpoint.",
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "kind": {
+          "type": "string"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "kind",
+        "text",
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "Row": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "type": "boolean"
+            },
+            "detail": {
+              "$ref": "#/$defs/NoDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": {
+              "$ref": "#/$defs/Probability",
+              "description": "A defined aggregate probability, when the function has one."
+            },
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A result inside a threshold band, without an answer key.",
+          "properties": {
+            "detail": {
+              "$ref": "#/$defs/NoDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": {
+              "$ref": "#/$defs/Probability",
+              "description": "The probability behind the result."
+            },
+            "status": {
+              "const": "unsure",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/DecideFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row10": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "additionalProperties": {
+                "$ref": "#/$defs/AnnotationEntry"
+              },
+              "description": "The function's typed answer.",
+              "type": "object"
+            },
+            "detail": {
+              "$ref": "#/$defs/NoDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": false,
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/AnnotateFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row2": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "type": "string"
+            },
+            "detail": {
+              "$ref": "#/$defs/LabelDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": {
+              "$ref": "#/$defs/Probability",
+              "description": "A defined aggregate probability, when the function has one."
+            },
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A result inside a threshold band, without an answer key.",
+          "properties": {
+            "detail": {
+              "$ref": "#/$defs/LabelDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": {
+              "$ref": "#/$defs/Probability",
+              "description": "The probability behind the result."
+            },
+            "status": {
+              "const": "unsure",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/ChooseFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row3": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "detail": {
+              "$ref": "#/$defs/LabelDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": false,
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/TagFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row4": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "format": "double",
+              "type": "number"
+            },
+            "detail": {
+              "$ref": "#/$defs/LevelDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": false,
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/ScoreFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row5": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/Span"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "The selected span, or explicit null when no line answers."
+            },
+            "detail": {
+              "$ref": "#/$defs/NoDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": {
+              "$ref": "#/$defs/Probability",
+              "description": "A defined aggregate probability, when the function has one."
+            },
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A result inside a threshold band, without an answer key.",
+          "properties": {
+            "detail": {
+              "$ref": "#/$defs/NoDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": {
+              "$ref": "#/$defs/Probability",
+              "description": "The probability behind the result."
+            },
+            "status": {
+              "const": "unsure",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/FindFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row6": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "items": {
+                "$ref": "#/$defs/Name"
+              },
+              "type": "array"
+            },
+            "detail": {
+              "$ref": "#/$defs/RecognizeDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": false,
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/RecognizeFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row7": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "items": {
+                "$ref": "#/$defs/Relation"
+              },
+              "type": "array"
+            },
+            "detail": {
+              "$ref": "#/$defs/PairDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": false,
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/RelateFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row8": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "type": "boolean"
+            },
+            "detail": {
+              "$ref": "#/$defs/NoDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": {
+              "$ref": "#/$defs/Probability",
+              "description": "A defined aggregate probability, when the function has one."
+            },
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer",
+            "probability"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/FilterFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "kept": {
+          "description": "Filter rows only: whether the filter keeps the record, an answered yes. Every filter row `ask` gives carries it; a saved row may keep it, and one that disagrees with its answer is refused.",
+          "type": "boolean"
+        },
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "Row9": {
+      "description": "One result with its original input position and optional exact id.",
+      "oneOf": [
+        {
+          "description": "An accepted typed answer.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "format": "uint",
+              "minimum": 1,
+              "type": "integer"
+            },
+            "detail": {
+              "$ref": "#/$defs/LevelDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": false,
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer"
+          ],
+          "type": "object"
+        },
+        {
+          "description": "A failure belonging to this record.",
+          "properties": {
+            "error": {
+              "additionalProperties": false,
+              "description": "The typed failure.",
+              "properties": {
+                "code": {
+                  "enum": [
+                    "record.json",
+                    "record.missing",
+                    "record.too-large",
+                    "record.invalid",
+                    "record.empty",
+                    "backend.transport",
+                    "backend.status",
+                    "backend.reply"
+                  ],
+                  "type": "string"
+                },
+                "http_status": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "message": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "code",
+                "message"
+              ],
+              "type": "object"
+            },
+            "status": {
+              "const": "failed",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "error"
+          ],
+          "type": "object"
+        }
+      ],
+      "properties": {
+        "function": {
+          "$ref": "#/$defs/RankFunction"
+        },
+        "id": {
+          "$ref": "#/$defs/RecordId"
+        },
+        "item": true,
+        "position": {
+          "format": "uint64",
+          "minimum": 1,
+          "type": "integer"
+        },
+        "source": {
+          "$ref": "#/$defs/Source"
+        }
+      },
+      "required": [
+        "function",
+        "position",
+        "source"
+      ],
+      "type": "object",
+      "unevaluatedProperties": false
+    },
+    "ScoreFunction": {
+      "const": "score",
+      "type": "string"
+    },
+    "Source": {
+      "additionalProperties": false,
+      "description": "The execution question and attempted route, including on failed rows.",
+      "properties": {
+        "backend": {
+          "$ref": "#/$defs/BackendName"
+        },
+        "model": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "question_identity": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "question_identity",
+        "backend",
+        "model"
+      ],
+      "type": "object"
+    },
+    "Span": {
+      "additionalProperties": false,
+      "description": "A selected span of the original field.",
+      "properties": {
+        "end": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "start": {
+          "format": "uint",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text",
+        "start",
+        "end"
+      ],
+      "type": "object"
+    },
+    "TagFunction": {
+      "const": "tag",
+      "type": "string"
+    }
+  },
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "AnyRow",
   "oneOf": [
     {
       "$ref": "#/$defs/Row"
@@ -33,2355 +2422,5 @@
       "$ref": "#/$defs/Row10"
     }
   ],
-  "$defs": {
-    "AnnotateFunction": {
-      "type": "string",
-      "const": "annotate"
-    },
-    "AnnotationEntry": {
-      "oneOf": [
-        {
-          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
-          "type": "object",
-          "properties": {
-            "function": {
-              "type": "string",
-              "const": "decide"
-            }
-          },
-          "oneOf": [
-            {
-              "description": "An accepted typed answer.",
-              "type": "object",
-              "properties": {
-                "answer": {
-                  "description": "The function's typed answer.",
-                  "type": "boolean"
-                },
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/NoDetail"
-                },
-                "probability": {
-                  "description": "A defined aggregate probability, when the function has one.",
-                  "$ref": "#/$defs/Probability"
-                },
-                "status": {
-                  "type": "string",
-                  "const": "answered"
-                }
-              },
-              "required": [
-                "status",
-                "answer",
-                "probability"
-              ]
-            },
-            {
-              "description": "A result inside a threshold band, without an answer key.",
-              "type": "object",
-              "properties": {
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/NoDetail"
-                },
-                "probability": {
-                  "description": "The probability behind the result.",
-                  "$ref": "#/$defs/Probability"
-                },
-                "status": {
-                  "type": "string",
-                  "const": "unsure"
-                }
-              },
-              "required": [
-                "status",
-                "probability"
-              ]
-            },
-            {
-              "description": "A failure belonging to this record.",
-              "type": "object",
-              "properties": {
-                "error": {
-                  "description": "The typed failure.",
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "record.json",
-                        "record.missing",
-                        "record.too-large",
-                        "record.invalid",
-                        "record.empty",
-                        "backend.transport",
-                        "backend.status",
-                        "backend.reply"
-                      ]
-                    },
-                    "http_status": {
-                      "type": "integer",
-                      "format": "uint16",
-                      "maximum": 65535,
-                      "minimum": 0
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "code",
-                    "message"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "const": "failed"
-                }
-              },
-              "required": [
-                "status",
-                "error"
-              ]
-            }
-          ],
-          "required": [
-            "function"
-          ],
-          "unevaluatedProperties": false
-        },
-        {
-          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
-          "type": "object",
-          "properties": {
-            "function": {
-              "type": "string",
-              "const": "choose"
-            }
-          },
-          "oneOf": [
-            {
-              "description": "An accepted typed answer.",
-              "type": "object",
-              "properties": {
-                "answer": {
-                  "description": "The function's typed answer.",
-                  "type": "string"
-                },
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/LabelDetail"
-                },
-                "probability": {
-                  "description": "A defined aggregate probability, when the function has one.",
-                  "$ref": "#/$defs/Probability"
-                },
-                "status": {
-                  "type": "string",
-                  "const": "answered"
-                }
-              },
-              "required": [
-                "status",
-                "answer",
-                "probability"
-              ]
-            },
-            {
-              "description": "A result inside a threshold band, without an answer key.",
-              "type": "object",
-              "properties": {
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/LabelDetail"
-                },
-                "probability": {
-                  "description": "The probability behind the result.",
-                  "$ref": "#/$defs/Probability"
-                },
-                "status": {
-                  "type": "string",
-                  "const": "unsure"
-                }
-              },
-              "required": [
-                "status",
-                "probability"
-              ]
-            },
-            {
-              "description": "A failure belonging to this record.",
-              "type": "object",
-              "properties": {
-                "error": {
-                  "description": "The typed failure.",
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "record.json",
-                        "record.missing",
-                        "record.too-large",
-                        "record.invalid",
-                        "record.empty",
-                        "backend.transport",
-                        "backend.status",
-                        "backend.reply"
-                      ]
-                    },
-                    "http_status": {
-                      "type": "integer",
-                      "format": "uint16",
-                      "maximum": 65535,
-                      "minimum": 0
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "code",
-                    "message"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "const": "failed"
-                }
-              },
-              "required": [
-                "status",
-                "error"
-              ]
-            }
-          ],
-          "required": [
-            "function"
-          ],
-          "unevaluatedProperties": false
-        },
-        {
-          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
-          "type": "object",
-          "properties": {
-            "function": {
-              "type": "string",
-              "const": "tag"
-            }
-          },
-          "oneOf": [
-            {
-              "description": "An accepted typed answer.",
-              "type": "object",
-              "properties": {
-                "answer": {
-                  "description": "The function's typed answer.",
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/LabelDetail"
-                },
-                "probability": false,
-                "status": {
-                  "type": "string",
-                  "const": "answered"
-                }
-              },
-              "required": [
-                "status",
-                "answer"
-              ]
-            },
-            {
-              "description": "A failure belonging to this record.",
-              "type": "object",
-              "properties": {
-                "error": {
-                  "description": "The typed failure.",
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "record.json",
-                        "record.missing",
-                        "record.too-large",
-                        "record.invalid",
-                        "record.empty",
-                        "backend.transport",
-                        "backend.status",
-                        "backend.reply"
-                      ]
-                    },
-                    "http_status": {
-                      "type": "integer",
-                      "format": "uint16",
-                      "maximum": 65535,
-                      "minimum": 0
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "code",
-                    "message"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "const": "failed"
-                }
-              },
-              "required": [
-                "status",
-                "error"
-              ]
-            }
-          ],
-          "required": [
-            "function"
-          ],
-          "unevaluatedProperties": false
-        },
-        {
-          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
-          "type": "object",
-          "properties": {
-            "function": {
-              "type": "string",
-              "const": "score"
-            }
-          },
-          "oneOf": [
-            {
-              "description": "An accepted typed answer.",
-              "type": "object",
-              "properties": {
-                "answer": {
-                  "description": "The function's typed answer.",
-                  "type": "number",
-                  "format": "double"
-                },
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/LevelDetail"
-                },
-                "probability": false,
-                "status": {
-                  "type": "string",
-                  "const": "answered"
-                }
-              },
-              "required": [
-                "status",
-                "answer"
-              ]
-            },
-            {
-              "description": "A failure belonging to this record.",
-              "type": "object",
-              "properties": {
-                "error": {
-                  "description": "The typed failure.",
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "record.json",
-                        "record.missing",
-                        "record.too-large",
-                        "record.invalid",
-                        "record.empty",
-                        "backend.transport",
-                        "backend.status",
-                        "backend.reply"
-                      ]
-                    },
-                    "http_status": {
-                      "type": "integer",
-                      "format": "uint16",
-                      "maximum": 65535,
-                      "minimum": 0
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "code",
-                    "message"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "const": "failed"
-                }
-              },
-              "required": [
-                "status",
-                "error"
-              ]
-            }
-          ],
-          "required": [
-            "function"
-          ],
-          "unevaluatedProperties": false
-        },
-        {
-          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
-          "type": "object",
-          "properties": {
-            "function": {
-              "type": "string",
-              "const": "find"
-            }
-          },
-          "oneOf": [
-            {
-              "description": "An accepted typed answer.",
-              "type": "object",
-              "properties": {
-                "answer": {
-                  "description": "The selected span, or explicit null when no line answers.",
-                  "anyOf": [
-                    {
-                      "$ref": "#/$defs/Span"
-                    },
-                    {
-                      "type": "null"
-                    }
-                  ]
-                },
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/NoDetail"
-                },
-                "probability": {
-                  "description": "A defined aggregate probability, when the function has one.",
-                  "$ref": "#/$defs/Probability"
-                },
-                "status": {
-                  "type": "string",
-                  "const": "answered"
-                }
-              },
-              "required": [
-                "status",
-                "answer",
-                "probability"
-              ]
-            },
-            {
-              "description": "A result inside a threshold band, without an answer key.",
-              "type": "object",
-              "properties": {
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/NoDetail"
-                },
-                "probability": {
-                  "description": "The probability behind the result.",
-                  "$ref": "#/$defs/Probability"
-                },
-                "status": {
-                  "type": "string",
-                  "const": "unsure"
-                }
-              },
-              "required": [
-                "status",
-                "probability"
-              ]
-            },
-            {
-              "description": "A failure belonging to this record.",
-              "type": "object",
-              "properties": {
-                "error": {
-                  "description": "The typed failure.",
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "record.json",
-                        "record.missing",
-                        "record.too-large",
-                        "record.invalid",
-                        "record.empty",
-                        "backend.transport",
-                        "backend.status",
-                        "backend.reply"
-                      ]
-                    },
-                    "http_status": {
-                      "type": "integer",
-                      "format": "uint16",
-                      "maximum": 65535,
-                      "minimum": 0
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "code",
-                    "message"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "const": "failed"
-                }
-              },
-              "required": [
-                "status",
-                "error"
-              ]
-            }
-          ],
-          "required": [
-            "function"
-          ],
-          "unevaluatedProperties": false
-        },
-        {
-          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
-          "type": "object",
-          "properties": {
-            "function": {
-              "type": "string",
-              "const": "recognize"
-            }
-          },
-          "oneOf": [
-            {
-              "description": "An accepted typed answer.",
-              "type": "object",
-              "properties": {
-                "answer": {
-                  "description": "The function's typed answer.",
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/Name"
-                  }
-                },
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/RecognizeDetail"
-                },
-                "probability": false,
-                "status": {
-                  "type": "string",
-                  "const": "answered"
-                }
-              },
-              "required": [
-                "status",
-                "answer"
-              ]
-            },
-            {
-              "description": "A failure belonging to this record.",
-              "type": "object",
-              "properties": {
-                "error": {
-                  "description": "The typed failure.",
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "record.json",
-                        "record.missing",
-                        "record.too-large",
-                        "record.invalid",
-                        "record.empty",
-                        "backend.transport",
-                        "backend.status",
-                        "backend.reply"
-                      ]
-                    },
-                    "http_status": {
-                      "type": "integer",
-                      "format": "uint16",
-                      "maximum": 65535,
-                      "minimum": 0
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "code",
-                    "message"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "const": "failed"
-                }
-              },
-              "required": [
-                "status",
-                "error"
-              ]
-            }
-          ],
-          "required": [
-            "function"
-          ],
-          "unevaluatedProperties": false
-        },
-        {
-          "description": "A status-specific answer with no untyped payload.\n\nThe set is closed: an exhaustive `match` needs no catch-all arm.",
-          "type": "object",
-          "properties": {
-            "function": {
-              "type": "string",
-              "const": "relate"
-            }
-          },
-          "oneOf": [
-            {
-              "description": "An accepted typed answer.",
-              "type": "object",
-              "properties": {
-                "answer": {
-                  "description": "The function's typed answer.",
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/$defs/Relation"
-                  }
-                },
-                "detail": {
-                  "description": "The function's complete detail.",
-                  "$ref": "#/$defs/PairDetail"
-                },
-                "probability": false,
-                "status": {
-                  "type": "string",
-                  "const": "answered"
-                }
-              },
-              "required": [
-                "status",
-                "answer"
-              ]
-            },
-            {
-              "description": "A failure belonging to this record.",
-              "type": "object",
-              "properties": {
-                "error": {
-                  "description": "The typed failure.",
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "type": "string",
-                      "enum": [
-                        "record.json",
-                        "record.missing",
-                        "record.too-large",
-                        "record.invalid",
-                        "record.empty",
-                        "backend.transport",
-                        "backend.status",
-                        "backend.reply"
-                      ]
-                    },
-                    "http_status": {
-                      "type": "integer",
-                      "format": "uint16",
-                      "maximum": 65535,
-                      "minimum": 0
-                    },
-                    "message": {
-                      "type": "string"
-                    }
-                  },
-                  "additionalProperties": false,
-                  "required": [
-                    "code",
-                    "message"
-                  ]
-                },
-                "status": {
-                  "type": "string",
-                  "const": "failed"
-                }
-              },
-              "required": [
-                "status",
-                "error"
-              ]
-            }
-          ],
-          "required": [
-            "function"
-          ],
-          "unevaluatedProperties": false
-        }
-      ]
-    },
-    "BackendName": {
-      "description": "The backend selected by a caller, independent of its wire representation.",
-      "oneOf": [
-        {
-          "description": "systemone",
-          "type": "string",
-          "const": "systemone"
-        },
-        {
-          "description": "openai",
-          "type": "string",
-          "const": "openai"
-        },
-        {
-          "description": "stub",
-          "type": "string",
-          "const": "stub"
-        }
-      ]
-    },
-    "ChooseFunction": {
-      "type": "string",
-      "const": "choose"
-    },
-    "Code": {
-      "description": "A stable error identity shared by every caller and backend.",
-      "oneOf": [
-        {
-          "description": "usage.threshold",
-          "type": "string",
-          "const": "usage.threshold"
-        },
-        {
-          "description": "usage.question",
-          "type": "string",
-          "const": "usage.question"
-        },
-        {
-          "description": "usage.name",
-          "type": "string",
-          "const": "usage.name"
-        },
-        {
-          "description": "usage.settings",
-          "type": "string",
-          "const": "usage.settings"
-        },
-        {
-          "description": "usage.backend",
-          "type": "string",
-          "const": "usage.backend"
-        },
-        {
-          "description": "usage.url",
-          "type": "string",
-          "const": "usage.url"
-        },
-        {
-          "description": "usage.key-missing",
-          "type": "string",
-          "const": "usage.key-missing"
-        },
-        {
-          "description": "usage.batch",
-          "type": "string",
-          "const": "usage.batch"
-        },
-        {
-          "description": "usage.pointer",
-          "type": "string",
-          "const": "usage.pointer"
-        },
-        {
-          "description": "usage.sql-policy",
-          "type": "string",
-          "const": "usage.sql-policy"
-        },
-        {
-          "description": "usage.sql-selection",
-          "type": "string",
-          "const": "usage.sql-selection"
-        },
-        {
-          "description": "usage.abi",
-          "type": "string",
-          "const": "usage.abi"
-        },
-        {
-          "description": "usage.closed",
-          "type": "string",
-          "const": "usage.closed"
-        },
-        {
-          "description": "usage.function",
-          "type": "string",
-          "const": "usage.function"
-        },
-        {
-          "description": "usage.record-kind",
-          "type": "string",
-          "const": "usage.record-kind"
-        },
-        {
-          "description": "usage.offsets",
-          "type": "string",
-          "const": "usage.offsets"
-        },
-        {
-          "description": "usage.argument",
-          "type": "string",
-          "const": "usage.argument"
-        },
-        {
-          "description": "usage.option",
-          "type": "string",
-          "const": "usage.option"
-        },
-        {
-          "description": "usage.column",
-          "type": "string",
-          "const": "usage.column"
-        },
-        {
-          "description": "usage.sheet",
-          "type": "string",
-          "const": "usage.sheet"
-        },
-        {
-          "description": "usage.output",
-          "type": "string",
-          "const": "usage.output"
-        },
-        {
-          "description": "usage.table",
-          "type": "string",
-          "const": "usage.table"
-        },
-        {
-          "description": "record.json",
-          "type": "string",
-          "const": "record.json"
-        },
-        {
-          "description": "record.missing",
-          "type": "string",
-          "const": "record.missing"
-        },
-        {
-          "description": "record.too-large",
-          "type": "string",
-          "const": "record.too-large"
-        },
-        {
-          "description": "record.invalid",
-          "type": "string",
-          "const": "record.invalid"
-        },
-        {
-          "description": "record.empty",
-          "type": "string",
-          "const": "record.empty"
-        },
-        {
-          "description": "backend.transport",
-          "type": "string",
-          "const": "backend.transport"
-        },
-        {
-          "description": "backend.status",
-          "type": "string",
-          "const": "backend.status"
-        },
-        {
-          "description": "backend.reply",
-          "type": "string",
-          "const": "backend.reply"
-        },
-        {
-          "description": "local.cancelled",
-          "type": "string",
-          "const": "local.cancelled"
-        },
-        {
-          "description": "local.io",
-          "type": "string",
-          "const": "local.io"
-        },
-        {
-          "description": "local.toolbox",
-          "type": "string",
-          "const": "local.toolbox"
-        },
-        {
-          "description": "local.accounting",
-          "type": "string",
-          "const": "local.accounting"
-        },
-        {
-          "description": "local.request-limit",
-          "type": "string",
-          "const": "local.request-limit"
-        },
-        {
-          "description": "internal.bug",
-          "type": "string",
-          "const": "internal.bug"
-        }
-      ]
-    },
-    "DecideFunction": {
-      "type": "string",
-      "const": "decide"
-    },
-    "FilterFunction": {
-      "type": "string",
-      "const": "filter"
-    },
-    "FindFunction": {
-      "type": "string",
-      "const": "find"
-    },
-    "KindDetail": {
-      "description": "Kind probabilities for one proposed name.",
-      "type": "object",
-      "properties": {
-        "end": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "kinds": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/Probability"
-          }
-        },
-        "start": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "text",
-        "start",
-        "end",
-        "kinds"
-      ]
-    },
-    "LabelDetail": {
-      "description": "Probability for every named label.",
-      "type": "object",
-      "properties": {
-        "labels": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/Probability"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "labels"
-      ]
-    },
-    "LevelDetail": {
-      "description": "Probabilities in the question's level order.",
-      "type": "object",
-      "properties": {
-        "levels": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Probability"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "levels"
-      ]
-    },
-    "Name": {
-      "description": "A recognized name and its typed support probability.",
-      "type": "object",
-      "properties": {
-        "end": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "kind": {
-          "type": "string"
-        },
-        "probability": {
-          "$ref": "#/$defs/Probability"
-        },
-        "start": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "text",
-        "start",
-        "end",
-        "probability"
-      ]
-    },
-    "NoDetail": false,
-    "PairDetail": {
-      "description": "Recognized names and complete probabilities for allowed relation pairs.",
-      "type": "object",
-      "properties": {
-        "names": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Name"
-          }
-        },
-        "pairs": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/Relation"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "names",
-        "pairs"
-      ]
-    },
-    "PieceDetail": {
-      "description": "Boundary probabilities for one original piece.",
-      "type": "object",
-      "properties": {
-        "end": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "start": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "tags": {
-          "type": "object",
-          "additionalProperties": {
-            "$ref": "#/$defs/Probability"
-          }
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "text",
-        "start",
-        "end",
-        "tags"
-      ]
-    },
-    "Probability": {
-      "description": "A finite probability from 0 to 1, inclusive.\n\nSerialization and [`Self::get`] retain full precision.",
-      "type": "number",
-      "format": "double",
-      "maximum": 1,
-      "minimum": 0
-    },
-    "RankFunction": {
-      "type": "string",
-      "const": "rank"
-    },
-    "RecognizeDetail": {
-      "description": "Complete typed name-recognition detail.",
-      "type": "object",
-      "properties": {
-        "names": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/KindDetail"
-          }
-        },
-        "pieces": {
-          "type": "array",
-          "items": {
-            "$ref": "#/$defs/PieceDetail"
-          }
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "pieces",
-        "names"
-      ]
-    },
-    "RecognizeFunction": {
-      "type": "string",
-      "const": "recognize"
-    },
-    "RecordId": {
-      "description": "A record's exact caller-supplied identity.",
-      "anyOf": [
-        {
-          "description": "A signed JSON integer.",
-          "type": "integer",
-          "format": "int64"
-        },
-        {
-          "description": "An unsigned JSON integer beyond the signed range.",
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 0
-        },
-        {
-          "description": "A string, including numeric-looking strings.",
-          "type": "string"
-        }
-      ]
-    },
-    "RelateFunction": {
-      "type": "string",
-      "const": "relate"
-    },
-    "Relation": {
-      "description": "One allowed relation and its probability.",
-      "type": "object",
-      "properties": {
-        "either": {
-          "type": "boolean"
-        },
-        "probability": {
-          "$ref": "#/$defs/Probability"
-        },
-        "relation": {
-          "type": "string"
-        },
-        "source": {
-          "$ref": "#/$defs/RelationName"
-        },
-        "target": {
-          "$ref": "#/$defs/RelationName"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "source",
-        "target",
-        "relation",
-        "probability"
-      ]
-    },
-    "RelationName": {
-      "description": "One relation endpoint.",
-      "type": "object",
-      "properties": {
-        "end": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "kind": {
-          "type": "string"
-        },
-        "start": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "kind",
-        "text",
-        "start",
-        "end"
-      ]
-    },
-    "Row": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/DecideFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "boolean"
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/NoDetail"
-            },
-            "probability": {
-              "description": "A defined aggregate probability, when the function has one.",
-              "$ref": "#/$defs/Probability"
-            },
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer",
-            "probability"
-          ]
-        },
-        {
-          "description": "A result inside a threshold band, without an answer key.",
-          "type": "object",
-          "properties": {
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/NoDetail"
-            },
-            "probability": {
-              "description": "The probability behind the result.",
-              "$ref": "#/$defs/Probability"
-            },
-            "status": {
-              "type": "string",
-              "const": "unsure"
-            }
-          },
-          "required": [
-            "status",
-            "probability"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row10": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/AnnotateFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "object",
-              "additionalProperties": {
-                "$ref": "#/$defs/AnnotationEntry"
-              }
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/NoDetail"
-            },
-            "probability": false,
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row2": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/ChooseFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "string"
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/LabelDetail"
-            },
-            "probability": {
-              "description": "A defined aggregate probability, when the function has one.",
-              "$ref": "#/$defs/Probability"
-            },
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer",
-            "probability"
-          ]
-        },
-        {
-          "description": "A result inside a threshold band, without an answer key.",
-          "type": "object",
-          "properties": {
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/LabelDetail"
-            },
-            "probability": {
-              "description": "The probability behind the result.",
-              "$ref": "#/$defs/Probability"
-            },
-            "status": {
-              "type": "string",
-              "const": "unsure"
-            }
-          },
-          "required": [
-            "status",
-            "probability"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row3": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/TagFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "array",
-              "items": {
-                "type": "string"
-              }
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/LabelDetail"
-            },
-            "probability": false,
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row4": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/ScoreFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "number",
-              "format": "double"
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/LevelDetail"
-            },
-            "probability": false,
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row5": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/FindFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The selected span, or explicit null when no line answers.",
-              "anyOf": [
-                {
-                  "$ref": "#/$defs/Span"
-                },
-                {
-                  "type": "null"
-                }
-              ]
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/NoDetail"
-            },
-            "probability": {
-              "description": "A defined aggregate probability, when the function has one.",
-              "$ref": "#/$defs/Probability"
-            },
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer",
-            "probability"
-          ]
-        },
-        {
-          "description": "A result inside a threshold band, without an answer key.",
-          "type": "object",
-          "properties": {
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/NoDetail"
-            },
-            "probability": {
-              "description": "The probability behind the result.",
-              "$ref": "#/$defs/Probability"
-            },
-            "status": {
-              "type": "string",
-              "const": "unsure"
-            }
-          },
-          "required": [
-            "status",
-            "probability"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row6": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/RecognizeFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/Name"
-              }
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/RecognizeDetail"
-            },
-            "probability": false,
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row7": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/RelateFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "array",
-              "items": {
-                "$ref": "#/$defs/Relation"
-              }
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/PairDetail"
-            },
-            "probability": false,
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row8": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/FilterFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "boolean"
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/NoDetail"
-            },
-            "probability": {
-              "description": "A defined aggregate probability, when the function has one.",
-              "$ref": "#/$defs/Probability"
-            },
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer",
-            "probability"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "Row9": {
-      "description": "One result with its original input position and optional exact id.",
-      "type": "object",
-      "properties": {
-        "function": {
-          "$ref": "#/$defs/RankFunction"
-        },
-        "id": {
-          "$ref": "#/$defs/RecordId"
-        },
-        "item": true,
-        "position": {
-          "type": "integer",
-          "format": "uint64",
-          "minimum": 1
-        },
-        "source": {
-          "$ref": "#/$defs/Source"
-        }
-      },
-      "oneOf": [
-        {
-          "description": "An accepted typed answer.",
-          "type": "object",
-          "properties": {
-            "answer": {
-              "description": "The function's typed answer.",
-              "type": "integer",
-              "format": "uint",
-              "minimum": 1
-            },
-            "detail": {
-              "description": "The function's complete detail.",
-              "$ref": "#/$defs/LevelDetail"
-            },
-            "probability": false,
-            "status": {
-              "type": "string",
-              "const": "answered"
-            }
-          },
-          "required": [
-            "status",
-            "answer"
-          ]
-        },
-        {
-          "description": "A failure belonging to this record.",
-          "type": "object",
-          "properties": {
-            "error": {
-              "description": "The typed failure.",
-              "type": "object",
-              "properties": {
-                "code": {
-                  "type": "string",
-                  "enum": [
-                    "record.json",
-                    "record.missing",
-                    "record.too-large",
-                    "record.invalid",
-                    "record.empty",
-                    "backend.transport",
-                    "backend.status",
-                    "backend.reply"
-                  ]
-                },
-                "http_status": {
-                  "type": "integer",
-                  "format": "uint16",
-                  "maximum": 65535,
-                  "minimum": 0
-                },
-                "message": {
-                  "type": "string"
-                }
-              },
-              "additionalProperties": false,
-              "required": [
-                "code",
-                "message"
-              ]
-            },
-            "status": {
-              "type": "string",
-              "const": "failed"
-            }
-          },
-          "required": [
-            "status",
-            "error"
-          ]
-        }
-      ],
-      "required": [
-        "function",
-        "position",
-        "source"
-      ],
-      "unevaluatedProperties": false
-    },
-    "ScoreFunction": {
-      "type": "string",
-      "const": "score"
-    },
-    "Source": {
-      "description": "The execution question and attempted route, including on failed rows.",
-      "type": "object",
-      "properties": {
-        "backend": {
-          "$ref": "#/$defs/BackendName"
-        },
-        "model": {
-          "type": "string"
-        },
-        "name": {
-          "type": "string"
-        },
-        "question_identity": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "question_identity",
-        "backend",
-        "model"
-      ]
-    },
-    "Span": {
-      "description": "A selected span of the original field.",
-      "type": "object",
-      "properties": {
-        "end": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "start": {
-          "type": "integer",
-          "format": "uint",
-          "minimum": 0
-        },
-        "text": {
-          "type": "string"
-        }
-      },
-      "additionalProperties": false,
-      "required": [
-        "text",
-        "start",
-        "end"
-      ]
-    },
-    "TagFunction": {
-      "type": "string",
-      "const": "tag"
-    }
-  }
+  "title": "AnyRow"
 }

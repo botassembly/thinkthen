@@ -7,28 +7,20 @@ cd "$(dirname "$0")/.."
 refresh=0
 if [ "${1:-}" = --refresh ]; then refresh=1; shift; fi
 case "${1:-}" in
-    '') jansson_only=0 ;;
-    --jansson-only) jansson_only=1 ;;
-    *) echo 'usage: scripts/sqlite-prepare [--refresh] [--jansson-only]' >&2; exit 2 ;;
+    '') ;;
+    *) echo 'usage: scripts/sqlite-prepare [--refresh]' >&2; exit 2 ;;
 esac
 lock_path="$THINKTHEN_SQLITE_ROOT/sqlite-prepare.lock"
 if [ "${THINKTHEN_SQLITE_PREPARE_LOCK:-}" != "$lock_path" ]; then
     mkdir -p "$THINKTHEN_SQLITE_ROOT"
-    exec python3 - "$0" "$refresh" "$jansson_only" "$lock_path" <<'LOCK'
+    exec python3 - "$0" "$refresh" "$lock_path" <<'LOCK'
 import fcntl, os, subprocess, sys
-with open(sys.argv[4], 'w') as lock:
+with open(sys.argv[3], 'w') as lock:
     fcntl.flock(lock, fcntl.LOCK_EX)
-    os.environ['THINKTHEN_SQLITE_PREPARE_LOCK'] = sys.argv[4]
-    args = (['--refresh'] if sys.argv[2] == '1' else []) + (['--jansson-only'] if sys.argv[3] == '1' else [])
-    sys.exit(subprocess.call(['sh', sys.argv[1], *args]))
+    os.environ['THINKTHEN_SQLITE_PREPARE_LOCK'] = sys.argv[3]
+    sys.exit(subprocess.call(['sh', sys.argv[1], *(['--refresh'] if sys.argv[2] == '1' else [])]))
 LOCK
 fi
-# The normal SQLite path derives its image below; an in-floor Jansson-only
-# invocation consumes the caller's image, so check it before cleanup is trapped.
-if [ "$(uname -s)" = Linux ] && [ "$jansson_only" = 1 ] && [ "${THINKTHEN_FLOOR_BUILD:-}" = 1 ]; then
-    : "${THINKTHEN_FLOOR_IMAGE:?Use the declared floor runner}"
-fi
-tools="$HOME/.local/share/thinkthen-build-tools"
 mkdir -p "$THINKTHEN_SQLITE_ROOT"
 scratch=$(mktemp -d "$THINKTHEN_SQLITE_ROOT/.sqlite-prepare.XXXXXX")
 publishing=
@@ -63,7 +55,6 @@ compile() {
     if [ "$(uname -s)" = Linux ]; then scripts/runtime-floor-build "$@"
     else MACOSX_DEPLOYMENT_TARGET=$(python3 scripts/runtime_floors.py macos) "$@"; fi
 }
-if [ "$jansson_only" = 0 ]; then
 if [ "$(uname -s)" = Linux ]; then
     if [ -z "${THINKTHEN_FLOOR_IMAGE:-}" ] && ! python3 scripts/release_images.py floor >/dev/null 2>&1; then
         scripts/floors/prepare-image
@@ -106,41 +97,4 @@ for release in '3.41.0 2023 3410000 146ce189b67fdbefbf2d72cdc81e198d07ff643614cc
     cp "$scratch/sqlite-provenance" "$prepared/provenance"
     publish "$prepared" "$sqlite"
 done
-fi
-jansson_archive="$tools/sources/jansson-2.14.1.tar.gz"
-jansson_hash=2521cd51a9641d7a4e457f7215a4cd5bb176f690bc11715ddeec483e85d9e2b3
-mkdir -p "$tools/sources"
-if [ ! -f "$jansson_archive" ]; then
-    curl -fsSL https://github.com/akheron/jansson/releases/download/v2.14.1/jansson-2.14.1.tar.gz -o "$jansson_archive"
-fi
-check_hash "$jansson_archive" "$jansson_hash"
-jansson="$tools/jansson"
-if [ "$(uname -s)" = Linux ]; then
-    if [ "${THINKTHEN_FLOOR_BUILD:-}" != 1 ]; then
-        if [ -z "${THINKTHEN_FLOOR_IMAGE:-}" ] && ! python3 scripts/release_images.py floor >/dev/null 2>&1; then
-            scripts/floors/prepare-image
-        fi
-        if [ "$refresh" = 1 ]; then set -- --refresh --jansson-only
-        else set -- --jansson-only; fi
-        scripts/runtime-floor-build scripts/sqlite-prepare "$@"
-        exit 0
-    fi
-    jansson=$THINKTHEN_JANSSON_ROOT
-    expected_libc=$(python3 -c 'import sys; sys.path.insert(0,"scripts"); from runtime_floors import FLOORS; print(FLOORS["linux"]["glibc"])')
-    [ "$(getconf GNU_LIBC_VERSION)" = "glibc $expected_libc" ] || { echo 'Prepare Jansson in the declared runtime floor' >&2; exit 1; }
-    printf '%s\n' "source_sha256=$jansson_hash" "image=${THINKTHEN_FLOOR_IMAGE:?Use the declared floor runner}" \
-        "libc=$(getconf GNU_LIBC_VERSION)" 'CFLAGS=-O2 -fPIC' "$(cc --version)" > "$scratch/provenance"
-    if [ -f "$jansson/lib/libjansson.a" ] && [ -f "$jansson/include/jansson.h" ] && cmp -s "$scratch/provenance" "$jansson/provenance"; then
-        printf '%s\n' 'Pinned floor Jansson is ready'
-        exit 0
-    fi
-    [ "$refresh" = 1 ] || [ ! -e "$jansson" ] || { echo 'Prepared Jansson has different or incomplete provenance' >&2; exit 1; }
-fi
-if [ ! -f "$jansson/lib/libjansson.a" ] || { [ "$(uname -s)" = Linux ] && [ "$refresh" = 1 ]; }; then
-    tar -xzf "$jansson_archive" -C "$scratch"
-    (cd "$scratch/jansson-2.14.1" && CFLAGS='-O2 -fPIC' ./configure --prefix="$jansson" --disable-shared && make -j2 && make DESTDIR="$scratch/install" install)
-    if [ -f "$scratch/provenance" ]; then cp "$scratch/provenance" "$scratch/install$jansson/provenance"; fi
-    mkdir -p "$(dirname "$jansson")"
-    publish "$scratch/install$jansson" "$jansson"
-fi
-printf '%s\n' 'SQLite and Jansson build dependencies are ready'
+printf '%s\n' 'SQLite build dependencies are ready'

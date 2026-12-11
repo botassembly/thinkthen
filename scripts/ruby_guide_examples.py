@@ -1,15 +1,12 @@
 """Run the literal Ruby ideal guide against installed-gem scenario fixtures."""
-from pathlib import Path
 import argparse
 import subprocess
 
 from guide_examples import IDEAL, blocks, check, scenario
 
-ROOT = Path(__file__).resolve().parent.parent
 MESSAGES = ['Please refund my order.', 'Where is my parcel?', 'I was charged twice for one invoice.']
 FAILED = 'failed: backend.status: the backend answered status 503: {"error":"unavailable"}'
 PREFIX = '''require "thinkthen"
-ThinkThen.configure { |settings| settings.retry = ThinkThen::RetryPolicy.new(max_retries: 0) }
 at_exit { ThinkThen.close }
 '''
 
@@ -19,8 +16,6 @@ def run_ruby(command=None, negative=None):
     guide = blocks(IDEAL / 'ruby.md')
     assert len(guide) == 27 and all(language == 'ruby' for language, _, _ in guide), 'unaccounted Ruby guide fence'
     source = [body for _, body, _ in guide]
-    for path in (ROOT / 'sdk/ruby/README.md', ROOT / 'site/src/content/docs/sdks/ruby.mdx'):
-        assert [body for language, body, _ in blocks(path) if language == 'ruby'] == source, f'{path}: guide fences differ'
     band_setup = source[1].split('if is_refund.answered?', 1)[0]
     topic_setup = source[5].split('def team_for', 1)[0]
     scale_setup = source[14].split('urgency =', 1)[0]

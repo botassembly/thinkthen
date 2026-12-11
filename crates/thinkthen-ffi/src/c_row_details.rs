@@ -1,7 +1,7 @@
 //! Safe typed detail lists borrow the row's owned caches, including in failed states.
 #![allow(unsafe_code, reason = "C lends live rows and writable output slots")]
 use crate::{HostError, HostRow, row, values};
-use thinkthen::{Code, native};
+use thinkthen::{Code, layer};
 /// Borrow detail values. Missing detail writes a count of zero in every state.
 /// # Safety
 /// row is live; out and count are writable; error is NULL or initialized.
@@ -19,7 +19,7 @@ pub unsafe extern "C" fn thinkthen_row_detail_labels(
                 d.value.function()?,
                 thinkthen::FunctionName::Choose | thinkthen::FunctionName::Tag
             ) {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
             Ok(&d.labels)
         })
@@ -42,7 +42,7 @@ pub unsafe extern "C" fn thinkthen_row_detail_levels(
                 d.value.function()?,
                 thinkthen::FunctionName::Score | thinkthen::FunctionName::Rank
             ) {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
             Ok(&d.levels)
         })
@@ -85,7 +85,7 @@ pub unsafe extern "C" fn thinkthen_row_detail_pairs(
     unsafe {
         crate::c_rows::project_list(row, out, count, error, |d: &row::RowData| {
             if !matches!(d.value.function()?, thinkthen::FunctionName::Relate) {
-                return Err(native::argument_error(Code::UsageFunction));
+                return Err(layer::argument_error(Code::UsageFunction));
             }
             Ok(&d.pairs)
         })

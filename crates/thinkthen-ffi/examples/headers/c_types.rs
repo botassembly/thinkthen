@@ -45,28 +45,19 @@ pub(super) fn declarations(mut header: String) -> Result<String, Box<dyn std::er
         "THINKTHEN_API\nint32_t",
         "THINKTHEN_API THINKTHEN_NODISCARD\nint32_t",
     );
-    header = header.replace(
-        "THINKTHEN_API THINKTHEN_NODISCARD int32_t thinkthen_code_at",
-        "THINKTHEN_API int32_t thinkthen_code_at",
-    );
-    for (name, kind) in [
-        ("value_function", "function"),
-        ("value_status", "status"),
-        ("question_function", "function"),
-    ] {
-        let start = format!("int32_t thinkthen_{name}(");
-        if let Some((_, rest)) = header.split_once(&start)
-            && let Some((body, _)) = rest.split_once(';')
-        {
-            let body = body.to_owned();
-            header = header.replace(
-                &format!("{start}{body};"),
-                &format!(
-                    "{start}{};",
-                    body.replace("uint32_t *out", &format!("thinkthen_{kind} *out"))
-                ),
-            );
-        }
+    // The question's function is written as the enum, not a bare number.
+    let start = "int32_t thinkthen_question_function(";
+    if let Some((_, rest)) = header.split_once(start)
+        && let Some((body, _)) = rest.split_once(';')
+    {
+        let body = body.to_owned();
+        header = header.replace(
+            &format!("{start}{body};"),
+            &format!(
+                "{start}{};",
+                body.replace("uint32_t *out", "thinkthen_function *out")
+            ),
+        );
     }
     if header.contains("typedef struct thinkthen_row {") {
         let mut initializers = String::from(

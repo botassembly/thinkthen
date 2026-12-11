@@ -1,0 +1,6 @@
+---
+// A link to a file of this release, its name as code: <ReleaseFile file="thinkthen-{version}-linux-x86_64.tar.gz" />.
+import { releaseFile } from '../lib/facts.mjs';
+const { name, url } = releaseFile(Astro.props.file);
+---
+<a href={url}><code>{name}</code></a>

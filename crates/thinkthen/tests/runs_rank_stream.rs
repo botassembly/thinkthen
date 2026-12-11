@@ -71,7 +71,31 @@ fn rank_scores_records_before_a_long_input_ends() {
         }
         streamed
     });
-    let output = child.wait_with_output().unwrap();
+    // A run that hangs fails here within two minutes instead of at the gate's stage limit.
+    let pid = child.id().to_string();
+    let (finished, output) = mpsc::channel();
+    std::thread::spawn(move || finished.send(child.wait_with_output()));
+    let Ok(output) = output.recv_timeout(Duration::from_secs(120)) else {
+        // Say where the run stuck: gdb on Linux when it is there, sample on macOS.
+        let stacks = if cfg!(target_os = "macos") {
+            std::process::Command::new("sample")
+                .args([&pid, "1"])
+                .output()
+        } else {
+            std::process::Command::new("gdb")
+                .args(["-batch", "-ex", "thread apply all bt", "-p", &pid])
+                .output()
+        };
+        let stacks = stacks.map_or_else(
+            |_| "no stack dump tool".to_owned(),
+            |dump| String::from_utf8_lossy(&dump.stdout).into_owned(),
+        );
+        let _ = std::process::Command::new("kill")
+            .args(["-9", &pid])
+            .status();
+        panic!("the rank run did not end in two minutes, so it was killed; its stacks:\n{stacks}");
+    };
+    let output = output.unwrap();
     assert!(
         producer.join().unwrap(),
         "no backend request arrived before the input ended"

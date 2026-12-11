@@ -1,9 +1,10 @@
 #!/bin/sh
-# usage: native-register FOLDER MAC_PRODUCER LINUX_PRODUCER
-# Register both producers as this candidate's native pair, which the Linux gates read.
+# usage: native-register FLOOR_IMAGE FOLDER MAC_PRODUCER LINUX_PRODUCER
+# Register both producers as this candidate's native pair.
 set -eu
 jobs=$(dirname "$0")
-folder=$1
-. "$jobs/linux-env"
+floor=$1
+folder=$2
+. "$jobs/cargo-home"
 mkdir -p "$(dirname "$folder")"
-exec scripts/native-producer register --floor-image "$THINKTHEN_FLOOR_IMAGE" --cargo-home "$CARGO_HOME" --mac "$2" --linux "$3" --output "$folder"
+exec scripts/native-producer register --floor-image "$floor" --cargo-home "$CARGO_HOME" --mac "$3" --linux "$4" --output "$folder"

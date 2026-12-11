@@ -1,5 +1,0 @@
-{
-  "anchor": "    const auto names = client.recognize(finds_names, \"Morgan works for Example Group.\");",
-  "before": 0,
-  "after": 2
-}

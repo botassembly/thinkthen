@@ -1,6 +1,6 @@
 # Install the command from a release after verifying its checksum.
 # irm https://thinkthen.dev/install.ps1 | iex
-# & .\install.ps1 --version 0.2.0
+# & .\install.ps1 --version X.Y.Z
 # Adds the install folder to HKCU Environment\Path and this session unless
 # THINKTHEN_NO_MODIFY_PATH=1. The receipt records the registry value to remove
 # the folder from when uninstalling; the machine PATH is never changed.
@@ -138,7 +138,7 @@ try {
             foreach ($release in $releases) {
                 if ($release.draft -or $release.prerelease) { continue }
                 $candidate = $release.tag_name -creplace '^v', ''
-                if ($candidate -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$' -or [version] $candidate -lt [version] '0.2.0') { continue }
+                if ($candidate -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { continue }
                 if (@($release.assets | ForEach-Object { $_.name }) -ccontains "thinkthen-$candidate-windows-x86_64.zip") {
                     $requested = $candidate
                     break
@@ -154,7 +154,6 @@ try {
         }
     }
     if ($requested -notmatch '^[0-9]+\.[0-9]+\.[0-9]+$') { throw 'Give a release version as X.Y.Z.' }
-    if ([version] $requested -lt [version] '0.2.0') { throw 'Windows archives start with 0.2. Give a version of at least 0.2.0.' }
     $asset = "thinkthen-$requested-windows-x86_64.zip"
     $releaseUrl = "$base/botassembly/thinkthen/releases/download/v$requested"
     $work = Join-Path ([IO.Path]::GetTempPath()) ('thinkthen-install-' + [guid]::NewGuid())

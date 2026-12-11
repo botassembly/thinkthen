@@ -1,0 +1,24 @@
+{
+  "name": "operation-toolbox",
+  "request": {
+    "operation": "toolbox",
+    "questions": {
+      "ready": {
+        "function": "decide",
+        "question": "Ready?"
+      }
+    },
+    "save": false
+  },
+  "expected": [
+    {
+      "questions": {
+        "ready": {
+          "function": "decide",
+          "question": "Ready?",
+          "threshold": 0.5
+        }
+      }
+    }
+  ]
+}

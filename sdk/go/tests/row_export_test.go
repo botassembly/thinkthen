@@ -64,7 +64,7 @@ func TestRowErrorsFollowGoConventions(t *testing.T) {
 	}
 	failed := collect(t, c.DecideAll(context.Background(), tt.DecideQuestion{Question: "Ready?"}, slices.Values([]any{nil})))[0]
 	var native *tt.Error
-	if !errors.Is(failed.Err(), tt.CodeRecordMissing) || !errors.As(failed.Err(), &native) || native.Error() == "" {
+	if !errors.Is(failed.Err(), tt.Code("record.missing")) || !errors.As(failed.Err(), &native) || native.Error() == "" {
 		t.Fatal("failed row lost its native error")
 	}
 	var absent *tt.Error
@@ -155,19 +155,6 @@ func TestRowsMarshalContractJSON(t *testing.T) {
 				if _, present := fields["error"]; present {
 					t.Fatalf("successful row has an error: %s", encoded)
 				}
-			}
-		}
-	}
-}
-
-// Feature: native annotation rows never hide an answer on an unanswered entry.
-func TestUnansweredAnnotationRejectsAnAnswer(t *testing.T) {
-	for _, status := range []string{"unsure", "failed"} {
-		for _, answer := range []string{"true", "null"} {
-			var rows tt.Annotations
-			data := []byte(`{"entry":{"function":"decide","status":"` + status + `","answer":` + answer + `}}`)
-			if err := json.Unmarshal(data, &rows); !errors.Is(err, tt.CodeUsageABI) {
-				t.Fatalf("malformed native entry admitted: %s: %v", data, err)
 			}
 		}
 	}

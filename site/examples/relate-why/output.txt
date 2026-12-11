@@ -1,1 +1,0 @@
-{"relation":"works_for","probability":0.96}

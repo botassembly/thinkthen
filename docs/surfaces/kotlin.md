@@ -14,7 +14,7 @@ Three rules hold for every function on this page.
 
 1. **Reading the answer throws when there is none.** On a successfully returned one-record result, `result.answer()` can throw `UnsureException`. On a many-record result, form entry or saved row, it can also throw `FailedException`. A missing answer never reads as "no" or as an empty value.
 2. **Checking the state never throws.** `result.isAnswered`, `result.isUnsure`, `result.isFailed` and `result.probability` are always safe to read.
-3. **Printing never throws.** `println(result)` shows the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints.
+3. **Printing a result a call returned never throws.** `println(result)` shows the answer, `unsure`, or `failed:` with the reason. A yes prints as `true` and a no as `false`, the same words the `thinkthen` command prints. The core prints each row, so printing a row you built yourself that the core refuses, such as one with no source, or a choose or find row with no probability, throws `UsageException`.
 
 ## decide
 
@@ -253,7 +253,7 @@ val refundRequests = client.filter("Does the customer request a refund?", messag
 refundRequests.collect { refundRequest -> println("refund queue: $refundRequest") }
 ```
 
-filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `threshold = Threshold.cut(0.7)` moves the bar. Two bars are refused: `Threshold.band` does not compile there, and a saved filter question that holds two bars throws `UsageException`. When you want not sure, use `client.decideStream`, as in the section above.
+filter takes one bar, so every record is a yes or a no and none is left out for being not sure. `threshold = Threshold.cut(0.7)` moves the bar. Two bars are refused: `Threshold.band` does not compile there, and a saved filter question that holds two bars throws `UsageException`. When you want not sure, use `client.decideStream`, as in the section above. A filter lets go of each record as soon as the call has settled it, kept or declined, so over a `Flow` it holds only the records still in flight and the failed ones, which come back on the error.
 
 If a record fails, you still get every kept record first. Then filter throws one `FailedException`, and its `rows` holds every failed result with its `item`.
 
@@ -468,7 +468,7 @@ A record is a `String`, a `Map`, a `JsonElement` or another value that kotlinx.s
 
 Give `Map` records an `id`. Each result carries it back as `id`.
 
-A one-record call given a `List`, an array, a `Sequence` or a `Flow` does not compile, and the compiler names the `Stream` form. One that reaches the call typed as `Any` throws `IllegalArgumentException`, which names it too. A blank record (an empty string, only spaces, or an empty `Map`) throws `FailedException` at the scalar call with code `record.empty`; a `null` record does so with `record.missing`. Neither sends that input to the service. The same inputs remain failed results in the `Stream` forms, even with one input. Collection length never chooses the scalar rule.
+A one-record call given a `List`, an array, a `Sequence` or a `Flow` throws `UsageException` with code `usage.record-kind`, which names the `Stream` form. A blank record (an empty string, only spaces, or an empty `Map`) throws `FailedException` at the scalar call with code `record.empty`; a `null` record does so with `record.missing`. Neither sends that input to the service. The same inputs remain failed results in the `Stream` forms, even with one input. Collection length never chooses the scalar rule.
 
 ## Async
 
@@ -573,35 +573,35 @@ coroutineScope {
 
 The stopped call throws `CancellationException`, as every cancelled suspend function does. Nothing more is sent to the service.
 
+Each wait in the library borrows a thread from `Dispatchers.IO` and gives it back; ThinkThen starts no threads of its own. A `decideStream` over a `Flow` collects your next record when the library is ready for it, so a result that finishes while the stream waits for that record arrives when the record comes or the `Flow` ends.
+
+## Any operation
+
+`client.call(request)` runs any operation the library offers, from a `JsonObject` that names it, and gives each result as a `JsonObject` in a `Flow`. `buildJsonObject { put("operation", "describe") }` lists the operations with the schema of each request and result, and the error codes. An operation added to the library is callable this way the day it lands, before it has a typed function. Records go in the request's `records` member.
+
 ## Errors
+
+The library gives every error one of six classes, and each class is one exception type. `code` is the error's code as a string, such as `"usage.threshold"`.
 
 | What happened | When it throws | What is thrown |
 | --- | --- | --- |
-| A mistake in the call, such as a bad threshold | At the call | `UsageException`, `IllegalArgumentException` |
-| The client could not start, such as no API key | When the client is built | `SetupException` |
-| The call was cancelled | At the call | `CancellationException` |
+| A mistake in the call, such as a bad threshold | At the call | `UsageException`; a few checks on Kotlin values throw `IllegalArgumentException` |
+| The client could not start, such as no API key or a library that did not load | When the client is built | `SetupException` |
+| The backend refused or failed the whole call | At the call | `BackendException` |
+| The call was cancelled | At the call | `CancellationException`, whose cause is a `CancelledException` when the library stopped it |
+| Something inside ThinkThen went wrong | At the call | `InternalException` |
 | A one-record judgement failed, including blank/null input or a service failure on its row | At the scalar call | `FailedException` |
 | A many-record result or form entry failed | At its answer read or `throwIfFailed()` | `FailedException` |
 | An annotate parent failed | At the scalar call; retained as a failed form in a flow | `FailedException` at the scalar call or a later failed-form read/check |
 | An answered annotate parent contains failed entries | The call returns it; reading a failed entry or explicitly checking the form throws | `FailedException` |
 | Not sure | When you read the answer | `UnsureException` |
-| You print a result, store it, or ask about its state | Never | |
+| You print a result a call returned, store it, or ask about its state | Never | |
 
-A list given to a one-record call, two bars given to filter, and a result compared with a bare answer are caught earlier still: they do not compile.
+Two bars given to filter and a result compared with a bare answer are caught earlier still: they do not compile. A list given to a one-record call throws `UsageException` naming the stream form.
 
 Two catches let you catch by meaning:
 
 - `catch (e: NoAnswerException)` catches `UnsureException` and `FailedException`: there was no answer to read.
-- `catch (e: FailedException)` followed by `catch (e: ThinkThenException)` catches failed judgements and engine call errors. `ThinkThenException` is the parent of `UsageException`, `SetupException` and `InternalException`. A Kotlin class has one parent, and `FailedException` has `NoAnswerException`. Kotlin has no catch that names two classes, so this takes two `catch` clauses. Neither catches `UnsureException`, because not sure is a result and not an error. Standard `IllegalArgumentException` and coroutine `CancellationException` remain separate; do not absorb cancellation as a failed judgement.
+- `catch (e: FailedException)` followed by `catch (e: ThinkThenException)` catches failed judgements and every call error. `ThinkThenException` is the sealed parent of `UsageException`, `SetupException`, `BackendException`, `CancelledException` and `InternalException`. A Kotlin class has one parent, and `FailedException` has `NoAnswerException`. Kotlin has no catch that names two classes, so this takes two `catch` clauses. Neither catches `UnsureException`, because not sure is a result and not an error. Standard `IllegalArgumentException` and coroutine `CancellationException` remain separate; do not absorb cancellation as a failed judgement.
 
-`FailedException` retains the former `RecordException` payload: `code`, `httpStatus` and `rows`, the failed results. Only the concrete host exception name changes; the sealed `Row.Failed` case remains, and wire codes such as `record.empty` and existing engine error families do not change. `UnsureException` carries `probability` and `row`.
-
-## Upgrading from 0.1
-
-The baseline is the [published 0.1.2 package/source](https://repo.maven.apache.org/maven2/io/github/botassembly/thinkthen-jvm/0.1.2/). Replace its call envelopes with the results shown above.
-
-| 0.1.2 | Now |
-| --- | --- |
-| Maven `thinkthen-jvm` with `kotlin` classifier; `KotlinFacade(Door)` | `io.github.botassembly:thinkthen-kotlin` and `ThinkThen` |
-| `facade.decide(q, text).value().outcome()` | Scalar judgement failures throw `FailedException` at the call; a returned result is answered or unsure, with loud `answer()` for unsure |
-| `decideAsync(...).await()` | The suspend call shown above |
+`FailedException` carries `code`, `httpStatus` and `rows`, the failed results. `UnsureException` carries `probability` and `row`.

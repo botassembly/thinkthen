@@ -25,7 +25,7 @@ public class IsolationCase {
             try (var rows = client.rank("Priority?", List.of("record"), List.of("low", "high"), RankOptions.builder().top(0).build())) {
                 System.out.println("rows=" + rows.count());
             }
-        } catch (ThinkThenException error) { System.out.println("rejected=" + error.code().wireName()); }
+        } catch (ThinkThenException error) { System.out.println("rejected=" + error.code()); }
     }
 }
 '''
@@ -45,10 +45,15 @@ def worker(connection, root, repository, native, platform, library):
         resource.mkdir(parents=True)
         shutil.copy2(native, resource / library)
         assert connection.recv() == 'install'
-        run(sys.executable, ROOT / 'scripts/jvm-generated', root / 'sdk/java')
-        mvn('-f', 'sdk/java/pom.xml', 'install', '-DskipTests')
+        # The case uses only Java's jar, so install only the Java library and its parent.
+        mvn('-f', 'sdk/java/pom.xml', 'install', '-DskipTests', '-pl', 'library', '-am')
         classpath_file = root / 'classpath'
-        mvn('-f', 'sdk/java/consumer/pom.xml', 'dependency:build-classpath', f'-Dmdep.outputFile={classpath_file}')
+        def resolve():
+            mvn('-f', 'sdk/java/library/pom.xml', 'dependency:build-classpath', f'-Dmdep.outputFile={classpath_file}')
+            jar, = [path for path in Path(repository).glob('io/github/botassembly/thinkthen-java/*/thinkthen-java-*.jar')
+                    if not path.name.endswith(('-sources.jar', '-javadoc.jar'))]
+            classpath_file.write_text(f'{jar}{os.pathsep}{classpath_file.read_text().strip()}')
+        resolve()
         # Execute first so the negative control proves a wrong public result too.
         source = root / 'IsolationCase.java'
         source.write_text(SOURCE)
@@ -59,7 +64,7 @@ def worker(connection, root, repository, native, platform, library):
         expected = outcome()
         connection.send(('installed', expected))
         assert connection.recv() == 'resolve'
-        mvn('-f', 'sdk/java/consumer/pom.xml', 'dependency:build-classpath', f'-Dmdep.outputFile={classpath_file}')
+        resolve()
         classpath = classpath_file.read_text().strip()
         result = outcome()
         print(f'{root.name}: {result}', flush=True)
@@ -67,7 +72,7 @@ def worker(connection, root, repository, native, platform, library):
         if result != expected:
             failures.append(f'expected {expected}, got {result}')
         try:
-            verify(root, classpath.split(':'), resources, platform, resource / library)
+            verify(root, classpath.split(':'), resources, platform, resource / library, names=('java',))
         except AssertionError as error:
             failures.append(str(error))
         connection.send('failed: ' + '; '.join(failures) if failures else 'passed')

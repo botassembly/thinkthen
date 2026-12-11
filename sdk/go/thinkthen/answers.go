@@ -4,6 +4,7 @@ package thinkthen
 
 import (
 	"encoding/json"
+	"fmt"
 	"reflect"
 )
 
@@ -110,7 +111,7 @@ func (b *BoundaryTag) UnmarshalText(value []byte) error {
 	case "OUT":
 		*b = Out
 	default:
-		return abiError()
+		return fmt.Errorf("thinkthen: unknown boundary tag %q", value)
 	}
 	return nil
 }

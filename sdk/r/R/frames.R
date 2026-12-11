@@ -1,7 +1,7 @@
 .tt_result <- function(rows) {
   producer <- attr(rows, ".thinkthen_function", exact = TRUE)
   if (!inherits(rows, "tt_details") || !is.character(producer) || length(producer) != 1L || is.na(producer)) {
-    .tt_r_error("Expected ThinkThen result rows.", "rows")
+    .tt_layer_error("usage.argument")
   }
   producer
 }
@@ -45,12 +45,12 @@ tt_bind <- function(data, rows, prefix) {
       (missing(prefix) || !is.character(prefix) || length(prefix) != 1L || is.na(prefix) || !nzchar(prefix))) ||
       nrow(data) != nrow(rows) ||
       !setequal(rows$position, seq_len(nrow(data))) || anyDuplicated(rows$position)) {
-    .tt_r_error("Data, rows and prefix must describe matching frame rows and a nonempty prefix.", "bind")
+    .tt_layer_error("usage.argument")
   }
   allowed <- any(vapply(list("data.frame", c("tbl_df", "tbl", "data.frame"),
     c("grouped_df", "tbl_df", "tbl", "data.frame"), c("data.table", "data.frame")),
     function(classes) identical(class(data), classes), logical(1)))
-  if (!allowed) .tt_r_error("Unsupported data frame class.", "bind")
+  if (!allowed) .tt_layer_error("usage.argument")
   order <- match(seq_len(nrow(data)), rows$position)
   if (producer == "annotate") {
     names <- names(attr(rows, ".thinkthen_children", exact = TRUE))
@@ -61,7 +61,7 @@ tt_bind <- function(data, rows, prefix) {
     columns <- columns[setdiff(names(columns), c("position", "id", "item", "kept"))]
     names(columns) <- paste0(prefix, "_", names(columns))
   }
-  if (anyDuplicated(names(columns)) || any(names(columns) %in% names(data))) .tt_r_error("Result column names must be unique and absent from data.", "bind")
+  if (anyDuplicated(names(columns)) || any(names(columns) %in% names(data))) .tt_layer_error("usage.argument")
   if (inherits(data, "data.table")) {
     result <- data.table::copy(data)
     for (name in names(columns)) data.table::set(result, j = name, value = columns[[name]])
@@ -77,7 +77,7 @@ tt_bind <- function(data, rows, prefix) {
 
 .tt_errors <- function(errors) {
   if (!is.character(errors) || length(errors) != 1L || is.na(errors) || !errors %in% c("error", "na")) {
-    .tt_r_error('`errors` must be "error" or "na".', "argument")
+    .tt_layer_error("usage.argument")
   }
   errors
 }
@@ -124,7 +124,7 @@ tt_bind <- function(data, rows, prefix) {
   result <- tibble::tibble(
     position = rows$position[owners], id = rows$id[owners],
     `function` = functions[selected], question = questions[selected],
-    status = factor(rep(status, length(owners)), levels = unname(.tt_status_names)),
+    status = factor(rep(status, length(owners)), levels = .tt_statuses),
     probability = probabilities[selected], source = rows$source[owners],
     error_code = codes[selected], error_message = messages[selected], error_http_status = http[selected])
   result$item <- .tt_subset(rows$item, owners)
@@ -133,23 +133,32 @@ tt_bind <- function(data, rows, prefix) {
 
 .tt_failure_table <- function(rows) .tt_missing_table(rows, "failed")
 
-# Report once after the collection; unsure is a quiet condition, never an error.
-.tt_report <- function(rows, errors, value, kept = NULL) {
-  failures <- .tt_failure_table(rows)
-  if (nrow(failures)) {
-    message <- paste0("failed: ", failures$error_code, ": ",
-      gsub("[\r\n\t]", " ", failures$error_message))
-    message <- paste(message, collapse = "\n")
-    fields <- list(code = failures$error_code[[1]],
-      http_status = if (is.na(failures$error_http_status[[1]])) NULL else failures$error_http_status[[1]],
-      rows = failures, outcomes = rows, kept = kept)
-    if (errors == "error") {
-      rlang::abort(message, class = c("thinkthen_failed", "thinkthen_no_answer", "thinkthen_error"),
-        !!!fields, call = rlang::caller_env())
-    }
-    rlang::warn(message, class = "thinkthen_record_warning", !!!fields)
-    attr(value, ".thinkthen_failures") <- failures
+# One failed condition, or with errors = "na" one warning, for the failures of `rows`. Each
+# line is the library's text for the failed row, or for a form's failed entry.
+.tt_failed <- function(failures, rows, errors, value, call, ...) {
+  owners <- match(failures$position, rows$position)
+  lines <- vapply(seq_along(owners), function(i) {
+    json <- attr(rows$source[[owners[[i]]]], "json", exact = TRUE)
+    entry <- failures$question[[i]]
+    if (!is.na(entry)) json <- .tt_json(jsonlite::fromJSON(json, simplifyVector = FALSE)$answer[[entry]])
+    .tt_printed(json)
+  }, character(1))
+  fields <- list(code = failures$error_code[[1]],
+    http_status = if (is.na(failures$error_http_status[[1]])) NULL else failures$error_http_status[[1]],
+    rows = failures, ...)
+  if (errors == "error") {
+    rlang::abort(paste(lines, collapse = "\n"), class = c("thinkthen_failed", "thinkthen_no_answer", "thinkthen_error"),
+      !!!fields, call = call)
   }
+  rlang::warn(paste(lines, collapse = "\n"), class = "thinkthen_record_warning", !!!fields)
+  attr(value, ".thinkthen_failures") <- failures
+  value
+}
+
+# Report once after the collection; unsure is a quiet condition, never an error.
+.tt_report <- function(rows, errors, value) {
+  failures <- .tt_failure_table(rows)
+  if (nrow(failures)) value <- .tt_failed(failures, rows, errors, value, rlang::caller_env(), outcomes = rows)
   unsure <- .tt_missing_table(rows, "unsure")
   if (nrow(unsure)) {
     signalCondition(structure(list(message = "unsure", call = NULL, rows = unsure, outcomes = rows),

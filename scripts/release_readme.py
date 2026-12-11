@@ -7,35 +7,25 @@ import json
 from pathlib import Path
 from runtime_floors import FLOORS
 from release_python_dependencies import wheelhouse
+from package_readme import PACKAGES, package_readme
 import re
 import tarfile
 import zipfile
 
 ROOT = Path(__file__).resolve().parent.parent
+# Packages whose README is its own text; package_readme.PACKAGES names the rest.
 SOURCES = {
     'command': 'README.md',
-    'python': 'sdk/python/README.md',
-    'typescript': 'sdk/typescript/README.md',
-    'go': 'sdk/go/README.md',
     'java': 'sdk/java/README.md',
     'kotlin': 'sdk/kotlin/README.md',
     'csharp': 'sdk/csharp/README.md',
-    'r': 'sdk/r/README.md',
-    'c': 'sdk/c/README.md',
-    'cpp': 'sdk/cpp/README.md',
-    'ruby': 'sdk/ruby/README.md',
     'zig': 'sdk/zig/README.md',
-    'swift': 'sdk/swift/README.md',
-    'sqlite': 'extensions/sqlite/README.md',
-    'duckdb': 'databases/duckdb/README.md',
-    'postgres': 'extensions/postgres/README.md',
 }
 
 
 def released_readme(name, *, root=ROOT):
     """Render the shared package guide without platform-specific offline steps."""
-    source = SOURCES[name]
-    body = (root / source).read_text(encoding='utf-8')
+    body = package_readme(name, root) if name in PACKAGES else (root / SOURCES[name]).read_text(encoding='utf-8')
     # Process prose only: C++ lambda captures also contain Markdown-like brackets.
     parts = re.split(r'(^```[^\n]*\n.*?^```[ \t]*$)', body, flags=re.M | re.S)
     for index in range(0, len(parts), 2):

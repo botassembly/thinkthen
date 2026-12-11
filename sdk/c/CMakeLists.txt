@@ -49,4 +49,8 @@ endif()
 file(RELATIVE_PATH THINKTHEN_PC_PREFIX "/${CMAKE_INSTALL_LIBDIR}/pkgconfig" "/")
 configure_file(cmake/thinkthen-c.pc.in thinkthen-c.pc @ONLY)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/thinkthen-c.pc" DESTINATION ${CMAKE_INSTALL_LIBDIR}/pkgconfig)
-install(FILES ../../LICENSE README.md DESTINATION ${CMAKE_INSTALL_DATADIR}/thinkthen-c)
+# The installed README is the guide in docs/surfaces/ followed by this folder's README tail.
+find_package(Python3 REQUIRED COMPONENTS Interpreter)
+execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../../scripts/package_readme.py" c
+    "${CMAKE_CURRENT_BINARY_DIR}/README.md" COMMAND_ERROR_IS_FATAL ANY)
+install(FILES ../../LICENSE "${CMAKE_CURRENT_BINARY_DIR}/README.md" DESTINATION ${CMAKE_INSTALL_DATADIR}/thinkthen-c)

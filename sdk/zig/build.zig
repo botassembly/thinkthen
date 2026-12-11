@@ -15,7 +15,7 @@ pub fn build(b: *std.Build) !void {
         .link_libc = true,
     });
     module.addImport("c", header.createModule());
-    module.addImport("codes", b.createModule(.{ .root_source_file = b.path("src/error_codes.zig"), .target = target, .optimize = optimize }));
+
     if (target.result.os.tag == .linux) module.linkSystemLibrary("dl", .{ .use_pkg_config = .no });
     const tests = b.addTest(.{ .root_module = b.createModule(.{
         .root_source_file = b.path("tests/public_api.zig"),

@@ -4,6 +4,14 @@ require "set"
 require "stringio"
 require_relative "cases"
 
+# A freed call's last worker can finish a moment after the free returns; the settled usage
+# read waits for it, then counts the calls still running.
+def settled_calls(client)
+  active = nil
+  client.call({"operation" => "usage", "settled" => true}) { |usage| active = usage.fetch("active_calls") }
+  active
+end
+
 # Feature: scalar failure belongs to the call, independently of the answer read.
 def ruby_scalar_failures
   Backend.open("--guide-scenario", "yes") do |backend|
@@ -29,13 +37,13 @@ def ruby_scalar_failures
           row = failure.rows.first
           assert(row.failed? && row.function == function && row.position == 1 && row.item.equal?(record), "#{function}: own row and original survive")
           equal([row.error.message, row.error.http_status], [failure.message, failure.http_status], "#{function}: failure payload")
-          equal(0, client.usage.active_calls, "#{function}: failed scalar closes its call")
+          equal(0, settled_calls(client), "#{function}: failed scalar closes its call")
         end
       end
       equal("0", backend.command("count"), "blank and missing scalar records send no requests")
       assert(client.decide("Ready?", "still usable").answered?, "client survives scalar failures")
       equal("1", backend.command("count"), "next valid call uses the same client")
-      equal(0, client.usage.active_calls, "successful scalar also closes its call")
+      equal(0, settled_calls(client), "successful scalar also closes its call")
     end
   end
 end
@@ -120,7 +128,9 @@ def ruby_ideal_forms
       form = client.annotate(questions, {text: "record"})
       equal([:failed, :failed, :answered], form.answer.values.map(&:status), "an answered parent retains two failed children")
       raises(ThinkThen::FailedError) { form.raise_if_failed }
-      equal(0, client.usage.active_calls, "returned partial form has no open call")
+      # A call stops counting a moment after its last row, so a settled usage read waits for that.
+      settled = client.call({"operation" => "usage", "settled" => true}).to_a.first
+      equal(0, settled.fetch("active_calls"), "returned partial form has no open call")
     end
   end
   Backend.open("--guide-scenario", "failed") do |backend|
@@ -228,28 +238,6 @@ def ruby_ideal_refusals
       original = record_class.new("own-type", "record")
       row = client.decide("Ready?", original)
       assert(row.answered? && row.id == "own-type" && row.item.equal?(original), "caller classes use to_h and retain identity")
-    end
-  end
-end
-
-
-def ruby_ideal_filter_retention
-  Backend.open("--guide-scenario", "no") do |backend|
-    ThinkThen::Client.open(backend: :systemone, url: backend.url, api_key: "synthetic-loopback-key", batch: 1) do |client|
-      live, peak = ObjectSpace::WeakMap.new, 0
-      source = Enumerator.new do |out|
-        128.times do |index|
-          if index.positive? && (index % 32).zero?
-            GC.start(full_mark: true, immediate_sweep: true)
-            peak = [peak, live.keys.length].max
-          end
-          record = "original #{index}"
-          live[record] = true
-          out << record
-        end
-      end
-      equal([], client.filter("Ready?", source).to_a, "all-no filter returns no records")
-      assert(peak < 64, "filter retained declined originals instead of releasing by position: #{peak}")
     end
   end
 end
