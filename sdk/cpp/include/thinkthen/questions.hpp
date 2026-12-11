@@ -62,6 +62,21 @@ struct rule {
 
 };
 namespace detail {
+// The word list functions take C strings, which end at a null character. A word holding one
+// goes to a throwaway question's counted kind adder instead, so the engine refuses it in its
+// own words rather than taking the word cut short.
+inline std::vector<const char*> c_words(const std::vector<std::string>& values) {
+    std::vector<const char*> pointers;
+    for (const auto& value : values) {
+        if (value.find('\0') != std::string::npos) {
+            question_owner scratch(get<thinkthen_question*>(thinkthen_question_new,
+                THINKTHEN_FUNCTION_RECOGNIZE, bytes({}), std::size_t{0}), thinkthen_question_free);
+            invoke(thinkthen_question_add_kind, scratch.get(), bytes(value), value.size());
+        }
+        pointers.push_back(value.c_str());
+    }
+    return pointers;
+}
 template<class Q> class question {
     std::shared_ptr<const thinkthen_question> value_;
 protected:
@@ -80,8 +95,7 @@ protected:
     // Sets the whole word list in one call; an empty list is left for completion to refuse.
     template<class F> void set_words(const std::vector<std::string>& values, F setter) {
         if (values.empty()) return;
-        std::vector<const char*> pointers;
-        for (const auto& value : values) pointers.push_back(value.c_str());
+        const auto pointers = c_words(values);
         invoke(setter, const_cast<thinkthen_question*>(value_.get()), pointers.data(), pointers.size());
     }
     thinkthen_question* building() { return const_cast<thinkthen_question*>(value_.get()); }
@@ -145,8 +159,7 @@ template<class E> std::vector<std::string> domain_words() {
 template<class E> void expect_words(const thinkthen_question* question) {
     if constexpr (!std::same_as<E, std::string>) {
         const auto values = domain_words<E>();
-        std::vector<const char*> pointers;
-        for (const auto& value : values) pointers.push_back(value.c_str());
+        const auto pointers = c_words(values);
         invoke(thinkthen_question_expect_choices, question, pointers.data(), pointers.size());
     }
 }

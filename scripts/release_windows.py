@@ -333,6 +333,8 @@ def check_tools(out):
     copy(ROOT / 'scripts/release_notice_check.py', out / 'release_notice_check.py')
     copy(ROOT / 'scripts/release_images.py', out / 'release_images.py')
     copy(ROOT / 'scripts/package_inventory.py', out / 'package_inventory.py')
+    copy(ROOT / 'scripts/package_readme.py', out / 'package_readme.py')
+    copy(ROOT / 'scripts/build_targets.py', out / 'build_targets.py')
     copy(ROOT / 'scripts/release_windows_check.py', out / 'release_windows_check.py')
     copy(ROOT / 'scripts/production_native.py', out / 'production_native.py')
     copy(ROOT / 'scripts/release_windows_sdks.py', out / 'release_windows_sdks.py')

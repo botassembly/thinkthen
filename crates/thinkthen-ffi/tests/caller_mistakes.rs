@@ -1,6 +1,7 @@
 #![cfg(test)]
 #![allow(unsafe_code, reason = "make the mistakes a C caller can make")]
 //! A NULL handle is an ABI error at every export, and a changed length frees the real allocation.
+//! Its own test program: it sets the process's global allocator.
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::mem::{size_of, zeroed};
 use std::ptr::{null as none, null_mut as empty};

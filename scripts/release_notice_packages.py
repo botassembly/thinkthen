@@ -4,7 +4,6 @@ import gzip
 import hashlib
 import io
 import json
-from pathlib import Path
 import re
 import tarfile
 import zipfile
@@ -46,13 +45,16 @@ def gem_update(path, updates, remove=()):
     metadata = gzip.decompress(files['metadata.gz']).decode()
     # JSON strings are YAML scalars, including paths containing punctuation.
     listed = re.search(r'(?ms)^files:\n(.*?)(?=^[^ -]|\Z)', metadata)
-    existing = set(re.findall(r'^- (.+)$', listed[1], re.M)) if listed else set()
+    lines = listed[1].splitlines(keepends=True) if listed else []
+    # Psych writes the list's items at column 0; newer RubyGems indents them. Match the writer.
+    indent = re.match(r' *', lines[0])[0] if lines else ''
+    existing = {line.strip().removeprefix('- ') for line in lines}
     if listed and remove:
         removed = set(remove) | {json.dumps(name) for name in remove}
-        retained = ''.join(line for line in listed[1].splitlines(keepends=True)
-                           if line.rstrip('\n').removeprefix('- ') not in removed)
+        retained = ''.join(line for line in lines if line.strip().removeprefix('- ') not in removed)
         metadata = metadata[:listed.start(1)] + retained + metadata[listed.end(1):]
-    additions = ''.join('- ' + json.dumps(name) + '\n' for name in sorted(updates) if name not in existing)
+    additions = ''.join(indent + '- ' + json.dumps(name) + '\n' for name in sorted(updates)
+                        if name not in existing and json.dumps(name) not in existing)
     metadata = re.sub(r'(?m)^files:\n', 'files:\n' + additions, metadata, count=1)
     files['metadata.gz'] = gzip.compress(metadata.encode())
     checksums = '---\n'

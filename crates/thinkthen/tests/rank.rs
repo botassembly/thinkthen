@@ -1,5 +1,6 @@
 #![cfg(test)]
 //! Scale ranking preserves stable ties, original positions and failed records.
+//! Its own test program: one test reads the process's resident memory.
 #[path = "../../loopback/src/lib.rs"]
 pub mod loopback;
 

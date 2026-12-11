@@ -1,5 +1,6 @@
 #![cfg(test)]
 //! The engine admits operator roots and verifies TLS before sending a key.
+//! Its own test program: release checks build it without the command feature, and run it alone.
 
 #[path = "support/trust.rs"]
 mod trust;

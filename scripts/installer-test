@@ -148,7 +148,7 @@ def windows_path_cases(command, environment, scratch):
                 expected_source = str(folder / 'thinkthen.exe').replace("'", "''")
                 child = "$ErrorActionPreference='Stop'; $resolved=(Get-Command thinkthen -ErrorAction Stop).Source; "
                 child += "if ($resolved -ine '" + expected_source + "') {throw 'resolved another command'}; "
-                child += r"$version=& thinkthen --version; if ($LASTEXITCODE -ne 0 -or $version -isnot [string] -or $version -cnotmatch '^thinkthen 0\.2\.0(?: \([^\r\n]*\))?$') {throw 'installed command did not run'}; "
+                child += r"$version=& thinkthen --version; if ($LASTEXITCODE -ne 0 -or $version -isnot [string] -or $version -cnotmatch '^thinkthen " + re.escape(RELEASE) + r"(?: \([^\r\n]*\))?$') {throw 'installed command did not run'}; "
                 child += "Write-Output ('PATH_RESOLVED=' + $resolved)"
                 # Encode the child script so the parent cannot expand its variables.
                 import base64

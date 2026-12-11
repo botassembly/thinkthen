@@ -2,7 +2,6 @@
 """Run a Swift or Ruby ABI consumer with its prepared Linux tools (--abi-binding), or
 the command's adapter tests inside the prepared floor (--cli)."""
 import argparse
-import json
 import os
 from pathlib import Path
 import re
@@ -93,12 +92,9 @@ def abi_binding(arguments):
 
 
 def cli():
-    metadata = json.loads(subprocess.check_output(['cargo', 'metadata', '--offline', '--locked', '--no-deps', '--format-version=1'], text=True))
-    package = next(row for row in metadata['packages'] if row['name'] == 'thinkthen')
-    tests = [row['name'] for row in package['targets'] if row['kind'] == ['test'] and
-             row['name'].startswith('cli_')]
-    run('cargo', 'test', '--offline', '--locked', '-p', 'thinkthen',
-        *(argument for name in tests for argument in ('--test', name)))
+    # The command's tests: the cli_ modules of the crate's test program, and one program of its own.
+    run('cargo', 'test', '--offline', '--locked', '-p', 'thinkthen', '--test', 'thinkthen', '--', 'cli_')
+    run('cargo', 'test', '--offline', '--locked', '-p', 'thinkthen', '--test', 'cli_transport_logging')
 
 
 if __name__ == '__main__':

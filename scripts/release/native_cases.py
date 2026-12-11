@@ -57,6 +57,11 @@ def compare(output, case, registry, offsets='codepoints'):
                     if row['status'] == 'answered' and row['answer'] is True]
             expected = [row for row in expected if row['status'] == 'failed']
         assert result['kept'] == kept, (result['kept'], kept)
+    else:
+        # C's general call gives every row; a filter's row says whether it kept its record.
+        kept = [row.pop('kept', None) for row in rows if row['function'] == 'filter']
+        assert kept == [row['status'] == 'answered' and row['answer'] is True
+                        for row in expected if row['function'] == 'filter'], kept
     assert rows == expected, (case['request']['question']['function'], rows, expected)
 
 

@@ -146,7 +146,7 @@ fn a_destination_created_during_the_request_keeps_the_finished_output_beside_it(
 #[cfg(unix)]
 #[test]
 fn a_failed_in_place_swap_keeps_the_finished_output_and_the_backup() {
-    use crate::cancellation::wait_for;
+    use crate::cli_spreadsheets::cancellation::wait_for;
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::process::{Command, Stdio};
@@ -212,7 +212,7 @@ fn a_failed_in_place_swap_keeps_the_finished_output_and_the_backup() {
 #[cfg(unix)]
 #[test]
 fn a_failed_backup_keeps_the_finished_output_and_the_source() {
-    use crate::cancellation::wait_for;
+    use crate::cli_spreadsheets::cancellation::wait_for;
     use std::fs::OpenOptions;
     use std::io::Write;
     use std::process::{Command, Stdio};

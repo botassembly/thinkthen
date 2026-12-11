@@ -234,7 +234,7 @@ fi
 if [ "$release" = 1 ] && wants rust; then
     stage fixture-routing-check scripts/fixture-routing-check
     # Tests that wait on real timers, kept out of the every-ticket gate.
-    stage rust-long-tests cargo test -p thinkthen --features thinkthen/stream --locked --test retry_cap -- --ignored
+    stage rust-long-tests cargo test -p thinkthen --features thinkthen/stream --locked --test thinkthen -- --ignored retry_cap::
     stage crate-package-test scripts/crate-package-test
 fi
 # Tests of the release scripts, which build no engine; only a full release check runs them.

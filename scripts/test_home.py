@@ -7,7 +7,7 @@ Tests must not read the developer's configuration file
 (~/.config/thinkthen/config.json), freeze-lock state (~/.local/state/thinkthen) or
 loader cache (~/.cache/thinkthen), or their results depend on the machine. Every
 gate stage runs through this (scripts/gate-stage); run a lone test the same way,
-such as `scripts/test_home.py cargo test -p thinkthen --test decide`.
+such as `scripts/test_home.py cargo test -p thinkthen --test thinkthen decide::`.
 
 The command gets XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME set to new
 folders in a new temporary folder. Each new folder links to every entry of the real

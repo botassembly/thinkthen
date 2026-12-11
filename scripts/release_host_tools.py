@@ -172,7 +172,9 @@ def install_macos_swift():
     for name in ('swift', 'swiftc'):
         command = commands / name
         temporary = command.with_suffix('.partial')
-        temporary.write_text('#!/bin/sh\nexec "' + str(parent / 'macos/usr/bin' / name) + '" "$@"\n')
+        # Unlike Xcode's, this swiftc finds Apple's SDK only through SDKROOT.
+        temporary.write_text('#!/bin/sh\n: "${SDKROOT:=$(xcrun --sdk macosx --show-sdk-path)}"\nexport SDKROOT\n'
+                             'exec "' + str(parent / 'macos/usr/bin' / name) + '" "$@"\n')
         temporary.chmod(0o755)
         temporary.replace(command)
 

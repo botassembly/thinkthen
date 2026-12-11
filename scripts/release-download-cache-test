@@ -232,7 +232,8 @@ shutil.copy(os.environ['MAVEN_ARCHIVE'], target)
             with self.assertRaises(SystemExit) as exit:
                 runpy.run_path(str(ROOT / 'scripts/release-installer-check'), run_name='__main__')
             self.assertEqual(exit.exception.code, 0)
-            validate.assert_called_once_with(package, 'windows-x86_64', source)
+            # The check resolves its folder; macOS keeps temporary folders behind /var -> /private/var.
+            validate.assert_called_once_with(package.resolve(), 'windows-x86_64', source)
             run.assert_called_once()
         workflow = json.loads(subprocess.check_output(['ruby', '-ryaml', '-rjson', '-e',
             'puts JSON.generate(YAML.safe_load_file(ARGV[0], aliases: true))',

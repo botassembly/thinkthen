@@ -88,6 +88,23 @@ static void empty_domain() {
     }
 }
 
+/* Feature: a word with a null character is refused in the library's words, not cut short at it. */
+static void null_in_word() {
+    const std::string word("bad\0label", 9);
+    const auto refused = [](auto build) {
+        try { build(); assert(false); }
+        catch (const tt::usage_error& error) {
+            assert(code_name(error.code()) == "usage.name");
+            assert(std::string_view(error.what()).find("U+0000") != std::string_view::npos);
+        }
+    };
+    refused([&] { (void)tt::choose<>{"Which?", {word, "other"}}; });
+    refused([&] { (void)tt::tag<>{"What applies?", {word}}; });
+    refused([&] { (void)tt::score<>{"How urgent?", {"low", word}}; });
+    refused([&] { (void)tt::rank<>{"How urgent?", {"low", word}}; });
+    refused([&] { (void)tt::recognize{{word}}; });
+}
+
 /* Feature: native argument failures survive the shared invocation helper. */
 static void native_argument_errors() {
     auto config = stub_settings();
@@ -338,6 +355,7 @@ int main(int argc, char** argv) {
     snapshots_and_names();
     filter_originals();
     empty_domain();
+    null_in_word();
     native_argument_errors();
     owned_answer_and_detail();
     callback_local_record();

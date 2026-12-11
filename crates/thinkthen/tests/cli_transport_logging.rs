@@ -1,5 +1,6 @@
 #![cfg(test)]
 //! Final artifacts cannot trace backend credentials through a host logger.
+//! Its own test program: it installs the process's logger, and other crates build this file.
 
 #[path = "../test-support/server/mod.rs"]
 #[allow(

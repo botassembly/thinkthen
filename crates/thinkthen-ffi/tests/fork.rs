@@ -7,6 +7,7 @@
 //! A process that has used the library forks, and the child opens its own client and
 //! waits on its calls, timed and not, as the parent can. On macOS a wait that parks the
 //! forking thread uses a semaphore the child did not inherit, and the child traps.
+//! Its own test program: it forks the process, so no other test may hold a lock then.
 
 mod support;
 
