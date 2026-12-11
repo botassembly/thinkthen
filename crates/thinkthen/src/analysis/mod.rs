@@ -5,15 +5,14 @@ pub(crate) mod capture;
 mod choice;
 mod choice_rule;
 mod diff;
-pub(crate) use diff::SavedRun;
-#[cfg(feature = "command")]
-pub(crate) use diff::{QuestionMapping, compare, compare_threshold};
+pub(crate) use diff::{DiffReport, QuestionMapping, SavedRun};
+use diff::{compare, compare_threshold};
 mod fit;
 pub(crate) mod labels;
 mod operation;
-pub(crate) use operation::AuditRequest;
+pub(crate) use operation::{AuditRequest, DiffRequest, RunRequest, RunResult};
 #[cfg(feature = "command")]
-pub(crate) use operation::{Candidate as WordingCandidate, Fit as AuditFit, saved_row};
+pub(crate) use operation::{Candidate as RawRun, Fit as AuditFit, saved_row};
 #[cfg(all(test, feature = "command"))]
 mod diff_tests;
 mod paired;

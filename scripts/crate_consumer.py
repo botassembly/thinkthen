@@ -34,7 +34,7 @@ check(consumer)
 graph = run('cargo', 'tree', '--offline', '--edges', 'normal', '--prefix', 'none',
             '--format', '{p}', capture_output=True, text=True).stdout
 packages = {line.split()[0] for line in graph.splitlines()}
-command_only = {'clap', 'clap_builder', 'clap_derive', 'ctrlc', 'command-group',
-                'quick-xml', 'zip', 'tempfile'}
+# Experiments need command-group and tempfile in every build since 0888 (crates/thinkthen/Cargo.toml).
+command_only = {'clap', 'clap_builder', 'clap_derive', 'clap_complete', 'clap_mangen', 'ctrlc', 'quick-xml', 'zip'}
 assert not packages & command_only, graph
 print('crate: installed command calls stub; library consumer omits command dependencies')

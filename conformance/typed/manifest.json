@@ -103,6 +103,8 @@
     "operation-toolbox.json",
     "operation-toolbox-kept.json",
     "operation-question.json",
-    "operation-audit.json"
+    "operation-run.json",
+    "operation-audit.json",
+    "operation-diff.json"
   ]
 }

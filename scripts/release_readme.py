@@ -98,7 +98,9 @@ def tar_bytes(data, updates, remove=()):
                 digest = hashlib.new(algorithm.lower(), updates[key]).hexdigest()
                 value = f'{digest} {len(updates[key])} {relative}' if algorithm == 'SHA256' else f'{digest}  {relative}'
                 updates[table] = ('\n'.join([*rows, value]) + '\n').encode()
-        with tarfile.open(fileobj=output, mode='w:gz', format=tarfile.GNU_FORMAT) as target:
+        # A fixed gzip time keeps one package byte-identical on every platform that builds it.
+        with gzip.GzipFile(fileobj=output, mode='wb', mtime=0) as compressed, \
+                tarfile.open(fileobj=compressed, mode='w', format=tarfile.GNU_FORMAT) as target:
             for member in members:
                 key = member.name.removeprefix('./')
                 if key in remove:

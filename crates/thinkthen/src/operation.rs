@@ -16,7 +16,7 @@
 //! assert_eq!(results[0]["function"], "decide");
 //! # Ok::<(), thinkthen::Error>(())
 //! ```
-use crate::analysis::{AuditRequest, Rule};
+use crate::analysis::{AuditRequest, DiffRequest, Rule, RunRequest};
 use crate::contract_driver::driver::{Driver, Event};
 use crate::contract_driver::{KeptRows, keeps};
 use crate::core::diagnostic;
@@ -73,16 +73,18 @@ impl From<crate::contract_driver::driver::Event> for RowEvent {
 /// what to run. `ask` takes a question request, or a fitted side-question `rule`
 /// with `records`, whose rows answer like `decide` or `choose`; `route` takes a saved routing rule with `records`;
 /// `experiment` runs one step of an experiment file; `audit` grades saved
-/// answers or fits a threshold, wordings or side questions; `usage` reads the
+/// answers or fits a threshold, wordings or side questions; `run` saves the
+/// rows an `ask` gave as a run; `diff` compares two saved runs, or one with a
+/// new bar; `usage` reads the
 /// client's running totals; `toolbox` reads or writes a saved question set;
 /// `question` admits one question; `labels` gives the label lines for a
 /// question's reviewed answers; `describe` takes nothing else and lists them
 /// all with their schemas.
 ///
 /// `client` is asked for an engine only when the operation needs a backend, so
-/// `describe`, `audit`, `toolbox`, `question`, `labels` and an offline
-/// `experiment` need no key. `route`,
-/// `experiment`, `audit` and a settled `usage` start on the first read and
+/// `describe`, `audit`, `run`, `diff`, `toolbox`, `question`, `labels` and an
+/// offline `experiment` need no key. `route`,
+/// `experiment`, `audit`, `diff` and a settled `usage` start on the first read and
 /// run on a thread of their own, so a timed wait returns on time; each gives
 /// one result, except `route`, which gives one row per record. `language` names the caller's language, so hints in
 /// errors name its functions. `offsets` is the unit spans count in:
@@ -175,6 +177,20 @@ const OPERATIONS: &[Operation] = &[
         output: audit_output,
     },
     Operation {
+        name: "run",
+        reach: &[],
+        admit: admit_run,
+        input: run_input,
+        output: run_output,
+    },
+    Operation {
+        name: "diff",
+        reach: &[],
+        admit: admit_diff,
+        input: diff_input,
+        output: diff_output,
+    },
+    Operation {
         name: "usage",
         reach: &[],
         admit: local::admit_usage,
@@ -230,6 +246,7 @@ enum Kind {
     Route(Box<Routing>),
     Experiment(Box<experiment::Request>),
     Audit(Box<AuditRequest>),
+    Diff(Box<DiffRequest>),
     Local(local::Local),
     /// `admit`'s request, not yet checked: [`Admitted::from_json`] checks it.
     Check(Box<RawValue>),
@@ -362,6 +379,7 @@ impl Admitted {
                 State::Later(Some(Box::new(Later::Experiment(request, engine))))
             }
             Kind::Audit(request) => State::Later(Some(Box::new(Later::Audit(request)))),
+            Kind::Diff(request) => State::Later(Some(Box::new(Later::Diff(request)))),
             Kind::Local(local::Local::Settled) => State::Later(Some(Box::new(Later::Settled(
                 Box::new(client()?.for_call()),
             )))),
@@ -441,6 +459,7 @@ enum Later {
     Route(Box<Routing>, Box<Engine>),
     Experiment(Box<experiment::Request>, Option<Box<Engine>>),
     Audit(Box<AuditRequest>),
+    Diff(Box<DiffRequest>),
     /// `usage` once every call the client opened has ended.
     Settled(Box<Engine>),
 }
@@ -452,7 +471,7 @@ impl Later {
             Self::Route(_, engine) | Self::Experiment(_, Some(engine)) | Self::Settled(engine) => {
                 engine.cancel.clone()
             }
-            Self::Experiment(_, None) | Self::Audit(_) => Cancel::default(),
+            Self::Experiment(_, None) | Self::Audit(_) | Self::Diff(_) => Cancel::default(),
         }
     }
 
@@ -468,6 +487,7 @@ impl Later {
                 Ok(vec![experiment::encode(&outcome.report)?])
             }
             Self::Audit(request) => Ok(vec![request.run()?]),
+            Self::Diff(request) => Ok(vec![request.run()?]),
             Self::Settled(engine) => {
                 engine.account.settle(cancel);
                 cancel.complete(Ok(()))?;
@@ -695,15 +715,8 @@ pub fn printed(value: &impl std::fmt::Display) -> String {
 /// # Errors
 /// Returns `usage.argument` for text that is not a row's or an entry's JSON.
 pub fn row_text(row: &str) -> Result<String, Error> {
-    type Members = std::collections::BTreeMap<String, Box<RawValue>>;
     let read = |row: &str| -> Option<String> {
-        let mut members: Members = serde_json::from_str(row).ok()?;
-        if let Some(saved) = members.remove("saved") {
-            members = serde_json::from_str(saved.get()).ok()?;
-        }
-        // What `Rows::next_step` adds to a filter's row.
-        members.remove("kept");
-        members.remove("failed_before");
+        let members = saved_members(row)?;
         let json = serde_json::to_string(&members).ok()?;
         Some(if members.contains_key("position") {
             printed(&serde_json::from_str::<AnyRow>(&json).ok()?)
@@ -714,6 +727,23 @@ pub fn row_text(row: &str) -> Result<String, Error> {
     read(row).ok_or_else(|| {
         Error::from_contract(Code::UsageArgument, "the text is not a result row's JSON")
     })
+}
+
+/// A row's or an entry's members as a layer saves them, from its JSON as a
+/// general call gave it: its `saved` form when it has one, without what
+/// `Rows::next_step` adds to a filter's row. `None` for text that is not a
+/// JSON object.
+pub(crate) fn saved_members(
+    row: &str,
+) -> Option<std::collections::BTreeMap<String, Box<RawValue>>> {
+    let mut members: std::collections::BTreeMap<String, Box<RawValue>> =
+        serde_json::from_str(row).ok()?;
+    if let Some(saved) = members.remove("saved") {
+        members = serde_json::from_str(saved.get()).ok()?;
+    }
+    members.remove("kept");
+    members.remove("failed_before");
+    Some(members)
 }
 
 impl Rows {
@@ -985,7 +1015,7 @@ impl OperationCall {
     }
 
     /// Count this call among `client`'s running calls while its own thread runs, as a
-    /// `route`, `experiment` or `audit` does; a settled `usage` is not counted, since it waits
+    /// `route`, `experiment`, `audit` or `diff` does; a settled `usage` is not counted, since it waits
     /// for the others. The call counts until its work has stopped, which can be a moment after
     /// its last result or error; a settled `usage` waits for that. Dropping a call stops it and
     /// returns at once, and that thread ends on its own; [`Engine::join_dropped_calls`] waits
@@ -1171,6 +1201,19 @@ fn admit_audit(fields: Fields) -> Result<Kind, Error> {
     members(&fields).map(|request| Kind::Audit(Box::new(request)))
 }
 
+/// `run` saves the rows it holds as a run when it is admitted, as `labels`
+/// keys its answers.
+fn admit_run(fields: Fields) -> Result<Kind, Error> {
+    let request: RunRequest = members(&fields)?;
+    request
+        .run()
+        .map(|run| Kind::Local(local::Local::Ready(run)))
+}
+
+fn admit_diff(fields: Fields) -> Result<Kind, Error> {
+    members(&fields).map(|request| Kind::Diff(Box::new(request)))
+}
+
 /// The members beside `operation` as one typed request.
 fn members<T: serde::de::DeserializeOwned>(fields: &[(String, Box<RawValue>)]) -> Result<T, Error> {
     serde_json::from_str(&rejoin(fields)).map_err(|error| request_error(&error))
@@ -1227,6 +1270,22 @@ fn audit_output() -> Value {
         schemars::schema_for!(crate::analysis::WordingReport).to_value(),
         schemars::schema_for!(crate::analysis::SideReport).to_value(),
     ])
+}
+
+fn run_input() -> Value {
+    schemars::schema_for!(RunRequest).to_value()
+}
+
+fn run_output() -> Value {
+    schemars::schema_for!(crate::analysis::RunResult).to_value()
+}
+
+fn diff_input() -> Value {
+    schemars::schema_for!(DiffRequest).to_value()
+}
+
+fn diff_output() -> Value {
+    schemars::schema_for!(crate::analysis::DiffReport).to_value()
 }
 
 /// `admit` holds the request to check, which the call admits as opening it

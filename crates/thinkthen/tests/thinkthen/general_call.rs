@@ -757,27 +757,8 @@ fn describe_lists_operations_codes_and_version_without_a_key() {
     let stdout = String::from_utf8(output.stdout).unwrap();
     assert_eq!(stdout.lines().count(), 1);
     let description: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let names: Vec<_> = description["operations"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|operation| operation["name"].as_str().unwrap())
-        .collect();
-    assert_eq!(
-        names,
-        [
-            "ask",
-            "route",
-            "experiment",
-            "audit",
-            "usage",
-            "toolbox",
-            "question",
-            "labels",
-            "admit",
-            "describe"
-        ]
-    );
+    // The list itself is the shared case operation-describe.json, which
+    // `thinkthen call` runs in typed_conformance.
     assert_eq!(
         description["operations"][0]["output"]["title"], "AnyRow",
         "{description}"

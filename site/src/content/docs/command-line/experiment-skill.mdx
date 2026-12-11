@@ -192,7 +192,7 @@ Change the list, then run again with the same command:
 - Add one question for each new cause in `wrong`, written the same way as in step 3.
 - Reword a question whose answers look wrong for the texts you read.
 
-A later run asks only the new or reworded questions, and reuses every saved answer whose wording, model and service are unchanged. Earlier answers stay in the experiment folder's `rounds` folder, so going back to an earlier list asks nothing; `--offline` replays any saved list without a model call.
+A later run asks only the new or reworded questions, and reuses every saved answer whose wording, model and service are unchanged. A statement whose text you edit is asked again, even when it keeps its `id`. Earlier answers stay in the experiment folder's `rounds` folder, so going back to an earlier list asks nothing; `--offline` replays any saved list without a model call.
 
 Stop after two or three rounds. Keep the list with the best check score, and when two lists score alike, keep the shorter one: each question adds to the cost of every statement for as long as the rule is used. Revising past that point tunes the list to the check part's few statements, not to the task.
 
@@ -207,7 +207,7 @@ thinkthen experiment freeze spec.json --batch 20 \
   --max-requests 10 --usage > freeze.json
 ```
 
-`freeze` asks the held-out statements, scores the current list and rule on them, and saves the rule as `rule_file`. Its `fit` has the same parts as `run`'s, with `scored_part` set to `held_out` and no `wrong` list. Its scores are usually lower than the check part's, the plain question's too, since the list and the rule's strength were chosen on the check part. Report `main`, `combined`, `paired_gain` and `recommendation` as they are. Keep the rule only if `recommendation` is `use_side_questions`; otherwise, `too_few_groups` included, keep the plain question.
+`freeze` asks the held-out statements, scores the current list and rule on them, and saves the rule as `rule_file`. Its `fit` has the same parts as `run`'s, with `scored_part` set to `held_out` and no `wrong` list. Its scores are usually lower than the check part's, the plain question's too, since the list and the rule's strength were chosen on the check part. Report `main`, `combined`, `paired_gain` and `recommendation` as they are. Keep the rule only if `recommendation` is `use_side_questions`; otherwise, `too_few_groups` included, keep the plain question. On a small held-out part, such as a dozen groups, the interval is wide, so even a question that fixes every mistake can come out as `drop_side_questions`, and a rule fitted at strength 1 keeps its probabilities near 0.5, such as 0.57 and 0.43 on clear cases, so read its yes or no answer, not its probability, as the result.
 
 The held-out part is spent the moment scoring starts; a freeze that stops before then, such as on a program that cannot start, leaves it unspent. Never revise the list after you see this score, and never freeze again to get a better one: thinkthen refuses a second freeze of the same held-out statements graded by the same labels, and its refusal says whether the first one finished scoring or only claimed the part; either way the part is spent. Don't choose a new split to get another try either. A new held-out list makes a new held-out part, and it may overlap the spent one, so its score would include statements you already tuned against after seeing them scored. If the result disappoints, say so and report it; a fresh try needs fresh reviewed answers.
 

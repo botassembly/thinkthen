@@ -5,39 +5,39 @@
       "accept": true,
       "forward": true,
       "name": "current",
-      "version": 393216
+      "version": 393217
     },
     {
       "accept": true,
       "forward": true,
       "name": "newer-minor",
-      "version": 393217
+      "version": 393218
     },
     {
       "accept": false,
       "forward": false,
       "name": "wrong-major",
-      "version": 458752
+      "version": 458753
     },
     {
       "accept": false,
       "forward": false,
-      "name": "previous-major",
-      "version": 327680
+      "name": "insufficient-minor",
+      "version": 393216
     },
     {
       "accept": false,
       "forward": false,
       "missing": "thinkthen_abi_version",
       "name": "missing-version",
-      "version": 393216
+      "version": 393217
     },
     {
       "accept": false,
       "forward": false,
       "missing": "thinkthen_call_next",
       "name": "missing-symbol",
-      "version": 393216
+      "version": 393217
     }
   ],
   "semantic": "../typed/manifest.json"

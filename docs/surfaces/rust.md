@@ -104,6 +104,8 @@ if let Some(probability) = is_refund.probability() {
 
 The number is the model's own. To choose bars for your data, run examples you have already labelled through `engine.rows`, save each `probability()`, and compare with your labels.
 
+To choose bars from reviewed answers, ask through `thinkthen::call` with `"operation": "ask"`, which gives each row as JSON. `{"operation": "run", "question": QUESTION, "rows": ROWS}` then gives the saved run, `{"manifest": ..., "rows": [...]}`, as `thinkthen decide --save-run` saves it; a record without an `id` gets its position. Keep it wherever you like. `{"operation": "labels", ...}` keys your reviewed answers, and `audit` with the run's `manifest` and `rows`, that `key` and `"fit": {"kind": "threshold"}` fits a bar. `{"operation": "diff", "left": RUN, "right": OTHER_RUN, "key": LABELS}` compares two saved runs of the same records, such as two models' answers.
+
 ## choose with your own choices
 
 Give your choices as an enum made with `choices!`. The answer comes back as a member of it.

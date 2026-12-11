@@ -1,5 +1,5 @@
 #![cfg(test)]
-//! Saved-run comparison, which only `thinkthen diff` reaches; its command
+//! Saved-run comparison, past the shared `operation-diff` case; the command's
 //! tests cover the reading of files and the engine agreement.
 use super::{
     AuditOptions, Gold, GoldCase, Manifest, Metric, QuestionMapping, SavedRun, compare,

@@ -135,7 +135,13 @@ pub(super) fn run(
             .map(|(template, engine)| routing::candidate(engine, template, name, cancel))
             .transpose()?;
         let stem = format!("candidate-{name}");
-        let saved = Saved::read(&step.work, &stem, &route.question, candidate.as_ref())?;
+        let saved = Saved::read(
+            &step.work,
+            &stem,
+            &route.question,
+            spec.records(),
+            candidate.as_ref(),
+        )?;
         let manifest = spec.manifest(&route.question, saved.backend, saved.model.clone())?;
         let model = saved.model.clone();
         let before = candidate.as_ref().map(Engine::usage);
@@ -185,7 +191,7 @@ pub(super) fn run(
     let mut overhead = 0.0;
     let policy_form = match &route.policy {
         Policy::Tree { form, depth } => {
-            let saved = Saved::read(&step.work, "capabilities", form, engine)?;
+            let saved = Saved::read(&step.work, "capabilities", form, spec.records(), engine)?;
             let manifest = spec.manifest(form, saved.backend, saved.model.clone())?;
             let model = saved.model.clone();
             // The rule pays for its capability questions on every record, so

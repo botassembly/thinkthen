@@ -36,7 +36,7 @@
   why: |
     Every row carries a `source` object that says where its answer came from. `--name` adds your label to it, so rows from several questions in one log stay apart. The name also becomes part of `source.question_identity`, the fingerprint of the question and its settings, so the same question under two names gets two identities.
   limits: |
-    A name must hold visible text; `--name ''` stops with [`usage.name`](/reference/errors/usage-name/). `backend` and `model` name the backend and the model that answered, such as `systemone` and `jev-1.13.0`.
+    A name must hold visible text; `--name ''` stops with [`usage.name`](/reference/errors/usage-name/). `backend` and `model` name the backend and the model that answered, such as `systemone` and `jev-1.14.0`.
   examples:
     - id: ans-name
       says: "Ask one question under the name `refund-check`. `jq` keeps the answer and three fields of the row's `source`:"

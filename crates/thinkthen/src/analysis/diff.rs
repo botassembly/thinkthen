@@ -1,11 +1,4 @@
 //! Saved runs use audit admission and compare explicit outcomes without inference.
-#![cfg_attr(
-    not(feature = "command"),
-    allow(
-        dead_code,
-        reason = "only the command compares saved runs; audit shares SavedRun"
-    )
-)]
 use super::{
     AuditOptions, AuditReport, Cases, Gold, GoldCase, Manifest, Metric, admit_cases, correctness,
     evaluate, id_key, invalid,
@@ -23,7 +16,7 @@ pub(crate) struct SavedRun {
     pub(crate) rows: Vec<AnyRow>,
 }
 /// Explicit authorization to pair two question versions by case ID.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct QuestionMapping {
     /// Left engine question identity.
@@ -32,7 +25,7 @@ pub(crate) struct QuestionMapping {
     pub(crate) right: String,
 }
 /// Case-level transitions preserve missing rows rather than synthesizing none.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct CaseDiff {
     /// Exact caller case identity.
     pub(crate) case_id: RecordId,
@@ -46,7 +39,7 @@ pub(crate) struct CaseDiff {
     pub(crate) right_correct: Option<bool>,
 }
 /// Counts separate paired, missing, status and answer changes.
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, schemars::JsonSchema)]
 pub(crate) struct DiffCounts {
     /// Saved rows present on both sides with matching case identities.
     pub(crate) matched: usize,
@@ -70,7 +63,7 @@ pub(crate) struct DiffCounts {
     pub(crate) lost_correct: usize,
 }
 /// An offline comparison; per-side quality reports retain audit denominators.
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, schemars::JsonSchema)]
 pub(crate) struct DiffReport {
     /// Report version.
     pub(crate) version: u32,

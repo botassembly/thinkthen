@@ -1,14 +1,163 @@
-//! The `audit` operation: grade saved answers against reviewed labels, or fit
-//! a threshold, compare wordings or fit side questions, with no model call.
+//! The operations on saved runs, none of which calls a model: `run` saves the
+//! rows an `ask` gave as a run; `audit` grades saved answers against reviewed
+//! labels, or fits a threshold, compares wordings or fits side questions; and
+//! `diff` compares two saved runs, such as two models' answers, or one run
+//! with a new bar.
 use super::{
-    AuditOptions, BandTarget, GoldCase, Manifest, SavedRun, Split, ThresholdShape, decode_row,
-    invalid,
+    AuditOptions, BandTarget, GoldCase, Manifest, QuestionMapping, SavedRun, Split, ThresholdShape,
+    decode_row, id_key, invalid,
 };
-use crate::{AnyRow, Error, Probability, RecordId};
-use serde::Deserialize;
+use crate::{AnyRow, Error, Probability, Question, RecordId, Threshold};
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use serde_json::value::RawValue;
 use std::num::NonZeroUsize;
+
+/// What a run saved through the general call names as its input: the
+/// records exactly as the call was given them.
+const CALL_RECORDS: &str = "call-record/v1";
+
+/// What a `run` request holds: the question an `ask` asked and the rows it
+/// gave, which together make the run that `--save-run` saves.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct RunRequest {
+    /// The question, as the `ask` request gave it.
+    #[schemars(with = "Question")]
+    question: Box<RawValue>,
+    /// The meaning shared across wordings of the question, which labels are
+    /// keyed by, as `--question-meaning` sets it; not blank. Absent, the
+    /// question text.
+    #[serde(default)]
+    #[schemars(extend("pattern" = "\\S"))]
+    question_meaning: Option<String>,
+    /// Every row the `ask` gave, as it gave them, failed rows included. A row
+    /// without an `id` gets its position, as `--save-run` gives a record.
+    #[schemars(with = "Vec<Value>")]
+    rows: Vec<Box<RawValue>>,
+}
+
+/// A saved run: its manifest, as `--save-run` writes it, and its rows as
+/// saved, counting characters. `audit` takes both members as they are, and
+/// a wording candidate and each side of a `diff` are one.
+#[derive(Debug, Serialize, schemars::JsonSchema)]
+pub(crate) struct RunResult {
+    /// The question, its name, backend, model and meaning, and every record ID.
+    manifest: Manifest,
+    /// Each row in its saved form, with its ID.
+    rows: Vec<AnyRow>,
+}
+
+impl RunRequest {
+    /// The saved run of these rows.
+    ///
+    /// # Errors
+    /// Refuses no rows, more rows than an audit joins, duplicate IDs, and rows
+    /// that answer another question, or come from another backend or model.
+    pub(crate) fn run(self) -> Result<Value, Error> {
+        if self.rows.len() > AuditOptions::default().max_cases.get() {
+            return Err(invalid("the saved run exceeds the audit case limit"));
+        }
+        let question = Question::from_json(self.question.get())?;
+        let rows = self
+            .rows
+            .iter()
+            .map(|row| saved_row_of_call(row.get()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let first = rows
+            .first()
+            .ok_or_else(|| invalid("a saved run needs at least one row"))?;
+        let mut seen = std::collections::BTreeSet::new();
+        let mut expected_cases = Vec::with_capacity(rows.len());
+        for id in rows.iter().filter_map(AnyRow::id) {
+            if !seen.insert(id_key(id)?) {
+                return Err(invalid("a saved run requires unique record IDs"));
+            }
+            expected_cases.push(id.clone());
+        }
+        let manifest = Manifest::of_run(
+            question,
+            first.source(),
+            self.question_meaning,
+            CALL_RECORDS.to_owned(),
+            expected_cases,
+        )?;
+        if manifest.question_identity
+            != crate::contract_driver::identity(&manifest.question, manifest.name.as_deref())?
+        {
+            return Err(invalid("the rows answer a different question"));
+        }
+        for row in &rows {
+            manifest.check_row(row)?;
+        }
+        encode(&RunResult { manifest, rows })
+    }
+}
+
+/// One row as a general call gave it, in its saved form, with its position
+/// as its ID when it has none.
+fn saved_row_of_call(row: &str) -> Result<AnyRow, Error> {
+    let mut members =
+        crate::operation::saved_members(row).ok_or_else(|| invalid(super::admission::NOT_A_ROW))?;
+    if members.get("id").is_none_or(|id| id.get() == "null")
+        && let Some(position) = members.get("position").cloned()
+    {
+        members.insert("id".to_owned(), position);
+    }
+    let json = serde_json::to_string(&members).map_err(|_| invalid("saved row encoding failed"))?;
+    decode_row(&json)
+}
+
+/// What a `diff` request holds: the saved run to compare, and either another
+/// saved run of the same records, such as another model's, or a new bar.
+#[derive(Debug, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct DiffRequest {
+    /// The saved run to compare from, as `run` gives it.
+    pub(crate) left: Candidate,
+    /// The saved run to compare with, such as another model's or another
+    /// wording's answers to the same records. Give this or `threshold`.
+    #[serde(default)]
+    pub(crate) right: Option<Candidate>,
+    /// A new cut or band for a decide or filter run, compared on the left
+    /// run's saved probabilities, with no model call. Give this or `right`.
+    #[serde(default)]
+    pub(crate) threshold: Option<Threshold>,
+    /// Reviewed labels, joined by record ID and question meaning. Without
+    /// them the change in correctness is unavailable.
+    #[serde(default)]
+    pub(crate) key: Option<Vec<GoldCase>>,
+    /// One-to-one pairs of left and right question identities, needed beside
+    /// `right` when the two runs asked different questions.
+    #[serde(default)]
+    pub(crate) question_map: Vec<QuestionMapping>,
+}
+
+impl DiffRequest {
+    /// Compare the runs, or the run with the new bar, and return the report.
+    ///
+    /// # Errors
+    /// Refuses a request with both or neither of `right` and `threshold`, a
+    /// `question_map` without `right`, and runs the comparison cannot join.
+    pub(crate) fn run(self) -> Result<Value, Error> {
+        let options = AuditOptions::default();
+        let left = self.left.saved()?;
+        let report = match (self.right, self.threshold) {
+            (Some(right), None) => {
+                super::compare(left, right.saved()?, self.key, &self.question_map, options)?
+            }
+            (None, Some(threshold)) if self.question_map.is_empty() => {
+                super::compare_threshold(left, threshold, self.key, options)?
+            }
+            _ => {
+                return Err(invalid(
+                    "diff compares with either right or threshold, and takes question_map only with right",
+                ));
+            }
+        };
+        encode(&report)
+    }
+}
 
 /// What an `audit` request holds. `thinkthen audit` builds the same request
 /// from its files.
@@ -77,15 +226,25 @@ pub(crate) enum Fit {
     },
 }
 
-/// One candidate wording's saved run.
+/// One saved run, as `run` gives it: a candidate wording's, or one side of a `diff`.
 #[derive(Debug, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct Candidate {
-    /// The candidate run's manifest.
+    /// The run's manifest.
     pub(crate) manifest: Manifest,
-    /// The candidate run's saved rows, each as the run wrote it.
+    /// The run's saved rows, each as the run wrote it.
     #[schemars(with = "Vec<Value>")]
     pub(crate) rows: Vec<Box<RawValue>>,
+}
+
+impl Candidate {
+    /// The run with its rows admitted.
+    fn saved(self) -> Result<SavedRun, Error> {
+        Ok(SavedRun {
+            rows: decode(&self.rows)?,
+            manifest: self.manifest,
+        })
+    }
 }
 
 impl AuditRequest {
@@ -129,12 +288,7 @@ impl AuditRequest {
             Fit::BandMaxError { max_error } => band(max_error, BandTarget::MaxError)?,
             Fit::BandMinCoverage { min_coverage } => band(min_coverage, BandTarget::MinCoverage)?,
             Fit::Wordings { candidates } => {
-                let alternatives = candidates.into_iter().map(|candidate| -> Result<_, Error> {
-                    Ok(SavedRun {
-                        rows: decode(&candidate.rows)?,
-                        manifest: candidate.manifest,
-                    })
-                });
+                let alternatives = candidates.into_iter().map(Candidate::saved);
                 let current = SavedRun {
                     manifest: self.manifest,
                     rows,

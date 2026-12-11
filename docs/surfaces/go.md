@@ -154,6 +154,8 @@ if probability, ok := isRefund.Probability(); ok {
 
 The number is the model's own. To choose bars for your data, run examples you have already labelled through `client.DecideAll`, save each probability, and compare with your labels.
 
+To choose bars from reviewed answers, ask through `client.Call` ([Any operation](#any-operation)) with `"operation": "ask"`, which gives each row as JSON. `{"operation": "run", "question": QUESTION, "rows": ROWS}` then gives the saved run, `{"manifest": ..., "rows": [...]}`, as `thinkthen decide --save-run` saves it; a record without an `id` gets its position. Keep it wherever you like. `{"operation": "labels", ...}` keys your reviewed answers, and `audit` with the run's `manifest` and `rows`, that `key` and `"fit": {"kind": "threshold"}` fits a bar. `{"operation": "diff", "left": RUN, "right": OTHER_RUN, "key": LABELS}` compares two saved runs of the same records, such as two models' answers.
+
 ## choose with your own choices
 
 Give your choices as constants of a string type of your own. The answer comes back as that type.

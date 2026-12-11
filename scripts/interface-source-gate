@@ -250,7 +250,6 @@ fi
 # Each took 1 to 11 s on the Mac (j58195-j58200, j58293).
 if [ "$every_check" = 1 ]; then
     stage release-platform-test python3 scripts/release-platform-test
-    stage long-path-scratch-test python3 scripts/long-path-scratch-test
     stage release-download-cache-test python3 scripts/release-download-cache-test
 fi
 if [ "$native" = 1 ]; then

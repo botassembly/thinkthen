@@ -3,13 +3,16 @@
   "position": 1,
   "id": "a4",
   "source": {
-    "question_identity": "62b349b9eaa569848d9da72125a5c2bcc97b068129dc2f31ce28b0c9e9d54c9d",
+    "question_identity": "7cd1876e82c67b9664acdb9d3ffea1967cb0a1d895c05e75aa5702006c60036a",
     "backend": "systemone",
-    "model": "jev-1.13.0"
+    "model": "jev-1.14.0"
   },
   "status": "failed",
   "error": {
     "code": "record.missing",
     "message": "the record holds nothing at /text"
+  },
+  "item": {
+    "id": "a4"
   }
 }

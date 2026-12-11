@@ -357,7 +357,7 @@ fn side(
     cancel: &Cancel,
 ) -> Result<Report, Error> {
     let question = spec.question();
-    let saved = store::Saved::read(&step.work, "rows", question, engine)?;
+    let saved = store::Saved::read(&step.work, "rows", question, spec.records(), engine)?;
     let manifest = spec.manifest(question, saved.backend, saved.model.clone())?;
     let labels = step.labels.clone();
     let answers = saved.complete(spec.records(), &manifest, &step.needed(), engine, cancel)?;

@@ -8,9 +8,9 @@ import Foundation
   import Darwin
 #endif
 
-/// The shared interface this layer was built for: major 6, minor 0, the interface of this
+/// The shared interface this layer was built for: major 6, minor 1, the interface of this
 /// release's core. The library says whether it serves it.
-private let interfaceVersion: UInt32 = 6 << 16
+private let interfaceVersion: UInt32 = 6 << 16 | 1
 
 /// The loaded library's general functions. Immutable once loaded and shared by every call.
 final class Native: Sendable {

@@ -779,6 +779,53 @@ fn a_revised_list_asks_only_the_changed_question_and_keeps_earlier_rounds() {
 }
 
 #[test]
+fn a_record_whose_text_changed_is_asked_again_and_the_rest_are_reused() {
+    let fixture = Fixture::new();
+    let args = ["run", "spec.json", "--backend", "local", "--batch", "8"];
+    report(&fixture.run(&args));
+    assert_eq!(fixture.server.count(), 4);
+
+    // Parcel 2 keeps its ID, but its text now says it is still waiting.
+    let records = std::fs::read_to_string(fixture.path("records.jsonl")).unwrap();
+    let edited = records.replacen("Parcel 2: status cleared", "Parcel 2: status waiting", 1);
+    assert_ne!(edited, records);
+    std::fs::write(fixture.path("records.jsonl"), edited).unwrap();
+
+    // Its saved answers are about the earlier text, so offline has none for it.
+    let offline = fixture.run(&["run", "spec.json", "--offline"]);
+    assert_eq!(offline.status.code(), Some(2), "{offline:?}");
+    assert_eq!(support::reported(&offline), "usage.saved-answers");
+    assert!(
+        String::from_utf8_lossy(&offline.stderr).contains("for 1 records"),
+        "{offline:?}"
+    );
+
+    let rerun = report(&fixture.run(&args));
+    assert_eq!(
+        (rerun["asked"].clone(), rerun["reused"].clone()),
+        (json!(1), json!(31))
+    );
+    // All three questions are asked again, about the new text only.
+    let asked = fixture.asked();
+    assert_eq!(asked.len(), 32 * 3 + 3);
+    assert!(
+        asked[32 * 3..]
+            .iter()
+            .all(|text| text.contains("Parcel 2: status waiting")),
+        "{asked:?}"
+    );
+    assert_eq!(fixture.server.count(), 5);
+
+    // The new answers are saved for the new text.
+    let replay = report(&fixture.run(&["run", "spec.json", "--offline"]));
+    assert_eq!(
+        (replay["asked"].clone(), replay["reused"].clone()),
+        (json!(0), json!(32))
+    );
+    assert_eq!(replay["fit"], rerun["fit"]);
+}
+
+#[test]
 fn negligible_weights_use_a_cutoff_the_spec_can_raise() {
     let fixture = Fixture::new();
     let run = report(&fixture.run(&["run", "spec.json", "--backend", "local", "--batch", "8"]));

@@ -68,6 +68,35 @@ impl schemars::JsonSchema for OffsetUnit {
 }
 
 impl Manifest {
+    /// The manifest of a run of `question` with the name, backend and model
+    /// `source` names, as `--save-run` and the `run` operation write it: saved
+    /// rows count characters, and labels are keyed by `meaning`, by default the
+    /// question's text.
+    ///
+    /// # Errors
+    /// Refuses a blank meaning.
+    pub(crate) fn of_run(
+        question: Question,
+        source: &crate::results::Source,
+        meaning: Option<String>,
+        input_representation: String,
+        expected_cases: Vec<RecordId>,
+    ) -> Result<Self, Error> {
+        Ok(Self {
+            version: 2,
+            question_meaning: Some(question_meaning(&question, meaning)?),
+            name: source.name().map(str::to_owned),
+            question_identity: source.question_identity().to_owned(),
+            function: question.function(),
+            backend: source.backend(),
+            model: source.model().to_owned(),
+            input_representation,
+            offset_unit: OffsetUnit::CodePoints,
+            expected_cases,
+            question,
+        })
+    }
+
     /// Key used by reviewed labels. Older manifests keep their execution key.
     ///
     /// # Errors

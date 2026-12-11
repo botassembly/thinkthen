@@ -24,6 +24,12 @@
           "name": "audit"
         },
         {
+          "name": "run"
+        },
+        {
+          "name": "diff"
+        },
+        {
           "name": "usage"
         },
         {

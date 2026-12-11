@@ -19,7 +19,10 @@ def sources(staged, scratch):
     source = scratch / 'tag-source/sdk/r'
     run('scripts/r-package', '--source', source)
     from release_notices import source_bundle
-    for name, data in source_bundle(source / 'src/engine/vendor').items():
+    # r-package ships its vendored crates packed in vendor.tar.gz, so read their terms from a scratch copy.
+    with tarfile.open(source / 'src/engine/vendor.tar.gz') as archive:
+        archive.extractall(scratch / 'r-vendor', filter='data')
+    for name, data in source_bundle(scratch / 'r-vendor/vendor').items():
         path = source / 'inst' / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(data)

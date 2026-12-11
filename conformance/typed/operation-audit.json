@@ -3,7 +3,7 @@
   "request": {
     "operation": "audit",
     "manifest": {
-      "version": 1,
+      "version": 2,
       "question": {
         "function": "decide",
         "question": "Is it ready?",
@@ -11,22 +11,22 @@
       },
       "name": null,
       "question_identity": "d159e3b0338c379d4e598ab19d7dfcb227203b698818b383d399d3c53b51b8c0",
+      "question_meaning": "Is it ready?",
       "function": "decide",
       "backend": "openai",
       "model": "example-model",
-      "input_representation": "text/v1",
-      "offset_unit": "utf8",
+      "input_representation": "call-record/v1",
+      "offset_unit": "code_points",
       "expected_cases": [
-        1,
-        2,
-        3
+        7,
+        2
       ]
     },
     "rows": [
       {
         "function": "decide",
         "position": 1,
-        "id": 1,
+        "id": 7,
         "source": {
           "question_identity": "d159e3b0338c379d4e598ab19d7dfcb227203b698818b383d399d3c53b51b8c0",
           "backend": "openai",
@@ -35,12 +35,30 @@
         "status": "answered",
         "answer": false,
         "probability": 0.2
+      },
+      {
+        "function": "decide",
+        "position": 2,
+        "id": 2,
+        "source": {
+          "question_identity": "d159e3b0338c379d4e598ab19d7dfcb227203b698818b383d399d3c53b51b8c0",
+          "backend": "openai",
+          "model": "example-model"
+        },
+        "status": "answered",
+        "answer": true,
+        "probability": 0.9
       }
     ],
     "key": [
       {
-        "case_id": 1,
-        "question_identity": "d159e3b0338c379d4e598ab19d7dfcb227203b698818b383d399d3c53b51b8c0",
+        "case_id": 7,
+        "question_identity": "f6ecfe0455ba4c4ca8974de9529423065a029c0d08907731966685ea61995300",
+        "gold": false
+      },
+      {
+        "case_id": 2,
+        "question_identity": "f6ecfe0455ba4c4ca8974de9529423065a029c0d08907731966685ea61995300",
         "gold": false
       }
     ]
@@ -48,24 +66,25 @@
   "expected": [
     {
       "counts": {
-        "answered_labeled": 1,
+        "answered_labeled": 2,
         "correct": 1,
         "correct_none": 0,
         "excluded_missing_probability": 0,
         "excluded_unknown_winner": 0,
-        "expected_cases": 3,
+        "expected_cases": 2,
         "failed_labeled": 0,
         "false_none": 0,
         "gold_none": 0,
-        "labeled_cases": 1,
-        "missing_results": 2,
+        "labeled_cases": 2,
+        "missing_results": 0,
         "unlabeled_answered": 0,
         "unlabeled_failed": 0,
         "unlabeled_results": 0,
         "unlabeled_unsure": 0,
         "unsure_labeled": 0,
-        "wrong": 0
-      }
+        "wrong": 1
+      },
+      "answered_accuracy": 0.5
     }
   ]
 }

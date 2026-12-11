@@ -88,6 +88,8 @@ fn describe_lists_only_what_the_client_may_run() {
             "route",
             "experiment",
             "audit",
+            "run",
+            "diff",
             "usage",
             "toolbox",
             "question",
@@ -99,7 +101,8 @@ fn describe_lists_only_what_the_client_may_run() {
     assert_eq!(
         names(&Allowed::serving()),
         [
-            "ask", "route", "audit", "usage", "toolbox", "question", "labels", "admit", "describe"
+            "ask", "route", "audit", "run", "diff", "usage", "toolbox", "question", "labels",
+            "admit", "describe"
         ]
     );
     let two = Allowed::default().operations(["describe", "ask"]).unwrap();

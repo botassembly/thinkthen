@@ -1,5 +1,5 @@
 {
-  "abi_version": 393216,
+  "abi_version": 393217,
   "contract": "contract.json",
   "error": {
     "code": "usage.abi",

@@ -308,6 +308,21 @@ class PackageText(unittest.TestCase):
             assert target['path'] in listing, target
         print('Cargo package includes its license and every explicit test target', flush=True)
 
+    def test_rewritten_archive_is_the_same_on_every_platform(self):
+        # Every platform adds the crate's README, and the bundle refuses copies whose bytes differ.
+        from release_readme import tar_bytes
+        source = io.BytesIO()
+        with tarfile.open(fileobj=source, mode='w:gz') as archive:
+            member = tarfile.TarInfo('thinkthen-1/Cargo.toml')
+            member.size = 2
+            archive.addfile(member, io.BytesIO(b'[]'))
+        builds = []
+        for now in (1_800_000_000, 1_800_000_060):
+            with patch('time.time', return_value=now):
+                builds.append(tar_bytes(source.getvalue(), {'thinkthen-1/README.md': b'guide'}))
+        assert builds[0] == builds[1]
+        print('A rewritten package archive has the same bytes whenever it is built', flush=True)
+
     def test_candidate_notices_refuse_a_stale_package(self):
         from release_notice_packages import apply, candidate, distribute
 

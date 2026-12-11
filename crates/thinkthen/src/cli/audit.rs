@@ -1,7 +1,5 @@
 //! Offline command input/output; scoring and row admission belong to the library.
-use crate::analysis::{
-    self, AuditFit, AuditOptions, AuditRequest, GoldCase, Manifest, WordingCandidate,
-};
+use crate::analysis::{self, AuditFit, AuditOptions, AuditRequest, GoldCase, Manifest, RawRun};
 use crate::files::new_output::{self, NewOutput};
 use crate::{Cancel, Code, Error};
 use clap::{Arg, ArgAction, ArgGroup, ArgMatches, Command, parser::ValueSource};
@@ -207,7 +205,7 @@ fn read_candidate(
     manifest: &str,
     options: AuditOptions,
     cancel: &Cancel,
-) -> Result<WordingCandidate, Error> {
+) -> Result<RawRun, Error> {
     if rows == "-" || manifest == "-" {
         return Err(super::options::usage(
             "compare-wording",
@@ -215,7 +213,7 @@ fn read_candidate(
             "standard input",
         ));
     }
-    Ok(WordingCandidate {
+    Ok(RawRun {
         manifest: read_manifest(manifest, options, cancel)?,
         rows: saved_rows(rows, options, cancel)?,
     })

@@ -1,5 +1,7 @@
 //! Offline diff dispatch uses the same document and typed-row admission as audit.
-use crate::analysis::{self, AuditOptions, GoldCase, Manifest, QuestionMapping, SavedRun};
+use crate::analysis::{
+    self, AuditOptions, DiffRequest, GoldCase, Manifest, QuestionMapping, RawRun,
+};
 use crate::{Cancel, Code, Error, Threshold};
 use clap::{Arg, ArgGroup, ArgMatches, Command};
 
@@ -59,7 +61,7 @@ pub(super) fn command() -> Command {
 pub(super) fn run(args: &ArgMatches, cancel: &Cancel) -> Result<u8, Error> {
     super::audit::offline_options(args, &command(), super::audit::OFFLINE_INHERITED)?;
     let options = AuditOptions::default();
-    let gold = if args.contains_id("key") {
+    let key = if args.contains_id("key") {
         Some(super::audit::lines(
             &document(args, "key", options, cancel)?,
             options.max_cases.get().saturating_mul(2),
@@ -71,9 +73,14 @@ pub(super) fn run(args: &ArgMatches, cancel: &Cancel) -> Result<u8, Error> {
     } else {
         None
     };
-    let report = if args.contains_id("manifest") {
-        let manifest = metadata(args, "manifest", options, cancel)?;
-        let rows = rows(args, "rows", options, cancel)?;
+    let run = |manifest: &str, rows: &str| -> Result<RawRun, Error> {
+        Ok(RawRun {
+            manifest: metadata(args, manifest, options, cancel)?,
+            rows: saved_rows(args, rows, options, cancel)?,
+        })
+    };
+    let request = if args.contains_id("manifest") {
+        let left = run("manifest", "rows")?;
         let threshold = if let Some(value) = args.get_one::<f64>("threshold") {
             Threshold::cut(*value)?
         } else {
@@ -86,17 +93,17 @@ pub(super) fn run(args: &ArgMatches, cancel: &Cancel) -> Result<u8, Error> {
                     .ok_or_else(|| invalid("threshold diff requires a cut or complete band"))?,
             )?
         };
-        analysis::compare_threshold(SavedRun { manifest, rows }, threshold, gold, options)?
+        DiffRequest {
+            left,
+            right: None,
+            threshold: Some(threshold),
+            key,
+            question_map: Vec::new(),
+        }
     } else {
-        let left = SavedRun {
-            manifest: metadata(args, "left-manifest", options, cancel)?,
-            rows: rows(args, "rows", options, cancel)?,
-        };
-        let right = SavedRun {
-            manifest: metadata(args, "right-manifest", options, cancel)?,
-            rows: rows(args, "right", options, cancel)?,
-        };
-        let mapping = if args.contains_id("question-map") {
+        let left = run("left-manifest", "rows")?;
+        let right = run("right-manifest", "right")?;
+        let question_map = if args.contains_id("question-map") {
             serde_json::from_str::<Vec<QuestionMapping>>(&document(
                 args,
                 "question-map",
@@ -105,10 +112,17 @@ pub(super) fn run(args: &ArgMatches, cancel: &Cancel) -> Result<u8, Error> {
             )?)
             .map_err(|_| invalid("question map must be an array of left/right identity pairs"))?
         } else {
-            vec![]
+            Vec::new()
         };
-        analysis::compare(left, right, gold, &mapping, options)?
+        DiffRequest {
+            left,
+            right: Some(right),
+            threshold: None,
+            key,
+            question_map,
+        }
     };
+    let report = request.run()?;
     if cancel.is_cancelled() {
         return Err(crate::retry::cancelled());
     }
@@ -143,15 +157,15 @@ fn metadata(
     serde_json::from_str(&document(args, name, options, cancel)?)
         .map_err(|_| invalid("a diff manifest is not valid current JSON metadata"))
 }
-fn rows(
+fn saved_rows(
     args: &ArgMatches,
     name: &str,
     options: AuditOptions,
     cancel: &Cancel,
-) -> Result<Vec<crate::AnyRow>, Error> {
+) -> Result<Vec<Box<serde_json::value::RawValue>>, Error> {
     super::audit::lines(
         &document(args, name, options, cancel)?,
         options.max_cases.get(),
-        analysis::decode_row,
+        analysis::saved_row,
     )
 }

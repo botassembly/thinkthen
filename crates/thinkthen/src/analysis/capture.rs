@@ -1,7 +1,7 @@
 //! Inventory the input to an actual function run, including rows rank omits.
 use super::{AuditOptions, Manifest, id_key, invalid};
 use crate::files::new_output::NewOutput;
-use crate::{Cancel, Engine, Error, OffsetUnit, Record, RecordId, Request};
+use crate::{Cancel, Engine, Error, Record, RecordId, Request};
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
@@ -27,22 +27,16 @@ impl RunOutput {
     ) -> Result<RunCapture, Error> {
         let question = request.question();
         let source = crate::contract_driver::source(engine, question, request.name())?;
-        let meaning = super::question_meaning(question, self.meaning)?;
+        let manifest = Manifest::of_run(
+            question.clone(),
+            &source,
+            self.meaning,
+            representation,
+            Vec::new(),
+        )?;
         Ok(RunCapture {
             output: NewOutput::open(self.path)?,
-            manifest: Manifest {
-                version: 2,
-                question: question.clone(),
-                name: source.name().map(str::to_owned),
-                question_identity: source.question_identity().to_owned(),
-                question_meaning: Some(meaning),
-                function: question.function(),
-                backend: source.backend(),
-                model: source.model().to_owned(),
-                input_representation: representation,
-                offset_unit: OffsetUnit::CodePoints,
-                expected_cases: Vec::new(),
-            },
+            manifest,
             seen: BTreeSet::new(),
         })
     }

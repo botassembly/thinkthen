@@ -91,11 +91,11 @@
 /** The patch part of THINKTHEN_VERSION. */
 #define THINKTHEN_VERSION_PATCH 0u
 /** The binary interface this header needs: THINKTHEN_ABI_MAJOR in the high 16 bits, THINKTHEN_ABI_MINOR in the low 16. Pass it to thinkthen_abi_compatible with thinkthen_abi_version(). */
-#define THINKTHEN_ABI_VERSION 393216u
+#define THINKTHEN_ABI_VERSION 393217u
 /** The binary interface's major version; a library with another major is incompatible. */
 #define THINKTHEN_ABI_MAJOR 6u
 /** The binary interface's minor version; a library with this minor or a later one is compatible. */
-#define THINKTHEN_ABI_MINOR 0u
+#define THINKTHEN_ABI_MINOR 1u
 /** The code name a binding reports when the loaded library's binary interface is incompatible. */
 #define THINKTHEN_ABI_ERROR_CODE "usage.abi"
 /** The message a binding reports when the loaded library's binary interface is incompatible. */

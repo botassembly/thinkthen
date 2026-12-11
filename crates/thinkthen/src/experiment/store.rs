@@ -1,8 +1,9 @@
 //! Saved answers, reused question by question for as long as a question's
-//! wording, backend and model stay the same.
+//! wording, backend and model and the record's text stay the same.
 //!
-//! The current step's answers are `STEM.jsonl` with their run in the run file.
-//! When the question changes, the earlier pair moves to `rounds/` and is kept.
+//! The current step's answers are `STEM.jsonl` with their run in the run file
+//! and a hash of each record's text in `STEM-records.json`. When the question
+//! changes, the earlier files move to `rounds/` and are kept.
 use super::spec::{Records, read};
 use super::{in_file, invalid, spent};
 use crate::analysis::{Manifest, decode_row, id_key};
@@ -26,6 +27,8 @@ pub(super) struct Saved {
     stem: String,
     /// The current run file, moved to `rounds/` before another run replaces it.
     current: Option<Manifest>,
+    /// A hash of each current record's text, by record key.
+    texts: BTreeMap<String, String>,
 }
 
 /// Reusable answers by record key.
@@ -53,13 +56,27 @@ pub(crate) struct Answers {
 }
 
 impl Saved {
-    /// Read the answers saved as `STEM.jsonl` and in earlier rounds.
+    /// Read the answers saved as `STEM.jsonl` and in earlier rounds that are
+    /// about the records' current text.
     pub(super) fn read(
         work: &Path,
         stem: &str,
         question: &Question,
+        records: &Records,
         engine: Option<&Engine>,
     ) -> Result<Self, Error> {
+        let texts = records
+            .iter()
+            .map(|(key, _, record)| {
+                Ok((key.clone(), crate::contract_driver::hash_identity(record)?))
+            })
+            .collect::<Result<BTreeMap<_, _>, Error>>()?;
+        // Answers saved without hashes are about text that is unknown, and reused.
+        let fresh = |saved: &Option<BTreeMap<String, String>>, key: &String| {
+            saved
+                .as_ref()
+                .is_none_or(|saved| saved.get(key) == texts.get(key))
+        };
         let current = manifest(&work.join(run_name(stem)))?;
         let engine_route = engine
             .map(|engine| crate::contract_driver::source(engine, question, None))
@@ -106,15 +123,20 @@ impl Saved {
                     if names.is_empty() {
                         continue;
                     }
+                    let saved = saved_texts(&path)?;
                     for row in saved_rows(&path)? {
                         let (Some(key), AnyRow::Annotate(row)) = (row.id().map(id_key), &row)
                         else {
                             continue;
                         };
+                        let key = key?;
                         let Outcome::Answered { answer: form, .. } = row.outcome() else {
                             continue;
                         };
-                        let record = entries.entry(key?).or_default();
+                        if !fresh(&saved, &key) {
+                            continue;
+                        }
+                        let record = entries.entry(key).or_default();
                         for (name, target) in &names {
                             if let Some(entry) = form.get(name).filter(|entry| usable(entry)) {
                                 record
@@ -133,9 +155,13 @@ impl Saved {
                     if manifest.question_identity != identity {
                         continue;
                     }
+                    let saved = saved_texts(&path)?;
                     for row in saved_rows(&path)? {
                         if let (Some(key), false) = (row.id().map(id_key), incomplete(&row)) {
-                            rows.entry(key?).or_insert(row);
+                            let key = key?;
+                            if fresh(&saved, &key) {
+                                rows.entry(key).or_insert(row);
+                            }
                         }
                     }
                 }
@@ -149,6 +175,7 @@ impl Saved {
             work: work.to_owned(),
             stem: stem.to_owned(),
             current,
+            texts,
         })
     }
 
@@ -305,6 +332,7 @@ impl Saved {
     fn save(&self, rows: &[AnyRow], manifest: &Manifest) -> Result<(), Error> {
         let rows_file = self.work.join(format!("{}.jsonl", self.stem));
         let run_file = self.work.join(run_name(&self.stem));
+        let texts_file = texts_name(&rows_file);
         if self.current.as_ref().is_some_and(|current| {
             (&current.question_identity, current.backend, &current.model)
                 != (
@@ -317,9 +345,16 @@ impl Saved {
             let directory = self.work.join(ROUNDS);
             std::fs::create_dir_all(&directory).map_err(|error| file_error(&directory, &error))?;
             let (rows_round, run_round) = round(&self.work, &self.stem, number);
+            // Answers move before their hashes, so answers are never left
+            // without them; a round counts only once its run file has moved.
+            let texts_round = texts_name(&rows_round);
             if rows_file.exists() {
                 std::fs::rename(&rows_file, rows_round)
                     .map_err(|error| file_error(&rows_file, &error))?;
+            }
+            if texts_file.exists() {
+                std::fs::rename(&texts_file, texts_round)
+                    .map_err(|error| file_error(&texts_file, &error))?;
             }
             std::fs::rename(&run_file, run_round).map_err(|error| file_error(&run_file, &error))?;
         }
@@ -328,9 +363,14 @@ impl Saved {
             serde_json::to_writer(&mut text, row).map_err(|_| unencoded())?;
             text.push(b'\n');
         }
+        // No hashes match until the answers below are saved, so a failure in
+        // between can only make a later step ask again: a missing hash file
+        // would count as old answers and be reused for any text.
+        replace_json(&texts_file, &BTreeMap::<String, String>::new())?;
         replace(&rows_file, &text)?;
         let manifest = serde_json::to_vec(manifest).map_err(|_| unencoded())?;
-        replace(&run_file, &manifest)
+        replace(&run_file, &manifest)?;
+        replace_json(&texts_file, &self.texts)
     }
 }
 
@@ -367,6 +407,25 @@ fn manifest(path: &Path) -> Result<Option<Manifest>, Error> {
         Err(_) if !path.exists() => Ok(None),
         Err(error) => Err(error),
     }
+}
+
+/// The file of record hashes beside the answers file `rows`.
+fn texts_name(rows: &Path) -> PathBuf {
+    let mut name = rows.file_stem().unwrap_or_default().to_os_string();
+    name.push("-records.json");
+    rows.with_file_name(name)
+}
+
+/// The hash of each record's text when the answers in `rows` were saved, or
+/// `None` for answers saved without them.
+fn saved_texts(rows: &Path) -> Result<Option<BTreeMap<String, String>>, Error> {
+    let path = texts_name(rows);
+    if !path.exists() {
+        return Ok(None);
+    }
+    serde_json::from_str(&read(&path)?)
+        .map(Some)
+        .map_err(|_| in_file(&path, &invalid("the saved record hashes are not valid")))
 }
 
 fn saved_rows(path: &Path) -> Result<Vec<AnyRow>, Error> {
