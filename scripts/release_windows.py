@@ -323,18 +323,20 @@ def cmake_config(package, language, *, native=None, import_library=None, c_prefi
 
 
 
-def check_tools(out):
-    """Ship the checker with its source-free import dependencies."""
+def checker(out):
+    """Ship release-check as `check`, with its data and the modules it imports, in every platform's candidate."""
     copy(ROOT / 'construction/stub.json', out / 'checks/stub.json')
     copy(ROOT / 'schemas/contract.json', out / 'checks/contract.json')
     copy(ROOT / 'schemas/row.schema.json', out / 'schemas/row.schema.json')
     copy(ROOT / 'scripts/release-check', out / 'check')
-    copy(ROOT / 'scripts/release_records.py', out / 'release_records.py')
-    copy(ROOT / 'scripts/release_notice_check.py', out / 'release_notice_check.py')
-    copy(ROOT / 'scripts/release_images.py', out / 'release_images.py')
-    copy(ROOT / 'scripts/package_inventory.py', out / 'package_inventory.py')
-    copy(ROOT / 'scripts/package_readme.py', out / 'package_readme.py')
-    copy(ROOT / 'scripts/build_targets.py', out / 'build_targets.py')
+    for name in ('release_records.py', 'release_notice_check.py', 'release_images.py', 'package_inventory.py',
+                 'package_readme.py', 'build_targets.py'):
+        copy(ROOT / 'scripts' / name, out / name)
+
+
+def check_tools(out):
+    """Ship the checker with the Windows checks' source-free import dependencies."""
+    checker(out)
     copy(ROOT / 'scripts/release_windows_check.py', out / 'release_windows_check.py')
     copy(ROOT / 'scripts/production_native.py', out / 'production_native.py')
     copy(ROOT / 'scripts/release_windows_sdks.py', out / 'release_windows_sdks.py')

@@ -390,7 +390,7 @@ fn wordings(form: &Annotate) -> Result<BTreeMap<String, String>, Error> {
     form.questions()
         .iter()
         .map(|(name, question)| {
-            let key = crate::contract_driver::hash_identity(&(&shared, question))?;
+            let key = crate::contract_driver::hash_identity(&(&shared, question.applied()))?;
             Ok((name.clone(), key))
         })
         .collect()

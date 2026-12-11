@@ -82,8 +82,21 @@ pub(crate) fn invalid() -> Error {
 /// ```compile_fail
 /// let band: thinkthen::Threshold = "0.2:0.8".parse().unwrap();
 /// ```
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub struct Threshold(Rule);
+///
+/// A threshold remembers whether the caller gave it. The default, a cut at 0.5, is
+/// left out when the library writes a question, so a reader of the request can tell
+/// "not set" from 0.5; both read every answer the same way and compare equal.
+#[derive(Debug, Clone, Copy)]
+pub struct Threshold {
+    rule: Rule,
+    given: bool,
+}
+
+impl PartialEq for Threshold {
+    fn eq(&self, other: &Self) -> bool {
+        self.rule == other.rule
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum Rule {
@@ -92,15 +105,28 @@ enum Rule {
 }
 
 impl Threshold {
+    const fn set(rule: Rule) -> Self {
+        Self { rule, given: true }
+    }
+    /// This threshold when the caller gave it; `None` for the default.
+    #[must_use]
+    pub(crate) fn stated(self) -> Option<Self> {
+        self.given.then_some(self)
+    }
+    /// This threshold written out, given or not, as a question's identity reads it.
+    #[must_use]
+    pub(crate) const fn applied(self) -> Self {
+        Self::set(self.rule)
+    }
     #[cfg(feature = "layer")]
     pub(crate) fn as_cut(self) -> Result<Cut, Error> {
-        match self.0 {
+        match self.rule {
             Rule::Cut(value) => Ok(Cut(value)),
             Rule::Band(..) => Err(invalid()),
         }
     }
     pub(crate) fn filter_cut(self) -> Result<Cut, Error> {
-        match self.0 {
+        match self.rule {
             Rule::Cut(value) => Ok(Cut(value)),
             Rule::Band(..) => Err(Error::hinted(
                 super::Code::UsageThreshold,
@@ -126,7 +152,7 @@ impl Threshold {
         if low.get() >= high.get() {
             return Err(invalid());
         }
-        Ok(Self(Rule::Band(low.0, high.0)))
+        Ok(Self::set(Rule::Band(low.0, high.0)))
     }
 
     /// Require a single cut for a question that takes no band.
@@ -135,7 +161,7 @@ impl Threshold {
     ///
     /// `usage.threshold` when this threshold is a band.
     pub fn require_cut(self) -> Result<Self, Error> {
-        match self.0 {
+        match self.rule {
             Rule::Cut(_) => Ok(self),
             Rule::Band(..) => Err(Error::new(
                 ErrorKind::Threshold,
@@ -151,7 +177,7 @@ impl Threshold {
     /// What this threshold makes of `p`.
     #[must_use]
     pub(crate) fn verdict(self, p: Probability) -> Verdict {
-        match self.0 {
+        match self.rule {
             Rule::Cut(cut) if p >= cut => Verdict::Yes,
             Rule::Cut(_) => Verdict::No,
             Rule::Band(_, high) if p >= high => Verdict::Yes,
@@ -163,19 +189,22 @@ impl Threshold {
 
 impl Default for Threshold {
     fn default() -> Self {
-        Self(Rule::Cut(Probability::HALF))
+        Self {
+            rule: Rule::Cut(Probability::HALF),
+            given: false,
+        }
     }
 }
 
 impl From<Cut> for Threshold {
     fn from(cut: Cut) -> Self {
-        Self(Rule::Cut(cut.0))
+        Self::set(Rule::Cut(cut.0))
     }
 }
 
 impl serde::Serialize for Threshold {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        match self.0 {
+        match self.rule {
             Rule::Cut(cut) => serializer.serialize_f64(cut.get()),
             Rule::Band(low, high) => Band {
                 low: Cut(low),
@@ -247,7 +276,7 @@ impl schemars::JsonSchema for Threshold {
 
 impl std::fmt::Display for Threshold {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self.0 {
+        match self.rule {
             Rule::Cut(cut) => write!(formatter, "{}", cut.get()),
             Rule::Band(low, high) => write!(formatter, "{}:{}", low.get(), high.get()),
         }

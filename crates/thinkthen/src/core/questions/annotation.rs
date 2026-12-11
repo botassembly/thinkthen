@@ -13,6 +13,11 @@ pub struct Annotate {
     pub(super) field: Option<Pointer>,
 }
 impl Annotate {
+    pub(crate) fn apply_thresholds(&mut self) {
+        for question in self.questions.values_mut() {
+            question.apply_threshold();
+        }
+    }
     /// Admit a nonempty named collection of per-record questions, such as an
     /// array of `(name, question)` pairs or a map.
     /// # Errors

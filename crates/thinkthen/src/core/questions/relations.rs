@@ -118,7 +118,9 @@ pub(crate) struct RelateWire {
     #[schemars(length(min = MIN_RULES))]
     #[serde(deserialize_with = "crate::core::diagnostic::rules")]
     rules: Vec<RuleWire>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
+    // The default is left unwritten, so the schema names it here.
+    #[schemars(extend("default" = Threshold::default()))]
     #[schemars(with = "Cut")]
     #[serde(deserialize_with = "crate::core::diagnostic::threshold")]
     threshold: ThresholdInput,

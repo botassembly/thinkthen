@@ -51,6 +51,10 @@ impl Default for ThresholdInput {
     }
 }
 impl ThresholdInput {
+    /// True for the default the caller did not give, which the library leaves unwritten.
+    pub(super) fn unset(&self) -> bool {
+        matches!(self, Self::Admitted(value) if value.stated().is_none())
+    }
     pub(super) fn admit(self) -> Result<Threshold, Error> {
         match self {
             Self::Number(value) => Cut::new(value).map(Into::into),

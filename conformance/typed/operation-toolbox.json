@@ -8,7 +8,7 @@
         "question": "Ready?"
       }
     },
-    "save": false
+    "save": true
   },
   "expected": [
     {
@@ -16,9 +16,10 @@
         "ready": {
           "function": "decide",
           "question": "Ready?",
-          "threshold": 0.5
+          "threshold": null
         }
-      }
+      },
+      "saved": "{\"entries\":{\"ready\":{\"question\":{\"function\":\"decide\",\"question\":\"Ready?\"}}}}"
     }
   ]
 }

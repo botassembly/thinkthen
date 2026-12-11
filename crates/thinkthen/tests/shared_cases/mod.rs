@@ -207,12 +207,16 @@ pub(crate) fn operation_cases() -> Vec<Value> {
 }
 
 /// Whether `actual` holds every member `expected` names: objects member by member,
-/// arrays element by element and of the same length, any other value equal.
+/// arrays element by element and of the same length, any other value equal. A
+/// member expected as null must be absent or null.
 fn holds(actual: &Value, expected: &Value) -> bool {
     match (actual, expected) {
-        (Value::Object(actual), Value::Object(expected)) => expected
-            .iter()
-            .all(|(name, value)| actual.get(name).is_some_and(|found| holds(found, value))),
+        (Value::Object(actual), Value::Object(expected)) => {
+            expected.iter().all(|(name, value)| match actual.get(name) {
+                Some(found) => holds(found, value),
+                None => value.is_null(),
+            })
+        }
         (Value::Array(actual), Value::Array(expected)) => {
             actual.len() == expected.len()
                 && actual

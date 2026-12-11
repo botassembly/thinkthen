@@ -1,0 +1,19 @@
+{
+  "name": "operation-toolbox-kept",
+  "request": {
+    "operation": "toolbox",
+    "saved": "{\"entries\":{\"kept\":{\"question\":{\"function\":\"decide\",\"question\":\"Ready?\",\"threshold\":0.5}}}}"
+  },
+  "expected": [
+    {
+      "questions": {
+        "kept": {
+          "function": "decide",
+          "question": "Ready?",
+          "threshold": 0.5
+        }
+      },
+      "saved": "{\"entries\":{\"kept\":{\"question\":{\"function\":\"decide\",\"question\":\"Ready?\",\"threshold\":0.5}}}}"
+    }
+  ]
+}

@@ -83,7 +83,7 @@ impl QuestionBuilder {
         macro_rules! predicate {
             ($q:ident) => {{
                 draft.text = $q.inner.text.clone();
-                draft.threshold = Some($q.inner.threshold);
+                draft.threshold = $q.inner.threshold.stated();
             }};
         }
         match question {
@@ -117,11 +117,11 @@ impl QuestionBuilder {
             }
             Question::Recognize(q) => {
                 draft.items = q.inner.kinds.clone();
-                draft.threshold = Some(q.inner.threshold);
+                draft.threshold = q.inner.threshold.stated();
             }
             Question::Relate(q) => {
                 draft.rules = q.inner.rules.iter().cloned().map(Into::into).collect();
-                draft.threshold = Some(q.inner.threshold);
+                draft.threshold = q.inner.threshold.stated();
             }
             Question::Annotate(q) => {
                 draft.entries = q.questions().clone();
@@ -311,8 +311,17 @@ impl QuestionBuilder {
     /// # Errors
     /// Returns the shared required-list or leaf admission error.
     pub fn build(&self) -> Result<Question, Error> {
+        // A threshold the caller never set stays unset, so the question is written without one.
         let threshold = self.threshold.unwrap_or_default();
-        let cut = threshold.as_cut();
+        macro_rules! cut {
+            ($value:expr) => {{
+                let value = $value;
+                match self.threshold {
+                    Some(threshold) => value.threshold(threshold.as_cut()?),
+                    None => value,
+                }
+            }};
+        }
         macro_rules! finish {
             ($variant:ident,$value:expr) => {{
                 let value = $value;
@@ -330,19 +339,26 @@ impl QuestionBuilder {
                 finish!(Decide, value)
             }
             FunctionName::Filter => {
-                let mut value =
-                    questions::Filter::new(&self.text)?.threshold(threshold.filter_cut()?);
+                threshold.filter_cut()?;
+                let mut value = questions::Filter::new(&self.text)?;
+                value.inner.threshold = threshold;
                 value.inner.yes = self.yes.clone();
                 value.inner.no = self.no.clone();
                 finish!(Filter, value)
             }
             FunctionName::Choose => finish!(
                 Choose,
-                questions::Choose::with_options(&self.text, self.items.clone())?.threshold(cut?)
+                cut!(questions::Choose::with_options(
+                    &self.text,
+                    self.items.clone()
+                )?)
             ),
             FunctionName::Tag => finish!(
                 Tag,
-                questions::Tag::with_options(&self.text, self.items.clone())?.threshold(cut?)
+                cut!(questions::Tag::with_options(
+                    &self.text,
+                    self.items.clone()
+                )?)
             ),
             FunctionName::Score => finish!(
                 Score,
@@ -353,16 +369,16 @@ impl QuestionBuilder {
                 value.top = self.top;
                 finish!(Rank, value)
             }
-            FunctionName::Find => finish!(Find, questions::Find::new(&self.text)?.threshold(cut?)),
+            FunctionName::Find => finish!(Find, cut!(questions::Find::new(&self.text)?)),
             FunctionName::Recognize => finish!(
                 Recognize,
-                questions::Recognize::new(self.items.iter().map(|item| item.label().to_owned()))?
-                    .threshold(cut?)
+                cut!(questions::Recognize::new(
+                    self.items.iter().map(|item| item.label().to_owned())
+                )?)
             ),
-            FunctionName::Relate => finish!(
-                Relate,
-                questions::Relate::new(self.rules.clone())?.threshold(cut?)
-            ),
+            FunctionName::Relate => {
+                finish!(Relate, cut!(questions::Relate::new(self.rules.clone())?))
+            }
             FunctionName::Annotate => {
                 finish!(Annotate, questions::Annotate::new(self.entries.clone())?)
             }

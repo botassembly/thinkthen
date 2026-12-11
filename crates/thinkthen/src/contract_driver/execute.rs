@@ -109,7 +109,7 @@ pub(crate) fn source(
 }
 
 pub(crate) fn identity(question: &Question, name: Option<&str>) -> Result<String, Error> {
-    hash_identity(&(name, question))
+    hash_identity(&(name, question.applied()))
 }
 
 pub(crate) fn hash_identity(value: &impl serde::Serialize) -> Result<String, Error> {

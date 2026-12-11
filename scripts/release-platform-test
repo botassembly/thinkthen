@@ -606,6 +606,20 @@ class PlatformRelease(unittest.TestCase):
         self.assertIn('registry-installed', workflow['jobs']['draft']['needs'])
         self.assertNotIn('always()', workflow['jobs']['draft'].get('if', ''))
 
+    def test_shipped_checker_imports_from_the_candidate_alone(self):
+        # Hosted run 1 and 2 failed on a module the checker imports but no copy list shipped.
+        import release_windows
+        for name, ship in (('every platform', release_windows.checker), ('Windows', release_windows.check_tools)):
+            with self.subTest(candidate=name), tempfile.TemporaryDirectory() as temporary:
+                out = Path(temporary)
+                ship(out)
+                loads = [f'import {path.stem}' for path in sorted(out.glob('*.py'))]
+                loads.append('import runpy; runpy.run_path("check", run_name="shipped")')
+                for load in loads:
+                    result = subprocess.run([sys.executable, '-I', '-B', '-c', 'import sys; sys.path.insert(0, "."); ' + load],
+                                            cwd=out, capture_output=True, text=True, timeout=60)
+                    self.assertEqual(result.returncode, 0, (name, load, result.stderr))
+
     def test_valid_artifact_continues_after_independent_bundle_failure(self):
         workflow = json.loads(subprocess.check_output(['ruby', '-ryaml', '-rjson', '-e',
             'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))'],

@@ -164,7 +164,7 @@ pub(crate) fn question_meaning(
         Some(meaning) if !meaning.trim().is_empty() => Ok(meaning),
         Some(_) => Err(invalid("question meaning must be nonblank")),
         None => {
-            let encoded = serde_json::to_value(question)
+            let encoded = serde_json::to_value(question.applied())
                 .map_err(|_| invalid("the question meaning could not be encoded"))?;
             Ok(encoded
                 .get("question")

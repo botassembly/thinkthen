@@ -8,10 +8,10 @@ use thinkthen::{BackendName, Key, OffsetUnit, Question, Request, Settings};
 #[test]
 fn answer_meanings_roundtrip_and_reach_each_backend_without_renaming_answers() {
     for definition in [
-        json!({"function":"decide","question":"Ready?","yes_means":"safe to proceed","no_means":"needs work","threshold":0.5}),
-        json!({"function":"filter","question":"Ready?","yes_means":"safe to proceed","no_means":"needs work","threshold":0.5}),
-        json!({"function":"choose","question":"Route?","choices":[{"name":"now","description":"safe to proceed"},"later"],"threshold":0.5}),
-        json!({"function":"tag","question":"Flags?","labels":[{"name":"now","description":"safe to proceed"},"later"],"threshold":0.5}),
+        json!({"function":"decide","question":"Ready?","yes_means":"safe to proceed","no_means":"needs work"}),
+        json!({"function":"filter","question":"Ready?","yes_means":"safe to proceed","no_means":"needs work"}),
+        json!({"function":"choose","question":"Route?","choices":[{"name":"now","description":"safe to proceed"},"later"]}),
+        json!({"function":"tag","question":"Flags?","labels":[{"name":"now","description":"safe to proceed"},"later"]}),
         json!({"function":"score","question":"Readiness?","levels":["low",{"name":"high","description":"safe to proceed"}]}),
     ] {
         use thinkthen::questions::{AnswerOption, Choose, Decide, Filter, Score, Tag};

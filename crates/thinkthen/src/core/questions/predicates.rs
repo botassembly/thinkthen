@@ -62,7 +62,9 @@ pub(crate) struct DecideWire {
     yes: Option<String>,
     #[serde(default, rename = "no_means", skip_serializing_if = "Option::is_none")]
     no: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
+    // The default is left unwritten, so the schema names it here.
+    #[schemars(extend("default" = Threshold::default()))]
     #[serde(deserialize_with = "crate::core::diagnostic::threshold")]
     threshold: ThresholdInput,
     #[serde(
@@ -160,7 +162,9 @@ pub(crate) struct FilterWire {
     yes: Option<String>,
     #[serde(default, rename = "no_means", skip_serializing_if = "Option::is_none")]
     no: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
+    // The default is left unwritten, so the schema names it here.
+    #[schemars(extend("default" = Threshold::default()))]
     #[serde(deserialize_with = "crate::core::diagnostic::threshold")]
     #[schemars(with = "Cut")]
     threshold: ThresholdInput,
@@ -179,7 +183,9 @@ impl TryFrom<FilterWire> for Filter {
         question.inner.yes = value.yes;
         question.inner.no = value.no;
         question.field = admit_field(value.field)?;
-        question.inner.threshold = value.threshold.admit()?.filter_cut()?.into();
+        let threshold = value.threshold.admit()?;
+        threshold.filter_cut()?;
+        question.inner.threshold = threshold;
         Ok(question)
     }
 }
@@ -240,7 +246,9 @@ pub(crate) struct FindWire {
     #[serde(deserialize_with = "crate::core::diagnostic::question")]
     question: String,
     #[schemars(with = "Cut")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
+    // The default is left unwritten, so the schema names it here.
+    #[schemars(extend("default" = Threshold::default()))]
     #[serde(deserialize_with = "crate::core::diagnostic::threshold")]
     threshold: ThresholdInput,
     #[serde(

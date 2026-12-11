@@ -185,6 +185,7 @@ impl Allowed {
     }
 
     /// The most bytes a request may hold, so a reader can stop one byte past it.
+    #[cfg(feature = "command")]
     pub(crate) const fn request_bytes(&self) -> usize {
         self.request_bytes
     }

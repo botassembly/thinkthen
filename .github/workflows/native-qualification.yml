@@ -144,6 +144,11 @@ jobs:
         # The previous preparation took 22m22 of this job's 180m budget.
         # The gate bounds each stage at one hour; landing gates on a local Mac took 630 to 1690 s.
         timeout-minutes: 150
+        # Stage limits are the Mac build machine's. The hosted runner is slower: hosted run 2
+        # (48718103876) timed out python-gate past 400 s and crate-package-test past 120 s,
+        # which run 1 passed in 222 s and 97 s; its whole gate took 57 minutes.
+        env:
+          THINKTHEN_GATE_LIMIT_SCALE: '3'
         run: scripts/interface-source-gate --release
 
       - name: Report every qualification failure

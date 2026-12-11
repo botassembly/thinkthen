@@ -119,7 +119,9 @@ pub(crate) struct ChooseWire {
     #[schemars(with = "Vec<AnswerOption>")]
     choices: Vec<OptionWire>,
     #[schemars(with = "Cut")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
+    // The default is left unwritten, so the schema names it here.
+    #[schemars(extend("default" = Threshold::default()))]
     #[serde(deserialize_with = "crate::core::diagnostic::threshold")]
     threshold: ThresholdInput,
     #[serde(
@@ -276,7 +278,9 @@ pub(crate) struct TagWire {
     #[schemars(with = "Vec<AnswerOption>")]
     labels: Vec<OptionWire>,
     #[schemars(with = "Cut")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
+    // The default is left unwritten, so the schema names it here.
+    #[schemars(extend("default" = Threshold::default()))]
     #[serde(deserialize_with = "crate::core::diagnostic::threshold")]
     threshold: ThresholdInput,
     #[serde(
@@ -513,7 +517,9 @@ pub(crate) struct RecognizeWire {
     #[serde(deserialize_with = "crate::core::diagnostic::kinds")]
     kinds: Vec<String>,
     #[schemars(with = "Cut")]
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
+    // The default is left unwritten, so the schema names it here.
+    #[schemars(extend("default" = Threshold::default()))]
     #[serde(deserialize_with = "crate::core::diagnostic::threshold")]
     threshold: ThresholdInput,
     #[serde(

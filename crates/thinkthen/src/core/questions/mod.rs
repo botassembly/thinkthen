@@ -268,6 +268,50 @@ impl From<Annotate> for Question {
         Self::Annotate(value)
     }
 }
+// A question's identity reads the threshold it applies, whether the caller set it or
+// left the default unwritten, so leaving it out changes no identity.
+macro_rules! apply_threshold {
+    ($value:expr) => {
+        $value.inner.threshold = $value.inner.threshold.applied()
+    };
+}
+impl AnnotatableQuestion {
+    pub(crate) fn apply_threshold(&mut self) {
+        match self {
+            Self::Decide(value) => apply_threshold!(value),
+            Self::Choose(value) => apply_threshold!(value),
+            Self::Tag(value) => apply_threshold!(value),
+            Self::Find(value) => apply_threshold!(value),
+            Self::Recognize(value) => apply_threshold!(value),
+            Self::Relate(value) => apply_threshold!(value),
+            Self::Score(_) => {}
+        }
+    }
+    /// This question with its threshold written out, as its identity reads it.
+    pub(crate) fn applied(&self) -> Self {
+        let mut question = self.clone();
+        question.apply_threshold();
+        question
+    }
+}
+impl Question {
+    /// This question with its threshold written out, as its identity reads it.
+    pub(crate) fn applied(&self) -> Self {
+        let mut question = self.clone();
+        match &mut question {
+            Self::Decide(value) => apply_threshold!(value),
+            Self::Filter(value) => apply_threshold!(value),
+            Self::Choose(value) => apply_threshold!(value),
+            Self::Tag(value) => apply_threshold!(value),
+            Self::Find(value) => apply_threshold!(value),
+            Self::Recognize(value) => apply_threshold!(value),
+            Self::Relate(value) => apply_threshold!(value),
+            Self::Score(_) | Self::Rank(_) => {}
+            Self::Annotate(value) => value.apply_thresholds(),
+        }
+        question
+    }
+}
 impl Question {
     /// Parse and semantically admit a canonical question once.
     /// # Errors

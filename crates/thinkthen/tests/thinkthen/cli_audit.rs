@@ -599,6 +599,37 @@ fn side_questions_fit_log_odds_and_keep_only_a_held_out_gain() {
                 decided["source"]["question_identity"], identity,
                 "{decided}"
             );
+            // The rule's identity reads the threshold its questions apply, so writing
+            // the default 0.5 out leaves it unchanged.
+            let mut written = served.clone();
+            for question in written["question"]["questions"]
+                .as_object_mut()
+                .unwrap()
+                .values_mut()
+            {
+                assert_eq!(question.get("threshold"), None, "{question}");
+                question["threshold"] = json!(0.5);
+            }
+            let request = json!({"operation": "ask", "rule": written, "records": ["ready"]});
+            let mut call = thinkthen::call(
+                &request.to_string(),
+                || {
+                    Settings::default()
+                        .with_backend(BackendName::Stub)
+                        .engine(|_| None)
+                },
+                thinkthen::Language::Rust,
+                OffsetUnit::Utf8,
+            )
+            .unwrap();
+            call.end_input();
+            let thinkthen::Step::Result(again) = call.next_step().unwrap() else {
+                panic!("the rule answers the record");
+            };
+            assert_eq!(
+                again["source"]["question_identity"], decided["source"]["question_identity"],
+                "{again}"
+            );
 
             // An older rule without a feature form still scores centered probabilities.
             let prior_rule_path = path("prior-rule.json");

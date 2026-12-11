@@ -273,6 +273,7 @@ fn typed_form_entry_projection_keeps_native_and_saved_coordinates_distinct() {
     assert_eq!(line, loaded);
 }
 
+#[cfg(feature = "stream")]
 #[test]
 fn kept_stream_preserves_kept_order_and_one_terminal_failure() {
     use futures::StreamExt;

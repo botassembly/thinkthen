@@ -10,7 +10,7 @@ pub(super) const RULE_VERSION: u32 = 1;
 const MIN_PROBABILITY: f64 = 0.0001;
 
 /// A fitted logistic rule tied to one annotate question, backend and model.
-#[derive(Debug, Serialize, Deserialize, schemars::JsonSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SideRule {
     pub(super) version: u32,
@@ -150,8 +150,13 @@ impl SideRule {
     }
 
     /// A stable identity for this exact rule, used as its rows' question identity.
+    /// Like a question's identity, it reads the threshold each question applies.
     fn identity(&self) -> Result<String, Error> {
-        crate::contract_driver::hash_identity(&("thinkthen.side-rule/1", self))
+        let rule = Self {
+            question: self.question.as_ref().map(Question::applied),
+            ..self.clone()
+        };
+        crate::contract_driver::hash_identity(&("thinkthen.side-rule/1", rule))
     }
 
     fn combine(&self, form: Option<&Annotations>) -> Result<Option<(bool, Probability)>, Error> {

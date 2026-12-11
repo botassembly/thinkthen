@@ -180,8 +180,13 @@ impl ChoiceRule {
         Ok(self)
     }
 
+    /// Like a question's identity, it reads the threshold each question applies.
     fn identity(&self) -> Result<String, Error> {
-        contract_driver::hash_identity(&("thinkthen.choice-rule/1", self))
+        let rule = Self {
+            question: self.question.applied(),
+            ..self.clone()
+        };
+        contract_driver::hash_identity(&("thinkthen.choice-rule/1", rule))
     }
 
     fn choose(&self, row: AnyRow) -> Result<Row<Choose>, Error> {
