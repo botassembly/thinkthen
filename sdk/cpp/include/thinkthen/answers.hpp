@@ -3,6 +3,7 @@
 #include <thinkthen/questions.hpp>
 #include <thinkthen/settings.hpp>
 #include <map>
+#include <mutex>
 #include <functional>
 #include <cmath>
 #include <variant>
@@ -373,6 +374,8 @@ struct annotations::implementation {
     template<class Q> struct entry final : erased { row<Q> value; explicit entry(row<Q> item) : value(std::move(item)) {} };
     std::shared_ptr<detail::native_row> parent;
     detail::row_metadata metadata;
+    // Entries are read on demand; const reads from several threads share the cache under this lock.
+    mutable std::mutex lock;
     mutable std::map<std::pair<std::string, std::type_index>, std::unique_ptr<erased>> cache;
 };
 inline annotations::annotations(std::shared_ptr<detail::native_row> native, detail::row_metadata metadata)
@@ -382,6 +385,7 @@ inline annotations::annotations(std::shared_ptr<detail::native_row> native, deta
 template<class Q> requires (Q::kind != function::filter && Q::kind != function::rank && Q::kind != function::annotate)
 const row<Q>& annotations::get(std::string_view name) const {
     auto key = std::make_pair(std::string(name), std::type_index(typeid(Q)));
+    const std::lock_guard guard(values_->lock);
     auto found = values_->cache.find(key);
     if (found == values_->cache.end()) {
         detail::native_row child;

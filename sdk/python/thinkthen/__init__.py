@@ -35,6 +35,7 @@ from ._questions import (
 )
 from ._runtime import Cancel as Cancel, describe as describe
 from ._streams import (
+    AsyncCallStream as AsyncCallStream,
     AsyncKeptStream as AsyncKeptStream,
     AsyncRowStream as AsyncRowStream,
     CallStream as CallStream,
@@ -633,6 +634,7 @@ __all__ = [
     "AnnotateRow",
     "AnnotationQuestion",
     "AnnotationQuestions",
+    "AsyncCallStream",
     "AsyncClient",
     "AsyncKeptStream",
     "AsyncRowStream",

@@ -28,10 +28,23 @@ static void rejected(int result, int32_t code, thinkthen_error *error) {
 
 /* A SQL row stays readable through the row readers after its call is freed. This checks
  * SQL output ownership, not the canonical suite's per-function semantics. */
-static void projected(thinkthen_client *client, const char *request, int annotation) {
+static void projected(thinkthen_client *client, const char *toolbox_json, int annotation) {
     thinkthen_sql_call *call = NULL;
     thinkthen_error error = {.struct_size = sizeof error};
-    assert(thinkthen_sql_call_open_json(client, BYTES(request), &call, &error) == THINKTHEN_OK);
+    thinkthen_toolbox *toolbox = NULL;
+    thinkthen_question *question = NULL;
+    assert(thinkthen_toolbox_from_json(BYTES(toolbox_json), &toolbox, &error) == THINKTHEN_OK);
+    assert(thinkthen_toolbox_select(toolbox, BYTES("q"), &question, &error) == THINKTHEN_OK);
+    thinkthen_toolbox_free(toolbox);
+    if (annotation) {
+        /* A toolbox holds plain questions; annotate asks one of them under its name. */
+        thinkthen_question *child = question;
+        assert(thinkthen_question_new(THINKTHEN_FUNCTION_ANNOTATE, NULL, 0, &question, &error) == THINKTHEN_OK);
+        assert(thinkthen_question_add_entry(question, BYTES("named"), child, &error) == THINKTHEN_OK);
+        thinkthen_question_free(child);
+    }
+    assert(thinkthen_sql_call_open_question(client, question, NULL, &call, &error) == THINKTHEN_OK);
+    thinkthen_question_free(question);
     thinkthen_row retained = {.struct_size = sizeof retained};
     int supplied = 0, rows = 0, result;
     do {
@@ -80,8 +93,8 @@ int main(int argc, char **argv) {
     assert(client == NULL);
     assert(thinkthen_sql_client_open(BYTES(settings), &client, &error) == THINKTHEN_OK);
     if (argc == 1) {
-        projected(client, "{\"question\":{\"function\":\"choose\",\"question\":\"Which?\",\"choices\":[\"first\",\"second\"]}}", 0);
-        projected(client, "{\"question\":{\"function\":\"annotate\",\"questions\":{\"named\":{\"function\":\"decide\",\"question\":\"Ready?\"}}}}", 1);
+        projected(client, "{\"entries\":{\"q\":{\"question\":{\"function\":\"choose\",\"question\":\"Which?\",\"choices\":[\"first\",\"second\"]}}}}", 0);
+        projected(client, "{\"entries\":{\"q\":{\"question\":{\"function\":\"decide\",\"question\":\"Ready?\"}}}}", 1);
     }
     rejected(thinkthen_sql_call_open_json(client, BYTES(" {bad"), &call, &error), THINKTHEN_CODE_USAGE_QUESTION, &error);
     assert(call == NULL);

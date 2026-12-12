@@ -2,7 +2,12 @@
 //! in its own JSON type, and passes its SQL arguments here to build the question.
 use super::QuestionBuilder;
 use crate::{Code, Error};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, value::RawValue};
+use std::borrow::Cow;
+
+/// A span as the library writes it, and as SQL does, since `end` is a SQL keyword.
+const SPAN: [&str; 2] = ["start", "end"];
+const SQL_SPAN: [&str; 2] = ["start_offset", "end_offset"];
 
 /// One finished SQL value. A list or object is JSON text whose spans already say
 /// `start_offset` and `end_offset`, since `end` is a SQL keyword.
@@ -38,42 +43,122 @@ pub const SQL_COLUMNS: [&str; 11] = [
     "id_json",
 ];
 
-/// Spell a value as every SQL surface's types do, everywhere in it: an object with integer
-/// `start` and `end` says `start_offset` and `end_offset`; a relation always has `either`,
-/// false unless it holds both ways; and a source always has `name`, null when the question
-/// has none. A database then casts the JSON to its own types field by field.
-pub fn sql_rename(value: &mut Value) {
+/// Spell every span in a value as SQL does: an object with integer `start` and `end` says
+/// `start_offset` and `end_offset`, since `end` is a SQL keyword. A general request's results
+/// change in no other way, so they are the general call's JSON.
+pub fn sql_spans(value: &mut Value) {
+    rename(value, false);
+}
+
+/// Spell a value as every SQL surface's types do, everywhere in it: its spans as
+/// [`sql_spans`] does; a relation always has `either`, false unless it holds both ways; and a
+/// source always has `name`, null when the question has none. A database then casts the JSON
+/// to its own types field by field.
+fn rename(value: &mut Value, typed: bool) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(sql_rename),
+        Value::Array(items) => items.iter_mut().for_each(|item| rename(item, typed)),
         Value::Object(fields) => {
-            if ["source", "target", "relation"]
-                .iter()
-                .all(|key| fields.contains_key(*key))
+            if typed
+                && ["source", "target", "relation"]
+                    .iter()
+                    .all(|key| fields.contains_key(*key))
             {
                 fields.entry("either").or_insert(Value::Bool(false));
             }
-            if fields.contains_key("question_identity") {
+            if typed && fields.contains_key("question_identity") {
                 fields.entry("name").or_insert(Value::Null);
             }
-            let span = fields.get("start").is_some_and(Value::is_u64)
-                && fields.get("end").is_some_and(Value::is_u64);
-            if span {
-                let start = fields.remove("start");
-                let end = fields.remove("end");
-                fields.extend(
-                    [("start_offset", start), ("end_offset", end)]
-                        .into_iter()
-                        .filter_map(|(key, value)| value.map(|value| (key.to_owned(), value))),
-                );
-            }
-            fields.values_mut().for_each(sql_rename);
+            respan(fields, SPAN, SQL_SPAN);
+            fields.values_mut().for_each(|item| rename(item, typed));
         }
         _ => {}
     }
 }
 
+/// Spell an object's span the other way, from `from` to `to`, when both its `from` fields
+/// are integers and it has no `to` field; says whether it did.
+fn respan(fields: &mut Map<String, Value>, from: [&str; 2], to: [&str; 2]) -> bool {
+    let span = from
+        .iter()
+        .all(|key| fields.get(*key).is_some_and(Value::is_u64))
+        && !to.iter().any(|key| fields.contains_key(*key));
+    if span {
+        for (old, new) in from.into_iter().zip(to) {
+            if let Some(value) = fields.remove(old) {
+                fields.insert(new.to_owned(), value);
+            }
+        }
+    }
+    span
+}
+
+/// Read every span in a value as the library writes it; says whether one was renamed.
+fn unspan(value: &mut Value) -> bool {
+    // Every item is read, so no renaming stops at the first.
+    let mut renamed = false;
+    match value {
+        Value::Array(items) => {
+            for item in items {
+                renamed |= unspan(item);
+            }
+        }
+        Value::Object(fields) => {
+            renamed = respan(fields, SQL_SPAN, SPAN);
+            for item in fields.values_mut() {
+                renamed |= unspan(item);
+            }
+        }
+        _ => {}
+    }
+    renamed
+}
+
+/// Read a general request as SQL writes one, the other way from [`sql_spans`]: in a member
+/// that brings results back, as rows to `run` and `audit`, labels to `audit` and `diff`,
+/// saved runs to `diff` and answers to `labels`, a span saying `start_offset` and
+/// `end_offset` is read as `start` and `end`. Every other member, such as the question and
+/// the records, is read as written; the request `admit` checks is read as this one is, so it
+/// is admitted as opening it would be. A request that is not a JSON object, repeats a member,
+/// or has no such span, comes back unchanged, for the general call to read or refuse.
+#[must_use]
+pub fn sql_request(request: &str) -> Cow<'_, str> {
+    const RESULTS: [&str; 5] = ["rows", "key", "left", "right", "answers"];
+    if !request.contains(SQL_SPAN[0]) {
+        return Cow::Borrowed(request);
+    }
+    let Ok(crate::operation::Members(mut members)) =
+        serde_json::from_str::<crate::operation::Members>(request)
+    else {
+        return Cow::Borrowed(request);
+    };
+    let mut changed = false;
+    for (name, raw) in &mut members {
+        let respelled = if name.as_str() == "request" {
+            match sql_request(raw.get()) {
+                Cow::Owned(respelled) => Some(respelled),
+                Cow::Borrowed(_) => None,
+            }
+        } else if RESULTS.contains(&name.as_str()) {
+            serde_json::from_str::<Value>(raw.get())
+                .ok()
+                .and_then(|mut value| unspan(&mut value).then(|| value.to_string()))
+        } else {
+            None
+        };
+        if let Some(Ok(respelled)) = respelled.map(RawValue::from_string) {
+            *raw = respelled;
+            changed = true;
+        }
+    }
+    if changed {
+        Cow::Owned(crate::operation::rejoin(&members))
+    } else {
+        Cow::Borrowed(request)
+    }
+}
+
 fn json(mut value: Value) -> SqlCell {
-    sql_rename(&mut value);
+    rename(&mut value, true);
     SqlCell::Json(value.to_string())
 }
 
@@ -174,16 +259,12 @@ pub fn sql_general_call_error() -> Error {
 }
 
 /// The error for reading a database call that asks one question as a general request's
-/// results: its request named no operation, which the general call refuses in these words.
+/// results.
 #[must_use]
 pub fn sql_question_call_error() -> Error {
-    Error::new(
-        crate::ErrorKind::Question,
-        crate::core::diagnostic::requirement(
-            "operation",
-            "an operation name",
-            "no operation member",
-        ),
+    Error::from_contract(
+        Code::UsageFunction,
+        "this database call asks a question; read its rows with thinkthen_sql_call_poll",
     )
 }
 

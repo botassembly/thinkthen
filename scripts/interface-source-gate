@@ -99,7 +99,7 @@ stage_limit() {
         # Compiles the shared library when the Rust set did not run; not yet measured.
         native-build|fixture-engine) echo 600 ;;
         # The first compiles of an empty build folder: on the Mac under Relay's runner the
-        # schema check passed its 120 seconds and clippy took 114 (m5:19, ticket 0953).
+        # schema check passed its 120 seconds and clippy took 114 (ticket 0953).
         contract-schema-check|rust-clippy) echo 360 ;;
         python-gate) echo 400 ;;
         go-gate|csharp-gate|typescript-gate|c-sdk-gate|zig-gate) echo 600 ;;

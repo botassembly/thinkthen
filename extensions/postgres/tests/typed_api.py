@@ -236,6 +236,19 @@ def admission():
                 diagnostic(case, error.diag.message_detail, error.diag.message_primary, expected)
             else:
                 raise AssertionError(('admission succeeded', case['name']))
+    # A backend the server's configuration file names is chosen with SET, as in SQLite.
+    with tempfile.TemporaryDirectory(prefix='thinkthen-pg-config-') as scratch:
+        owned = Path(scratch) / 'owned.json'
+        owned.write_text(json.dumps({'backends': {'owned': {'format': 'openai', 'address': 'http://127.0.0.1:9/v1',
+                                                            'model': 'owned-model', 'key_variable': 'OWNED_SERVICE_KEY'}}}))
+        environment = {**child_environment(), 'THINKTHEN_SQL_CONFIG': str(owned), 'OWNED_SERVICE_KEY': 'synthetic-owned'}
+        describe = (json.dumps({'operation': 'describe'}),)
+        with server(environment) as database:
+            query(database, "SET thinkthen.allowed_backends = 'owned:*'")
+            query(database, "SET thinkthen.backend = 'owned'")
+            assert len(query(database, 'SELECT result FROM thinkthen.call(%s)', describe)) == 1
+            query(database, "SET thinkthen.backend = 'unregistered'")
+            failure(database, 'SELECT result FROM thinkthen.call(%s)', '22023', parameters=describe)
 
 
 def native():

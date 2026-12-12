@@ -84,6 +84,13 @@ public final class GeneralClient implements AutoCloseable {
     /** The client's usage as JSON; after close, its usage when it closed. */
     public String usage() {
         synchronized (this) {
+            // A close in progress keeps the usage once its calls stop; wait for it. The wait is
+            // short, so an interrupt is kept for the caller rather than cutting it off.
+            boolean interrupted = false;
+            while (closed && handle.address() != 0) {
+                try { wait(); } catch (InterruptedException interruption) { interrupted = true; }
+            }
+            if (interrupted) Thread.currentThread().interrupt();
             if (closed) {
                 if (finalUsage == null) throw layerError("usage.closed", language);
                 return finalUsage;
@@ -144,7 +151,10 @@ public final class GeneralClient implements AutoCloseable {
                 try { Native.functions().clientFree().invokeExact(handle); }
                 catch (RuntimeException | Error error) { throw error; }
                 catch (Throwable error) { throw new AssertionError(error); }
-                handle = MemorySegment.NULL;
+                finally {
+                    handle = MemorySegment.NULL;
+                    notifyAll();
+                }
             }
         }
     }

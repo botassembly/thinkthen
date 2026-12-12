@@ -16,7 +16,7 @@ import sys
 import tempfile
 
 from csharp_dependencies import package_id
-from release_registry_check import runtime_environment, legacy_jvm_consumer, java_arguments
+from release_registry_check import runtime_environment, jvm_consumer, java_arguments
 from release_workflow import ROOT, version
 
 SITES = ('pypi', 'npm', 'rubygems', 'nuget', 'maven', 'crates', 'go', 'swift', 'r', 'homebrew', 'installer')
@@ -94,7 +94,7 @@ def check(site, scratch, fixture, case, source=ROOT):
         run('dotnet', scratch / 'bin/Consumer.dll', fixture, '--stub-only', **options)
     elif site == 'maven':
         consumer = scratch / 'consumer'
-        pom = legacy_jvm_consumer(consumer)
+        pom = jvm_consumer(consumer)
         settings = scratch / 'settings.xml'
         settings.write_text('<settings><mirrors><mirror><id>central</id><mirrorOf>*</mirrorOf><url>https://repo.maven.apache.org/maven2</url></mirror></mirrors></settings>')
         classpath = scratch / 'classpath'

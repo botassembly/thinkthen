@@ -75,7 +75,7 @@ The same ten functions, in your code or your database:
 
 The [C and C++ guide index](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/c-cpp.md) links to each native guide. The [shared SQL guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/sql.md) explains the rules the databases share.
 
-The [command guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/bash.md) shows the ten functions and result handling, and [Where your text goes](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/service.md) covers keys and connection settings.
+The [command guide](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/bash.md) shows the ten functions and result handling, and [Configuration](https://thinkthen.dev/configuration/) covers keys and connection settings.
 
 ## Verify a download
 

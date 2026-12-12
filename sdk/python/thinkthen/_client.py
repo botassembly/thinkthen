@@ -217,13 +217,28 @@ class Client:
         Each result comes back as plain JSON values. ``records`` streams more
         records after any the request carries.
         """
+        return self._call(request, records)
+
+    def _call(
+        self,
+        request: Mapping[str, object],
+        records: Iterable[Record] | AsyncIterable[Record] | None,
+        *,
+        asynchronous: bool = False,
+    ) -> CallStream:
         # Results are plain JSON, so a record is dropped once the call settles it.
         originals = Held()
-        inputs = None if records is None else source(records, originals)
         with self._lock:
-            native = call(request, self._engine(), inputs)
+            if asynchronous:
+                # An async read sends the records itself, as the call asks.
+                native = call(request, self._engine())
+            else:
+                inputs = None
+                if records is not None:
+                    inputs = source(cast(Iterable[Record], records), originals)
+                native = call(request, self._engine(), inputs)
             originals.follow(native)
-            stream = CallStream(native)
+            stream = CallStream(native, originals, records if asynchronous else None)
             self._active.add(stream)
         return stream
 
@@ -262,7 +277,9 @@ class Client:
             if name is not None:
                 request["name"] = name
         elif isinstance(question, _Question):
-            if question._function != function or given:
+            if question._function != function:
+                reject("usage.function")
+            if given:
                 reject("usage.question")
             request["question"] = json.loads(question._definition)
             request["name"] = name

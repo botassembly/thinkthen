@@ -1562,7 +1562,7 @@ fn operation_member(schema: &mut Value, operation: &str) {
 
 /// The members back as one object, each as written, so the operation's own
 /// admission still refuses a repeated member inside them.
-fn rejoin(fields: &[(String, Box<RawValue>)]) -> String {
+pub(crate) fn rejoin(fields: &[(String, Box<RawValue>)]) -> String {
     format!(
         "{{{}}}",
         fields
@@ -1576,7 +1576,7 @@ fn rejoin(fields: &[(String, Box<RawValue>)]) -> String {
 /// A request's top-level members in order, each kept as written. A repeated
 /// member is refused, as the operation's own admission refuses one inside it.
 #[derive(Debug)]
-struct Members(Fields);
+pub(crate) struct Members(pub(crate) Vec<(String, Box<RawValue>)>);
 
 impl<'de> serde::Deserialize<'de> for Members {
     fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {

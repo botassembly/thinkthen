@@ -55,6 +55,14 @@ impl SqlHandle {
 fn function_error() -> Error {
     layer::sql_general_call_error()
 }
+/// An output the caller lends, refusing NULL with usage.abi before anything is written.
+fn writable<T>(out: *mut T) -> Result<*mut T, Error> {
+    if out.is_null() {
+        Err(layer::abi_error())
+    } else {
+        Ok(out)
+    }
+}
 /// One finished SQL value from thinkthen_sql_row_cell, or one SQL argument's value for
 /// thinkthen_sql_question_from_arguments. kind is a THINKTHEN_SQL_* value kind and says which
 /// member holds the value; a list or an object is JSON text in text.
@@ -132,7 +140,10 @@ pub type InterruptProbe = Option<unsafe extern "C" fn(*mut c_void) -> u8>;
 /// Open a client for a database extension from settings JSON and the administrator's allowed
 /// backends and models.
 ///
-/// allowed is JSON, or empty for no limit. Returns THINKTHEN_OK with *out set, or a negative
+/// allowed lists the backend:model pairs the administrator allows, separated by commas; a model
+/// of * allows every model of that backend. An empty list allows nothing, and NULL with
+/// allowed_len 0 allows only the default backend and its default model.
+/// Returns THINKTHEN_OK with *out set, or a negative
 /// code with *out set to NULL: -THINKTHEN_CODE_USAGE_SQL_POLICY for a policy that is not valid,
 /// -THINKTHEN_CODE_USAGE_SQL_SELECTION when it does not allow the chosen backend and model,
 /// another usage code for settings that are not valid, or -THINKTHEN_CODE_USAGE_ABI when the
@@ -160,7 +171,7 @@ pub unsafe extern "C" fn thinkthen_sql_client_open_with_policy(
     // SAFETY: caller lends counted inputs and exclusive supported outputs.
     unsafe {
         operation(error, || {
-            out.write(ptr::null_mut());
+            writable(out)?.write(ptr::null_mut());
             let policy = if allowed.is_null() && allowed_len == 0 {
                 None
             } else {
@@ -200,7 +211,7 @@ pub unsafe extern "C" fn thinkthen_sql_client_open(
     // SAFETY: caller lends counted inputs and exclusive supported outputs.
     unsafe {
         operation(error, || {
-            out.write(ptr::null_mut());
+            writable(out)?.write(ptr::null_mut());
             let engine = crate::engine(layer::sql_settings(text(settings, len)?)?)?;
             out.write(Box::into_raw(Box::new(ClientHandle::sql(engine))));
             Ok(THINKTHEN_OK)
@@ -230,7 +241,7 @@ pub unsafe extern "C" fn thinkthen_sql_call_open_question(
     // SAFETY: caller retains all handles and grants exclusive outputs.
     unsafe {
         operation(error, || {
-            out.write(ptr::null_mut());
+            writable(out)?.write(ptr::null_mut());
             let request = named_request(question, name)?;
             out.write(Box::into_raw(Box::new(SqlHandle::new(
                 Driven::Ask(Box::new(SqlCall::open(&live(client)?.0, &request)?)),
@@ -243,13 +254,14 @@ pub unsafe extern "C" fn thinkthen_sql_call_open_question(
 }
 /// Open a database call from request JSON, for a database's general table function.
 ///
-/// A request with an "operation" is what thinkthen_general_open takes, and the client's limits
-/// apply: a request that reads or writes a file, starts a program, or asks another backend
-/// fails with -THINKTHEN_CODE_USAGE_NOT_ALLOWED before it acts. Read its results with
-/// thinkthen_sql_call_poll_json. A request without one asks its question, and its rows are
-/// read with thinkthen_sql_call_poll only: a general table function asks a question with the
-/// "ask" operation, as every language does. Returns THINKTHEN_OK with *out set, or a negative
-/// code with *out set to NULL: a usage code for a request that is not valid, or
+/// The request is what thinkthen_general_open takes, and the client's limits apply: a request
+/// that reads or writes a file, starts a program, or asks another backend fails with
+/// -THINKTHEN_CODE_USAGE_NOT_ALLOWED before it acts. Read its results with
+/// thinkthen_sql_call_poll_json. A general table function asks a question with the "ask"
+/// operation, as every language does. Rows, labels and saved runs the request brings back may
+/// spell spans start_offset and end_offset, as those results say them in SQL. Returns
+/// THINKTHEN_OK with *out set, or a negative code
+/// with *out set to NULL: a usage code for a request that is not valid, or
 /// -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. Text positions count characters, as
 /// SQL does. The caller owns *out and frees it with thinkthen_sql_call_free; an old handle in
 /// *out is not freed.
@@ -270,27 +282,22 @@ pub unsafe extern "C" fn thinkthen_sql_call_open_json(
     // SAFETY: caller lends counted input and exclusive outputs.
     unsafe {
         operation(error, || {
-            out.write(ptr::null_mut());
-            let request = text(data, len)?;
-            let general = serde_json::from_str::<serde_json::Value>(request)
-                .is_ok_and(|value| value.get("operation").is_some());
-            let handle = if general {
-                let client = live(client)?;
-                let call = client.3.call(
-                    request,
+            writable(out)?.write(ptr::null_mut());
+            let client = live(client)?;
+            // A database's own results come back in as it wrote them, read within the limit.
+            let request = layer::sql_request(client.3.sized(text(data, len)?)?);
+            // A thread the call runs on, as a route or an audit does, counts for the client's
+            // usage and is joined when the client is freed.
+            let call = client
+                .3
+                .call(
+                    &request,
                     || Ok(client.0.clone()),
                     client.1,
                     thinkthen::OffsetUnit::CodePoints,
-                )?;
-                SqlHandle::new(Driven::General(call), crate::row::Domain::default(), 0)
-            } else {
-                let request = thinkthen::Request::from_json(request)?;
-                SqlHandle::new(
-                    Driven::Ask(Box::new(SqlCall::open(&live(client)?.0, &request)?)),
-                    crate::row::Domain::from_question(request.question()),
-                    request.records().len() as u64,
-                )
-            };
+                )?
+                .count_for(&client.0);
+            let handle = SqlHandle::new(Driven::General(call), crate::row::Domain::default(), 0);
             out.write(Box::into_raw(Box::new(handle)));
             Ok(THINKTHEN_OK)
         })
@@ -300,12 +307,12 @@ pub unsafe extern "C" fn thinkthen_sql_call_open_json(
 ///
 /// Waits at most timeout_ms, calling interrupted(context) around the wait; when it returns
 /// nonzero the call stops with -THINKTHEN_CODE_LOCAL_CANCELLED. Returns THINKTHEN_OK with one
-/// result's JSON in *out, its spans already saying start_offset and end_offset;
-/// THINKTHEN_NEEDS_INPUT when the request waits for records, which a database answers with
-/// thinkthen_sql_call_end_input; THINKTHEN_PENDING when the wait ends first; THINKTHEN_END;
-/// or a negative code for the call as a whole. -THINKTHEN_CODE_USAGE_QUESTION means the
-/// call's request named no operation, as the general call says of such a request in every
-/// language; its rows are read with thinkthen_sql_call_poll.
+/// result's JSON in *out, the general call's own with its spans saying start_offset and
+/// end_offset; THINKTHEN_NEEDS_INPUT when the request waits for records, which a database
+/// answers with thinkthen_sql_call_end_input; THINKTHEN_PENDING when the wait ends first;
+/// THINKTHEN_END; or a negative code for the call as a whole. -THINKTHEN_CODE_USAGE_FUNCTION
+/// means the call asks a question, from thinkthen_sql_call_open_question; its rows are read
+/// with thinkthen_sql_call_poll.
 /// # Safety
 /// One database thread drives call. interrupted is NULL or a function that returns without
 /// throwing, unwinding, long-jumping or calling back into this library. out is writable and
@@ -325,7 +332,7 @@ pub unsafe extern "C" fn thinkthen_sql_call_poll_json(
     // SAFETY: the caller grants exclusive outputs and a live call.
     unsafe {
         operation(error, || {
-            out.write(Buffer::default());
+            writable(out)?.write(Buffer::default());
             let handle = live_mut(call)?;
             let refuse_zero = handle.refuse_zero;
             let probe = || interrupted.is_some_and(|probe| probe(context) != 0);
@@ -336,16 +343,20 @@ pub unsafe extern "C" fn thinkthen_sql_call_poll_json(
             if probe() {
                 call.cancel();
             }
-            let step = call.next_step_within(Duration::from_millis(u64::from(timeout_ms)))?;
+            let mut step = call.next_step_within(Duration::from_millis(u64::from(timeout_ms)));
             if probe() {
+                // What the wait returned is not handed over: the call stops as cancelled.
                 call.cancel();
+                if step.is_ok() {
+                    step = call.next_step_within(Duration::ZERO);
+                }
             }
-            match step {
+            match step? {
                 Some(Step::Result(mut value)) => {
                     if refuse_zero {
                         layer::sql_postgres_result(&mut value)?;
                     }
-                    layer::sql_rename(&mut value);
+                    layer::sql_spans(&mut value);
                     out.write(Buffer::new(value.to_string()));
                     Ok(THINKTHEN_OK)
                 }
@@ -462,6 +473,8 @@ unsafe fn send(
             let refuse_zero = handle.refuse_zero;
             let records = if count == 0 {
                 &[]
+            } else if records.is_null() {
+                return Err(layer::abi_error());
             } else {
                 std::slice::from_raw_parts(records, count)
             };
@@ -710,7 +723,7 @@ pub unsafe extern "C" fn thinkthen_sql_row_cell(
     // SAFETY: the caller lends a live row and an exclusive output.
     unsafe {
         operation(error, || {
-            out.write(cell(&layer::SqlCell::Null));
+            writable(out)?.write(cell(&layer::SqlCell::Null));
             let data = crate::row::data(row)?;
             let cells = match data.sql_cells.get() {
                 Some(cells) => cells,
@@ -817,7 +830,7 @@ pub unsafe extern "C" fn thinkthen_sql_question_from_arguments(
     // SAFETY: the caller lends counted arguments and an exclusive output.
     unsafe {
         operation(error, || {
-            out.write(ptr::null_mut());
+            writable(out)?.write(ptr::null_mut());
             let function =
                 thinkthen::FunctionName::from_abi(function).ok_or_else(layer::abi_error)?;
             let builder = layer::sql_question_arguments(function, &named(arguments, count)?)?;
@@ -886,7 +899,7 @@ pub unsafe extern "C" fn thinkthen_sql_settings_from_arguments(
     // SAFETY: the caller lends counted arguments and an exclusive output.
     unsafe {
         operation(error, || {
-            out.write(Buffer::default());
+            writable(out)?.write(Buffer::default());
             let settings = layer::sql_settings_arguments(&named(arguments, count)?)?;
             out.write(Buffer::new(settings));
             Ok(THINKTHEN_OK)

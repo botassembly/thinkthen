@@ -200,16 +200,17 @@ try {
     if ($LASTEXITCODE -ne 0 -or $reported -isnot [string] -or $reported -cnotmatch ('^thinkthen ' + [regex]::Escape($requested) + '(?: \([^\r\n]*\))?$')) { throw 'Staged command reports another version or did not run.' }
     $oldHash = ''
     if (Test-Path -LiteralPath $installed) { $oldHash = (Get-FileHash -LiteralPath $installed -Algorithm SHA256).Hash.ToLowerInvariant() }
-    $record = [ordered] @{ schema_version = 1; state = 'pending'; executable_path = $installed; version = $requested; old_sha256 = $oldHash; new_sha256 = (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash.ToLowerInvariant() }
-    $receiptStage = Join-Path $directory ('.thinkthen-receipt-' + [guid]::NewGuid())
-    $record | ConvertTo-Json | Set-Content -LiteralPath $receiptStage -Encoding UTF8
-    Move-Item -LiteralPath $receiptStage -Destination $receipt -Force
-    Move-Item -LiteralPath $stage -Destination $installed -Force
+    # The pending receipt keeps the earlier PATH change, so an interrupted swap can still undo it.
     $pathChanges = @()
     if ($previous -and $previous.PSObject.Properties['path_changes'] -and
         @($previous.path_changes) -contains 'HKCU\Environment\Path') {
         $pathChanges = @('HKCU\Environment\Path')
     }
+    $record = [ordered] @{ schema_version = 1; state = 'pending'; executable_path = $installed; version = $requested; old_sha256 = $oldHash; new_sha256 = (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash.ToLowerInvariant(); path_changes = @($pathChanges) }
+    $receiptStage = Join-Path $directory ('.thinkthen-receipt-' + [guid]::NewGuid())
+    $record | ConvertTo-Json | Set-Content -LiteralPath $receiptStage -Encoding UTF8
+    Move-Item -LiteralPath $receiptStage -Destination $receipt -Force
+    Move-Item -LiteralPath $stage -Destination $installed -Force
     if ($env:THINKTHEN_NO_MODIFY_PATH -ne '1') {
         if (Add-UserPath $directory) { $pathChanges = @('HKCU\Environment\Path') }
     }

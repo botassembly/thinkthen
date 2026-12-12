@@ -4,6 +4,7 @@
 
 // Feature: a newer engine error keeps its raw code and message.
 extern "C" const char* thinkthen_code_name(std::int32_t code) {
+    if (code == 998) return nullptr;
     return code == 999 ? "future.code" : "usage.abi";
 }
 extern "C" std::int32_t thinkthen_row_err_if_failed(const thinkthen_row*, thinkthen_error* out) {
@@ -30,4 +31,7 @@ int main() {
     assert(future.http_status() == 503);
     const nlohmann::json expected = {{"code", "future.code"}, {"message", "future failure"}, {"http_status", 503}};
     assert(nlohmann::json(future) == expected);
+    // A code even the library cannot name stays its number.
+    const thinkthen::error unnamed{static_cast<thinkthen::errc>(998), "unnamed failure"};
+    assert(nlohmann::json(unnamed) == nlohmann::json({{"code", 998}, {"message", "unnamed failure"}}));
 }

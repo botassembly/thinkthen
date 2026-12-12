@@ -10,7 +10,7 @@ import Example from '../../components/Example.astro';
 
 By default, ThinkThen sends each question and its text to a model service, which answers it and bills your account. You can choose the service and model in a local file, in environment variables, or in options on each command. The selected service reads its key from the environment.
 
-ThinkThen keeps no answer cache, so each run asks the service again. File operations keep recovery artifacts for completed answers. [Where your text goes](https://github.com/botassembly/thinkthen/blob/main/docs/surfaces/service.md#file-recovery) explains their defaults, contents and cleanup.
+ThinkThen keeps no answer cache, so each run asks the service again. File operations keep recovery artifacts for completed answers. [An interrupted file operation left completed answers](/reference/troubleshooting/#an-interrupted-file-operation-left-completed-answers) explains when they are kept, what they hold and how to export them.
 
 | What you have | What to set |
 |---|---|

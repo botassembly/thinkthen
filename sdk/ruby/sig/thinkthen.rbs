@@ -374,11 +374,17 @@ module ThinkThen
       | (String, Enumerable[untyped], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) { (find_result) -> void } -> nil
       | (FindQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) { (find_result) -> void } -> nil
     def recognize: (untyped, kinds: Array[String | Symbol], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> recognize_result
+      | (RecognizeQuestion, untyped, ?name: String?, ?cancel: Cancel?) -> recognize_result
     def recognize_each: (Enumerable[untyped], kinds: Array[String | Symbol], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> Rows[recognize_result]
+      | (RecognizeQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) -> Rows[recognize_result]
       | (Enumerable[untyped], kinds: Array[String | Symbol], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) { (recognize_result) -> void } -> nil
+      | (RecognizeQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) { (recognize_result) -> void } -> nil
     def relate: (untyped, rules: Array[RelationRule], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> relate_result
+      | (RelateQuestion, untyped, ?name: String?, ?cancel: Cancel?) -> relate_result
     def relate_each: (Enumerable[untyped], rules: Array[RelationRule], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> Rows[relate_result]
+      | (RelateQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) -> Rows[relate_result]
       | (Enumerable[untyped], rules: Array[RelationRule], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) { (relate_result) -> void } -> nil
+      | (RelateQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) { (relate_result) -> void } -> nil
     def annotate: (AnnotationQuestions | Toolbox | Hash[String | Symbol, annotation_question], untyped, ?field: field?, ?name: String?, ?cancel: Cancel?) -> annotate_result
       | (AnnotateQuestion, untyped, ?name: String?, ?cancel: Cancel?) -> annotate_result
     def annotate_each: (AnnotationQuestions | Toolbox | Hash[String | Symbol, annotation_question], Enumerable[untyped], ?field: field?, ?name: String?, ?cancel: Cancel?) -> Rows[annotate_result]
@@ -425,11 +431,17 @@ module ThinkThen
       | (String, Enumerable[untyped], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) { (find_result) -> void } -> nil
       | (FindQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) { (find_result) -> void } -> nil
   def self.recognize: (untyped, kinds: Array[String | Symbol], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> recognize_result
+      | (RecognizeQuestion, untyped, ?name: String?, ?cancel: Cancel?) -> recognize_result
   def self.recognize_each: (Enumerable[untyped], kinds: Array[String | Symbol], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> Rows[recognize_result]
+      | (RecognizeQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) -> Rows[recognize_result]
       | (Enumerable[untyped], kinds: Array[String | Symbol], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) { (recognize_result) -> void } -> nil
+      | (RecognizeQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) { (recognize_result) -> void } -> nil
   def self.relate: (untyped, rules: Array[RelationRule], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> relate_result
+      | (RelateQuestion, untyped, ?name: String?, ?cancel: Cancel?) -> relate_result
   def self.relate_each: (Enumerable[untyped], rules: Array[RelationRule], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) -> Rows[relate_result]
+      | (RelateQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) -> Rows[relate_result]
       | (Enumerable[untyped], rules: Array[RelationRule], ?threshold: Float?, ?field: field?, ?name: String?, ?cancel: Cancel?) { (relate_result) -> void } -> nil
+      | (RelateQuestion, Enumerable[untyped], ?name: String?, ?cancel: Cancel?) { (relate_result) -> void } -> nil
   def self.annotate: (AnnotationQuestions | Toolbox | Hash[String | Symbol, annotation_question], untyped, ?field: field?, ?name: String?, ?cancel: Cancel?) -> annotate_result
       | (AnnotateQuestion, untyped, ?name: String?, ?cancel: Cancel?) -> annotate_result
   def self.annotate_each: (AnnotationQuestions | Toolbox | Hash[String | Symbol, annotation_question], Enumerable[untyped], ?field: field?, ?name: String?, ?cancel: Cancel?) -> Rows[annotate_result]

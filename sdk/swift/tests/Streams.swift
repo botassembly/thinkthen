@@ -50,11 +50,32 @@ private struct HeldSource: AsyncSequence, Sendable {
   func makeAsyncIterator() -> AsyncIterator { AsyncIterator(source: self) }
 }
 
-// Feature: cancelling a stream while the caller's source holds, or dropping one unfinished,
-// stops its call without waiting for the source or for the dropping task.
-func heldInputCleanup(drop: Bool) async throws {
+/// Something only an async source holds, so its release shows the source was released.
+private final class SourceToken: Sendable {}
+private struct TokenSource: AsyncSequence, Sendable {
+  typealias Element = String
+  let token: SourceToken
+  struct AsyncIterator: AsyncIteratorProtocol {
+    mutating func next() async -> String? { nil }
+  }
+  func makeAsyncIterator() -> AsyncIterator { AsyncIterator() }
+}
+
+// Feature: cancelling a stream while the caller's source holds, or dropping one unfinished or
+// never read, stops its call and releases its source without waiting for the source or for the
+// dropping task.
+func heldInputCleanup(_ mode: String) async throws {
   let client = try Client(.init(backend: .stub, batch: 1))
-  if drop {
+  if mode == "unread" {
+    weak var released: SourceToken?
+    do {
+      let token = SourceToken()
+      released = token
+      let rows = client.decide("Ready?", records: TokenSource(token: token))
+      withExtendedLifetime(rows) {}
+    }
+    precondition(released == nil, "an unread async stream kept its source alive")
+  } else if mode == "drop" {
     var iterator: DecideRows<String>.AsyncIterator? =
       client.decide("Ready?", records: ["one", "two", "three"]).makeAsyncIterator()
     let first = try await iterator?.next()

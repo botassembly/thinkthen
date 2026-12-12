@@ -29,6 +29,11 @@ final class Native: Sendable {
   let free: NativeFunctions.Release
 
   private init() throws {
+    let chosen = ProcessInfo.processInfo.environment["THINKTHEN_LIBRARY"] ?? ""
+    guard chosen.isEmpty || isFullPath(chosen) else {
+      throw loadFailure("THINKTHEN_LIBRARY must be an absolute path")
+    }
+    // A chosen library serves any host; only the packaged one needs a known host.
     #if os(Linux) && arch(x86_64)
       let resource = "linux-x64/libthinkthen_ffi.so"
     #elseif os(Linux) && arch(arm64)
@@ -38,12 +43,9 @@ final class Native: Sendable {
     #elseif os(macOS) && arch(arm64)
       let resource = "osx-arm64/libthinkthen_ffi.dylib"
     #else
-      throw loadFailure("No packaged engine for this host")
+      guard !chosen.isEmpty else { throw loadFailure("No packaged engine for this host") }
+      let resource = ""
     #endif
-    let chosen = ProcessInfo.processInfo.environment["THINKTHEN_LIBRARY"] ?? ""
-    guard chosen.isEmpty || isFullPath(chosen) else {
-      throw loadFailure("THINKTHEN_LIBRARY must be an absolute path")
-    }
     let folders = [Bundle.main.bundleURL, Bundle.main.executableURL?.deletingLastPathComponent()]
     let bundles = folders.compactMap { $0 }.flatMap { base in
       ["ThinkThen_ThinkThen.bundle", "ThinkThen_ThinkThen.resources"].map {
@@ -75,6 +77,17 @@ final class Native: Sendable {
             + (dlerror().map { String(cString: $0) } ?? "unknown loader error"))
       }
     #endif
+    // A library refused below is unloaded again.
+    var accepted = false
+    defer {
+      if !accepted {
+        #if os(Windows)
+          FreeLibrary(handle)
+        #else
+          dlclose(handle)
+        #endif
+      }
+    }
     func symbol<T>(_ name: String, _: T.Type) throws -> T {
       #if os(Windows)
         let address = GetProcAddress(handle, name)
@@ -104,6 +117,7 @@ final class Native: Sendable {
     settled = try symbol("thinkthen_general_settled", NativeFunctions.Settled.self)
     rowString = try symbol("thinkthen_general_row_string", NativeFunctions.RowString.self)
     bufferFree = try symbol("thinkthen_buffer_free", NativeFunctions.BufferFree.self)
+    accepted = true
   }
 
   /// Lend the library one empty buffer for the length of body.

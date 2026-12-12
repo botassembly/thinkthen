@@ -1,2 +1,2 @@
 replay-cache.json: Recorded real reply for final native Windows qualification; not an example input.
-replay-provenance.json: Where the recorded reply came from: its capture job, request and cache digest.
+replay-provenance.json: Where the recorded reply came from: the machine that captured it, its request and cache digest.

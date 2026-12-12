@@ -161,25 +161,27 @@ module ThinkThen
       nil
     end
     # Return recognized names with character offsets and probabilities. A collection belongs in recognize_each.
-    def recognize(record, kinds: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil)
-      question = build_question(:recognize, nil, {kinds: kinds, threshold: threshold, field: field})
+    # A saved RecognizeQuestion may come first, in place of kinds.
+    def recognize(question_or_record, record = UNSET, kinds: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil)
+      question, record = leading_question(:recognize, question_or_record, record, {kinds: kinds, threshold: threshold, field: field})
       stream = open_rows(question, single_record(record, :recognize), name, cancel)
       single_result(stream)
     end
-    def recognize_each(records, kinds: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil, &block)
-      question = build_question(:recognize, nil, {kinds: kinds, threshold: threshold, field: field})
+    def recognize_each(question_or_records, records = UNSET, kinds: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil, &block)
+      question, records = leading_question(:recognize, question_or_records, records, {kinds: kinds, threshold: threshold, field: field})
       stream = open_rows(question, records, name, cancel)
       return stream unless block
       stream.each(&block)
       nil
     end
-    def relate(record, rules: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil)
-      question = build_question(:relate, nil, {rules: rules, threshold: threshold, field: field})
+    # A saved RelateQuestion may come first, in place of rules.
+    def relate(question_or_record, record = UNSET, rules: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil)
+      question, record = leading_question(:relate, question_or_record, record, {rules: rules, threshold: threshold, field: field})
       stream = open_rows(question, single_record(record, :relate), name, cancel)
       single_result(stream)
     end
-    def relate_each(records, rules: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil, &block)
-      question = build_question(:relate, nil, {rules: rules, threshold: threshold, field: field})
+    def relate_each(question_or_records, records = UNSET, rules: UNSET, threshold: UNSET, field: UNSET, name: nil, cancel: nil, &block)
+      question, records = leading_question(:relate, question_or_records, records, {rules: rules, threshold: threshold, field: field})
       stream = open_rows(question, records, name, cancel)
       return stream unless block
       stream.each(&block)
@@ -235,13 +237,20 @@ module ThinkThen
       # @type var options: Hash[Symbol, untyped]
       options = options.reject { |_, value| value.equal?(UNSET) }
       if question.is_a?(Question)
-        raise Native.layer_error("usage.argument") unless question.is_a?(klass) && options.empty?
+        raise Native.layer_error("usage.function") unless question.is_a?(klass)
+        raise Native.layer_error("usage.argument") unless options.empty?
         question
       elsif [:recognize, :relate].include?(function)
         klass.new(**options)
       else
         klass.new(question, **options)
       end
+    end
+    # Recognize and relate take their question first only when it is a saved one.
+    def leading_question(function, first, second, options)
+      return [build_question(function, nil, options), first] if second.equal?(UNSET)
+      raise Native.layer_error("usage.argument") unless first.is_a?(Question)
+      [build_question(function, first, options), second]
     end
     def open_rows(question, records, name, cancel, filter: false)
       raise Native.layer_error("usage.argument") unless records.respond_to?(:each) && !records.is_a?(Hash) && !records.is_a?(String)

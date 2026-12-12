@@ -31,7 +31,8 @@
         "nonfinite_threshold"
       ]
     },
-    "usage.argument": "asked of thinkthen_general_error for an argument the request has no place for: records that are not a collection, a cancel that is not a Cancel, a retry that is not a RetryPolicy, an open or exclusive Range band, a path part that is not a key or index, a domain that mixes Symbols with Strings, a toolbox entry that is not a question, a question object given to another function's call or given options, or a request Ruby cannot write as JSON",
+    "usage.argument": "asked of thinkthen_general_error for an argument the request has no place for: records that are not a collection, a cancel that is not a Cancel, a retry that is not a RetryPolicy, an open or exclusive Range band, a path part that is not a key or index, a domain that mixes Symbols with Strings, a toolbox entry that is not a question, a question object given options, or a request Ruby cannot write as JSON",
+    "usage.function": "asked of thinkthen_general_error for a question object given to another function's call",
     "usage.record-kind": "asked of thinkthen_general_error for a collection given to a one-record call",
     "local.cancelled": "asked of thinkthen_general_error for Ctrl-C or Thread#raise with Interrupt while a read waits"
   }

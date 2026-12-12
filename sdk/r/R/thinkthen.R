@@ -83,13 +83,52 @@
 #' Use it for operations R has no function of its own for, such as
 #' `list(operation = "describe")`. Each result comes back as plain R lists.
 #'
-#' @param request A named list naming `operation`, written as one JSON object.
+#' @param request A named list naming `operation`, written as one JSON object. A vector of
+#'   length one is written as a single value; wrap it in `list()` for a JSON array of one.
+#'   A [tt_id_integer()] is written as the exact JSON integer.
 #' @param client A client from [tt_client()], or `NULL` for none.
-#' @return A list with one element per result.
+#' @return A list with one element per result. An integer past 2^53, which a double would
+#'   round, comes back as a [tt_id_integer()], so it goes back into a request unchanged.
 #' @export
 tt_call <- function(request, client = NULL) {
-  results <- .tt_general(.tt_context_json(request, "usage.argument"), .tt_pointer(client, allow_null = TRUE))
-  lapply(results, jsonlite::fromJSON, simplifyVector = FALSE, bigint_as_char = TRUE)
+  force(request)
+  json <- .tt_conversion("usage.argument", {
+    if (!.tt_json_finite(request)) .tt_layer_error("usage.argument")
+    .tt_json(.tt_exact_ids(request), verbatim = TRUE)
+  })
+  lapply(.tt_general(json, .tt_pointer(client, allow_null = TRUE)), .tt_exact_result)
+}
+
+# A request's exact integer ids as JSON integers; any other value of class json is the
+# caller's own text, written as a string.
+.tt_exact_ids <- function(value) {
+  if (inherits(value, "tt_id_integer")) {
+    # Any other length is a JSON array, as for any vector.
+    if (length(value) == 1L) return(.tt_id_json(value))
+    return(lapply(seq_along(value), function(i) .tt_id_json(value[i])))
+  }
+  if (inherits(value, "json")) return(unclass(value))
+  if (is.list(value) && !is.data.frame(value)) value[] <- lapply(value, .tt_exact_ids)
+  value
+}
+
+# One result as R lists, with each integer past 2^53 an exact tt_id_integer. Such an integer
+# has at least 16 digits, so a result without a run of 16 needs one parse.
+.tt_exact_result <- function(json) {
+  exact <- jsonlite::fromJSON(json, simplifyVector = FALSE, bigint_as_char = TRUE)
+  if (!grepl("[0-9]{16}", json)) return(exact)
+  .tt_big_integers(exact, jsonlite::fromJSON(json, simplifyVector = FALSE))
+}
+
+# Where the exact parse gave text and the rounding parse a number, the JSON held an integer.
+.tt_big_integers <- function(exact, rough) {
+  if (is.character(exact) && is.numeric(rough)) return(tt_id_integer(exact))
+  if (is.list(exact)) {
+    for (i in seq_along(exact)) {
+      if (!is.null(exact[[i]])) exact[[i]] <- .tt_big_integers(exact[[i]], rough[[i]])
+    }
+  }
+  exact
 }
 
 .tt_dots <- function(...) {

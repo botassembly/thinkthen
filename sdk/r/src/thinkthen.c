@@ -7,28 +7,46 @@
 #include <R.h>
 #include <Rinternals.h>
 #include <R_ext/Rdynload.h>
+#include <limits.h>
 
-static SEXP text(thinkthen_buffer *buffer) {
-    SEXP value = PROTECT(Rf_ScalarString(
-        Rf_mkCharLenCE((const char *)buffer->data, (int)buffer->len, CE_UTF8)));
-    thinkthen_buffer_free(buffer);
-    UNPROTECT(1);
-    return value;
-}
+struct outcome {
+    int status;
+    thinkthen_buffer *result, *error;
+};
 
 /* list(status = the library's return number, json = the result or the error, or NULL). */
-static SEXP outcome(int status, thinkthen_buffer *result, thinkthen_buffer *error) {
+static SEXP outcome_list(void *data) {
+    const struct outcome *value = data;
     SEXP list = PROTECT(Rf_allocVector(VECSXP, 2));
     SEXP names = PROTECT(Rf_allocVector(STRSXP, 2));
     SET_STRING_ELT(names, 0, Rf_mkChar("status"));
     SET_STRING_ELT(names, 1, Rf_mkChar("json"));
     Rf_setAttrib(list, R_NamesSymbol, names);
-    SET_VECTOR_ELT(list, 0, Rf_ScalarInteger(status));
-    thinkthen_buffer *json = status < 0 ? error : result;
-    if (json->data) SET_VECTOR_ELT(list, 1, text(json));
-    thinkthen_buffer_free(result);
-    thinkthen_buffer_free(error);
+    SET_VECTOR_ELT(list, 0, Rf_ScalarInteger(value->status));
+    const thinkthen_buffer *json = value->status < 0 ? value->error : value->result;
+    if (json->data) {
+        if (json->len > INT_MAX) Rf_error("the library's text is longer than an R string can hold");
+        SEXP chars = PROTECT(Rf_mkCharLenCE((const char *)json->data, (int)json->len, CE_UTF8));
+        SET_VECTOR_ELT(list, 1, Rf_ScalarString(chars));
+        UNPROTECT(1);
+    }
     UNPROTECT(2);
+    return list;
+}
+
+/* Runs whether the list was made or R jumped out of making it, so the buffers never leak. */
+static void outcome_free(void *data, Rboolean jump) {
+    const struct outcome *value = data;
+    (void)jump;
+    thinkthen_buffer_free(value->result);
+    thinkthen_buffer_free(value->error);
+}
+
+static SEXP outcome(int status, thinkthen_buffer *result, thinkthen_buffer *error) {
+    struct outcome value = {status, result, error};
+    SEXP token = PROTECT(R_MakeUnwindCont());
+    SEXP list = R_UnwindProtect(outcome_list, &value, outcome_free, &value, token);
+    UNPROTECT(1);
     return list;
 }
 

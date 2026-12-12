@@ -11,6 +11,13 @@ from bash_guide_examples import cases as shared_cases
 IMPORTS = 'import dev.thinkthen.*;\nimport java.util.*;\nimport java.nio.file.*;\n'
 MESSAGES = 'List<String> messages = List.of("Please refund my order.", "Where is my parcel?", "I was charged twice for one invoice.");\n'
 FAILURE = 'failed: backend.status: the backend answered status 503: {"error":"unavailable"}'
+# The JVMs share the job's cores, which jvm-gate gives as PYTHON_CPU_COUNT: a pool runs at most
+# that many JVMs at once, each on one core, and a JVM that runs alone takes them all. The count is
+# read here, since os.cpu_count() reads it only from Python 3.13 and the build machines run older.
+_count = os.environ.get('PYTHON_CPU_COUNT', '')
+CORES = int(_count) if _count.isdigit() and int(_count) > 0 else os.cpu_count() or 1
+ONE_CORE = '-XX:ActiveProcessorCount=1'
+ALL_CORES = '-XX:ActiveProcessorCount=' + str(CORES)
 
 
 def run_java(classpath, negative=None, *, host_only=False):
@@ -59,13 +66,13 @@ def run_java(classpath, negative=None, *, host_only=False):
             else:
                 path = folder / (classname + '.java')
                 path.write_text(program)
-                built = subprocess.run([javac, '-J-Duser.home='+str(folder / 'home'), '--release', '22', '-Xlint:all', '-Werror', '-cp', classpath, str(path)], cwd=folder, env=env, capture_output=True, text=True, timeout=60)
+                built = subprocess.run([javac, '-J' + ONE_CORE, '-J-Duser.home='+str(folder / 'home'), '--release', '22', '-Xlint:all', '-Werror', '-cp', classpath, str(path)], cwd=folder, env=env, capture_output=True, text=True, timeout=60)
             if compile_refusal:
                 verify(label, built, exit_code=1, refusal=compile_refusal)
                 return
             verify(label + '/compile', built)
             if built.returncode: return
-            ran = subprocess.run([java, '-Duser.home='+str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', classes + os.pathsep + classpath, classname], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
+            ran = subprocess.run([java, ONE_CORE, '-Duser.home='+str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', classes + os.pathsep + classpath, classname], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
             server=observers[0]; server.stdin.write('count\n'); server.stdin.flush()
             requests=int(server.stdout.readline())
             if negative and label=='java/0/yes':
@@ -98,14 +105,14 @@ def run_java(classpath, negative=None, *, host_only=False):
             path.write_text('package ' + package + ';\n' + program)
             paths.append(str(path))
             named[program] = package + '.' + classname
-        built = subprocess.run([javac, '-J-Duser.home='+str(directory / 'home'), '--release', '22', '-Xlint:all', '-Werror', '-cp', classpath, '-d', str(directory / 'classes'), *paths], cwd=directory, capture_output=True, text=True, timeout=300)
+        built = subprocess.run([javac, '-J' + ALL_CORES, '-J-Duser.home='+str(directory / 'home'), '--release', '22', '-Xlint:all', '-Werror', '-cp', classpath, '-d', str(directory / 'classes'), *paths], cwd=directory, capture_output=True, text=True, timeout=300)
         if built.returncode == 0:
             for program, classname in named.items():
                 compiled[program] = (classname, built, str(directory / 'classes'))
 
     # Each case has its own folder and fixture, so cases compile and run side by side;
     # a negative control runs alone, in order.
-    pool = None if negative else concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1))
+    pool = None if negative else concurrent.futures.ThreadPoolExecutor(max_workers=min(4, CORES))
     pending = []
     # Cases are planned first, so their programs compile together before any runs.
     planned = []
@@ -215,11 +222,11 @@ def run_java(classpath, negative=None, *, host_only=False):
     host_source=(ROOT / 'sdk/java/consumer/src/main/java/JavaIdealCases.java').read_text()
     with tempfile.TemporaryDirectory(prefix='java-host-') as host:
         host=Path(host); path=host / 'JavaIdealCases.java'; path.write_text(host_source)
-        built=subprocess.run([javac,'-J-Duser.home='+str(host / 'home'),'--release','22','-Xlint:all','-Werror','-cp',classpath,'-d',str(host / 'classes'),str(path)],cwd=host,capture_output=True,text=True,timeout=60)
+        built=subprocess.run([javac,'-J'+ALL_CORES,'-J-Duser.home='+str(host / 'home'),'--release','22','-Xlint:all','-Werror','-cp',classpath,'-d',str(host / 'classes'),str(path)],cwd=host,capture_output=True,text=True,timeout=60)
         verify('java/host/compile',built)
         def host_case(name):
             with scenario(name) as (folder,env):
-                ran=subprocess.run([java,'-Duser.home='+str(folder / 'home'),'--enable-native-access=ALL-UNNAMED','-cp',str(host / 'classes')+os.pathsep+classpath,'JavaIdealCases',name],cwd=folder,env=env,capture_output=True,text=True,timeout=90)
+                ran=subprocess.run([java,ONE_CORE,'-Duser.home='+str(folder / 'home'),'--enable-native-access=ALL-UNNAMED','-cp',str(host / 'classes')+os.pathsep+classpath,'JavaIdealCases',name],cwd=folder,env=env,capture_output=True,text=True,timeout=90)
                 verify('java/host/'+name,ran,output='Java ideal host contracts passed: '+name+'\n')
         if not built.returncode:
             for name in ('yes','no','unsure','failed','refund-failed','topic-failed','urgency-failed','refund-unsure','topic-unsure','relations'):

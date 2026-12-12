@@ -3,6 +3,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 from types import SimpleNamespace
 
@@ -32,8 +33,8 @@ assert not sys.argv[3:] or IDEAL_ONLY or ADMISSION_ONLY or STREAMING_ONLY or LIM
 
 class Host:
     surface = "duckdb"
-    def __init__(self, url=None):
-        env = child_environment()
+    def __init__(self, url=None, environment=None):
+        env = {**child_environment(), **(environment or {})}
         if url:
             env.update(THINKTHEN_TEST_LOOPBACK_URL=url, THINKTHEN_API_KEY='loopback-test-key', OPENAI_API_KEY='loopback-test-key')
         self.process = subprocess.Popen([str(PACKAGE / 'sql'), str(PACKAGE / 'thinkthen.duckdb_extension')],
@@ -234,10 +235,21 @@ with Host() as host:
         host.query('RESET thinkthen_' + option)
     host.failure("SET thinkthen_backend='unregistered'")
     host.failure("SET GLOBAL thinkthen_batch=2", 'session-only')
+    host.failure("SET thinkthen_batch=18446744073709551615", 'usage.')
     host.failure("SELECT * FROM thinkthen_decide((SELECT 'evidence' AS record), 'Ready?', name := '')", 'usage.name')
     continued = query("SELECT count(*) AS count, count(*) FILTER (WHERE document_id + 1 != position) AS misplaced FROM thinkthen_decide((SELECT range AS document_id, range::VARCHAR AS record FROM range(4099)), 'Ready?')")
     assert continued == [{'count': 4099, 'misplaced': 0}], continued
     host.query('SELECT 1 AS alive')
+
+# A backend the server's configuration file names is chosen with SET, as in SQLite.
+with tempfile.TemporaryDirectory(prefix='thinkthen-duckdb-config-') as scratch:
+    owned = Path(scratch) / 'owned.json'
+    owned.write_text(json.dumps({'backends': {'owned': {'format': 'openai', 'address': 'http://127.0.0.1:9/v1',
+                                                        'model': 'owned-model', 'key_variable': 'OWNED_SERVICE_KEY'}}}))
+    with Host(environment={'THINKTHEN_SQL_CONFIG': str(owned), 'OWNED_SERVICE_KEY': 'synthetic-owned'}) as host:
+        host.query("SET thinkthen_backend = 'owned'")
+        assert host.query("SELECT current_setting('thinkthen_backend') AS backend") == [{'backend': 'owned'}]
+        host.failure("SET thinkthen_backend = 'unregistered'", 'usage.backend')
 for lifecycle in ('--cold', '--abandon'):
     result = subprocess.run([str(PACKAGE / 'sql'), str(PACKAGE / 'thinkthen.duckdb_extension'), lifecycle],
                             env=child_environment(), capture_output=True, text=True, timeout=30)

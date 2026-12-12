@@ -57,7 +57,7 @@ public final class Client: Sendable {
       // A question of another function would give rows Swift cannot read as Q's.
       if let actual = question.definition.object["function"]?.string, actual != Q.function.rawValue
       {
-        throw layerError("usage.argument")
+        throw layerError("usage.function")
       }
       var request: [String: JSONValue] = ["operation": "ask", "question": question.definition]
       if let name { request["name"] = .string(name) }

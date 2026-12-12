@@ -481,3 +481,52 @@ fn routing_refuses_a_correctness_file_with_an_unknown_name_or_a_missing_record()
     }
     assert_eq!(fixture.counts(), (0, 0));
 }
+
+/// A hand-edited rule whose question is not a decide, or whose capability
+/// form is not an annotate, is refused before any backend is asked.
+#[test]
+fn a_rule_that_cannot_route_is_refused_before_any_request() {
+    let fixture = Fixture::new();
+    let candidates = json!([
+        {"backend": "cheap", "model": "cheap-1"},
+        {"backend": "strong", "model": "strong-1"},
+    ]);
+    let decide = json!({"function": "decide", "question": QUESTION});
+    let filter = json!({"function": "filter", "question": QUESTION});
+    let form = json!({"function": "annotate", "questions": {
+        "express": {"function": "decide", "question": CAPABILITY}}});
+    let cascade = |question: &Value| {
+        json!({"version": 1, "question": question, "candidates": candidates,
+            "policy": "cascade", "low": 0.4, "high": 0.6})
+    };
+    let tree = |form: &Value| {
+        json!({"version": 1, "question": decide, "candidates": candidates,
+            "policy": "tree", "form": form, "backend": "cheap", "model": "cheap-1",
+            "tree": {"route": "strong"}, "fallback": "cheap"})
+    };
+    let route = |rule: &Value| {
+        std::fs::write(fixture.path("rule.json"), rule.to_string()).unwrap();
+        let routed = fixture.command(&["route", "rule.json", "fresh.jsonl"]);
+        let request = json!({"operation": "route", "rule": rule, "records": [order(101)]});
+        std::fs::write(fixture.path("route-call.json"), request.to_string()).unwrap();
+        let called = fixture.command(&["call", "route-call.json", "--backend", "cheap"]);
+        (routed, called)
+    };
+    for rule in [cascade(&filter), tree(&decide)] {
+        let (routed, called) = route(&rule);
+        for output in [routed, called] {
+            assert_eq!(output.status.code(), Some(2), "{rule}: {output:?}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("incompatible routing rule"), "{stderr}");
+        }
+    }
+    assert_eq!(fixture.counts(), (0, 0));
+    // The same rules with a decide question and an annotate form do route.
+    for rule in [cascade(&decide), tree(&form)] {
+        let (routed, called) = route(&rule);
+        for output in [routed, called] {
+            assert_eq!(output.status.code(), Some(0), "{rule}: {output:?}");
+        }
+    }
+    assert_ne!(fixture.counts(), (0, 0));
+}

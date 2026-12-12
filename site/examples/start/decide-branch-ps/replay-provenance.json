@@ -1,6 +1,6 @@
 {
   "source": "e78fc1331ff93f383969b180d54bbe35fc52b3d7",
-  "real_response_capture_job": "m5:556",
+  "real_response_captured_on": "the Mac build machine",
   "real_response_note": "One paid call, capped at 1, through site/scripts/capture-backend.mjs on the Mac build machine for jev-1.14.0, the default model since ticket 0866. The answer equals the earlier jev-1.13.0 capture, so the guide's exit and output are unchanged.",
   "cache_digest": "a5e725061bb73d01fe2dfb84a96c3c4b6428e47db1af169e72241166f9332069",
   "cache_sha256": "3c6f93ea0dfb344273af4ecf891a22429db23b487004840f2d984a792a161f15",

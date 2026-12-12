@@ -61,7 +61,7 @@ module ThinkThen
     require_relative "thinkthen/native"
     private_constant :Native
     Native
-  rescue UsageError => error
+  rescue SetupError => error
     @native_error = error
     raise
   end

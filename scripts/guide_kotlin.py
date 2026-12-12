@@ -7,6 +7,7 @@ import tempfile
 
 from bash_guide_examples import cases as shared_cases
 from guide_examples import ROOT, blocks, check, scenario
+from guide_java import ALL_CORES, CORES, ONE_CORE
 from kotlin_compiler import classpath as compiler_classpath
 
 IMPORTS = 'import dev.thinkthen.kotlin.*\nimport kotlinx.coroutines.*\nimport kotlinx.coroutines.flow.*\nimport java.nio.file.Path\n'
@@ -125,10 +126,10 @@ def run_kotlin(classpath, negative=None, *, host_only=False):
         (sources / 'KotlinIdealCases.kt').write_text((ROOT / 'sdk/kotlin/tests/KotlinIdealCases.kt').read_text())
         for index, program in programs.items():
             (sources / ('Example' + str(index) + '.kt')).write_text(program)
-        built = subprocess.run([java, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'classes'), str(sources)], capture_output=True, text=True, timeout=120)
+        built = subprocess.run([java, ALL_CORES, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'classes'), str(sources)], capture_output=True, text=True, timeout=120)
         check('kotlin/literal/compile', built)
         # Each case has its own folder and fixture, so cases run side by side; a negative control runs alone.
-        pool = None if negative else concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1))
+        pool = None if negative else concurrent.futures.ThreadPoolExecutor(max_workers=min(4, CORES))
         pending = []
         def submit(work, *args):
             if pool is None: work(*args)
@@ -139,7 +140,7 @@ def run_kotlin(classpath, negative=None, *, host_only=False):
             with scenario('yes' if scripted else name, case=scripted, observer=observers) as (folder, env):
                 (folder / 'toolbox.json').write_text('{"entries":{"topic":{"question":{"function":"choose","question":"What is the message about?","choices":["billing","shipping","other"],"field":"/text"}}}}')
                 env['THINKTHEN_GUIDE_CASE'] = name
-                ran = subprocess.run([java, '-Duser.home=' + str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(scratch / 'classes') + os.pathsep + classpath, 'example' + str(index) + '.Example' + str(index) + 'Kt'], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
+                ran = subprocess.run([java, ONE_CORE, '-Duser.home=' + str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(scratch / 'classes') + os.pathsep + classpath, 'example' + str(index) + '.Example' + str(index) + 'Kt'], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
                 server = observers[0]
                 server.stdin.write('count\n')
                 server.stdin.flush()
@@ -154,7 +155,7 @@ def run_kotlin(classpath, negative=None, *, host_only=False):
                     errors.append(label + ': wrong backend request count ' + str(requests))
         def host_case(name):
             with scenario(name) as (folder, env):
-                ran = subprocess.run([java, '-Duser.home=' + str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(scratch / 'classes') + os.pathsep + classpath, 'KotlinIdealCasesKt', name], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
+                ran = subprocess.run([java, ONE_CORE, '-Duser.home=' + str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(scratch / 'classes') + os.pathsep + classpath, 'KotlinIdealCasesKt', name], cwd=folder, env=env, capture_output=True, text=True, timeout=120)
                 verify('kotlin/host/' + name, ran, output='Kotlin ideal host contracts passed: ' + name + '\n')
         for index, name, output, refusal in ([] if negative == 'refusal' else [(index, name, output, refusal) for index, name, output, refusal in cases if index == 30] if host_only else cases):
             submit(literal_case, index, name, output, refusal)
@@ -201,7 +202,7 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
         if negative == 'refusal' and name == 'result-if':
             literal = 'if (client.decide("Ready?", "text").answer()) println("good")'
         (directory / (name.replace('-', '_') + '.kt')).write_text('package reject.' + name.replace('-', '_') + '\n' + IMPORTS + extra + '\nsuspend fun test(client: ThinkThen) { ' + literal + ' }\n')
-    built = subprocess.run([java, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'rejected'), str(directory)], capture_output=True, text=True, timeout=120)
+    built = subprocess.run([java, ALL_CORES, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'rejected'), str(directory)], capture_output=True, text=True, timeout=120)
     diagnostics = built.stdout + built.stderr
     if built.returncode == 0:
         raise AssertionError('Kotlin promised compiler refusals all compiled')
@@ -232,7 +233,7 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
     for name, (literal, _) in runtime.items():
         body = literal if name == 'missing-key' else 'ThinkThen().use { client -> ' + literal + ' }'
         (runtime_sources / (name.replace('-', '_') + '.kt')).write_text('package runtime.' + name.replace('-', '_') + '\n' + IMPORTS + '\nsuspend fun main() { ' + body + ' }\n')
-    built = subprocess.run([java, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'runtime-classes'), str(runtime_sources)], capture_output=True, text=True, timeout=120)
+    built = subprocess.run([java, ALL_CORES, '-cp', compiler, 'org.jetbrains.kotlin.cli.jvm.K2JVMCompiler', '-no-stdlib', '-no-reflect', '-jvm-target', '22', '-classpath', classpath, '-d', str(scratch / 'runtime-classes'), str(runtime_sources)], capture_output=True, text=True, timeout=120)
     check('kotlin/runtime-refusals/compile', built)
     # Each refusal has its own folder and fixture, so they run side by side, as the literal
     # cases do; a negative control runs them in order.
@@ -243,7 +244,7 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
                 for key in ('THINKTHEN_API_KEY', 'OPENAI_API_KEY', 'SYSTEMONE_API_KEY'):
                     env.pop(key, None)
             classname = 'runtime.' + name.replace('-', '_') + '.' + name.replace('-', '_')[0].upper() + name.replace('-', '_')[1:] + 'Kt'
-            ran = subprocess.run([java, '-Duser.home=' + str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(scratch / 'runtime-classes') + os.pathsep + classpath, classname], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
+            ran = subprocess.run([java, ONE_CORE, '-Duser.home=' + str(folder / 'home'), '--enable-native-access=ALL-UNNAMED', '-cp', str(scratch / 'runtime-classes') + os.pathsep + classpath, classname], cwd=folder, env=env, capture_output=True, text=True, timeout=90)
             verify('kotlin/runtime-refusal/' + name, ran, exit_code=1, refusal=diagnostic)
             server = observers[0]
             server.stdin.write('count\n')
@@ -255,6 +256,6 @@ def refusal_checks(java, compiler, classpath, scratch, source, negative, verify)
         for name, (_, diagnostic) in runtime.items():
             runtime_case(name, diagnostic)
     else:
-        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, os.cpu_count() or 1)) as pool:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=min(4, CORES)) as pool:
             for future in [pool.submit(runtime_case, name, diagnostic) for name, (_, diagnostic) in runtime.items()]:
                 future.result()

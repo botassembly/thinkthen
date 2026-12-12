@@ -553,7 +553,7 @@ SET thinkthen.attempt_timeout = '30s';
 
 | Setting | Default | Sets |
 | --- | --- | --- |
-| `thinkthen.backend` | `systemone` | The service: `systemone` or `openai` |
+| `thinkthen.backend` | `systemone` | The service: `systemone`, `openai`, or one the file in `THINKTHEN_SQL_CONFIG` names |
 | `thinkthen.model` | the service's default | The model |
 | `thinkthen.batch` | `0`, which leaves it to ThinkThen | Records per request |
 | `thinkthen.max_retries` | `3` | Retries after a failed request |
@@ -625,7 +625,7 @@ When an error is raised for failed records, no rows have been handed over. Postg
 
 ## Any operation
 
-`thinkthen.call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as `jsonb` in its `result` column. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes. This asks whether `describe` is one of them:
+`thinkthen.call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as `jsonb` in its `result` column. Each result is the library's own JSON, except that a span says `start_offset` and `end_offset`, as the answer columns do; rows, labels and saved runs you hand back to another call may say them either way. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes. This asks whether `describe` is one of them:
 
 ```sql
 SELECT result -> 'operations' @> '[{"name": "describe"}]' AS listed

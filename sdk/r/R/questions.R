@@ -17,7 +17,7 @@ print.tt_question <- function(x, ...) { cat("<", class(x)[[1]], ">\n", sep = "")
     .tt_layer_error("usage.threshold", site = "nonfinite_threshold")
   }
   if (inherits(question, "tt_question")) {
-    if (!inherits(question, paste0("tt_", verb, "_question"))) .tt_layer_error("usage.argument")
+    if (!inherits(question, paste0("tt_", verb, "_question"))) .tt_layer_error("usage.function")
     definition <- .tt_snapshot_value(question)
     if (length(options)) {
       # The library names an option the question has no place for.

@@ -45,17 +45,12 @@ for function, row in FUNCTIONS.items():
     assert count == 2, function
 path.write_text(sql)
 
-header = ['/* Generated from engine declarations during packaging. */', 'static const struct config_enum_entry backend_options[] = {']
-header.append('    {"", 0, true}, /* Omitted selection is resolved by the engine. */')
-for row in registry['backends']:
-    header.append('    {"' + row['name'] + '", THINKTHEN_BACKEND_' + row['name'].upper() + ', false},')
-header.append('    {NULL, 0, false}\n};')
-(path.parent / 'registry.h').write_text('\n'.join(header) + '\n')
+(path.parent / 'registry.h').write_text('/* Generated from engine declarations during packaging. */\n')
 
 # Engine keys ending in _ms become PostgreSQL time settings, so '2min' works.
 variables = {'backend': 'backend', 'model': 'model', 'batch': 'batch', 'max_retries': 'retries', 'initial_backoff_ms': 'backoff', 'attempt_timeout_ms': 'timeout'}
 descriptions = {
-    'backend': 'Backend that answers questions; an administrator limits choices with thinkthen.allowed_backends.',
+    'backend': 'Backend that answers questions: systemone, openai, stub or one THINKTHEN_SQL_CONFIG names; empty selects the default. An administrator limits choices with thinkthen.allowed_backends.',
     'model': 'Model the backend uses; empty selects the backend default.',
     'batch': 'Records sent in one backend request; 0 lets the engine choose.',
     'max_retries': 'Retries after a failed backend request; SQL may lower but not raise the engine default.',
@@ -67,9 +62,7 @@ registrations = []
 for key, (nested, definition) in SETTINGS.items():
     setting = key.removesuffix('_ms')
     name = '"thinkthen.' + setting + '", "' + descriptions[key] + '", NULL, &' + variables[key]
-    if key == 'backend':
-        call = 'DefineCustomEnumVariable(' + name + ', 0, backend_options'
-    elif key == 'model':
+    if key in ('backend', 'model'):
         call = 'DefineCustomStringVariable(' + name + ', ""'
     else:
         default = str(definition.get('default', 0))

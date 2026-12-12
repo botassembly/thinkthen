@@ -20,9 +20,9 @@ ThinkThen sends your text and your question to a model and returns one of the an
 
 A CSV file's answers go to the screen, to the file you name with `--output`, to a new `NAME.thinkthen.csv` beside the input, or back into the input with `--in-place` after it keeps a backup. [File types](/command-line/file-types/) shows each one.
 
-## It runs only the commands a toolbox names
+## It runs only the programs a toolbox or an experiment names
 
-A [toolbox](/command-line/toolboxes/) can hand answers to other programs, and nothing else starts one. Those steps need `--allow-shell`, and they don't see your keys unless the step lists them. `thinkthen run NAME` runs the toolbox in the current folder, whoever wrote it, so read a toolbox before you allow it.
+A [toolbox](/command-line/toolboxes/) can hand answers to other programs, and an [experiment](/command-line/experiment-skill/) can score its answers with an eval program; nothing else starts one. Both need `--allow-shell`, and a program doesn't see your keys unless its step or eval lists them in `env`. `thinkthen run NAME` runs the toolbox in the current folder, and `thinkthen experiment` runs the eval program its file names, whoever wrote them, so read a toolbox or an experiment file before you allow it.
 
 ## It sends your key only to the service you chose
 

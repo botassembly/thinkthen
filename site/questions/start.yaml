@@ -64,7 +64,7 @@
   why: |
     Each option's help line names its variable in brackets, such as `--backend <backend> Backend name [THINKTHEN_BACKEND; default: systemone]`. ThinkThen reads the variable when the flag is absent. Switch options such as `--json` take `true` or `false` in their variable.
   limits: |
-    Backend keys are not options: `THINKTHEN_API_KEY` and `OPENAI_API_KEY` are read by their backend only. List options such as `--choice` take a JSON array in their variable, such as `THINKTHEN_CHOICES='["billing","shipping"]'`. `--url` has no variable; the systemone backend reads `THINKTHEN_BASE_URL` instead.
+    Backend keys are not options: `THINKTHEN_API_KEY` and `OPENAI_API_KEY` are read by their backend only. List options such as `--choice` take a JSON array in their variable, such as `THINKTHEN_CHOICES='["billing","shipping"]'`. `--url` has no variable of its own; the systemone backend reads `THINKTHEN_URL` or `THINKTHEN_BASE_URL` instead, and the openai backend reads `OPENAI_BASE_URL`.
   examples:
     - id: ans-env-settings
       says: "Set the field pointer and JSON output once, then run a command without `--field`:"

@@ -65,15 +65,20 @@ int source_open(Cursor *cursor) {
     if (result != SQLITE_OK) return native_failure(cursor, result);
     if (cursor->source == NULL)
         return usage_error(cursor, "source_sql must contain one SELECT statement");
-    sqlite3_stmt *extra = NULL;
+    /* What follows may be empty statements, as ";;", and then another statement. */
     int remaining = length - (int)(tail - sql);
-    if (remaining != 0) {
-        result = sqlite3_prepare_v3(table->db, tail, remaining, 0, &extra, NULL);
+    while (remaining > 0) {
+        sqlite3_stmt *extra = NULL;
+        const char *next = NULL;
+        result = sqlite3_prepare_v3(table->db, tail, remaining, 0, &extra, &next);
         if (result != SQLITE_OK) return native_failure(cursor, result);
         if (extra != NULL) {
             sqlite3_finalize(extra);
             return usage_error(cursor, "source_sql must contain only one statement");
         }
+        if (next == NULL || next == tail) break;
+        remaining -= (int)(next - tail);
+        tail = next;
     }
     if (!sqlite3_stmt_readonly(cursor->source))
         return usage_error(cursor, "source_sql must be read-only, such as a SELECT");

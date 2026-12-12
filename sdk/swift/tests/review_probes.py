@@ -9,7 +9,7 @@ result = subprocess.run([consumer, 'saved-name-probe'], env=env, text=True, capt
 print('saved-name witness:', result.returncode, result.stdout.strip(), result.stderr.strip(), flush=True)
 result.check_returncode()
 assert result.stdout.strip() == 'saved name collision refused', result.stdout
-for mode in ('drop', 'cancel'):
+for mode in ('drop', 'cancel', 'unread'):
     result = subprocess.run([consumer, 'held-input-cleanup', mode], env=env, text=True, capture_output=True, timeout=60)
     print(f'held-input {mode}:', result.returncode, result.stdout.strip(), result.stderr.strip(), flush=True)
     result.check_returncode()

@@ -1,8 +1,4 @@
 """Count paid requests through PostgreSQL joins and its materializing LIMIT."""
-import json
-from pathlib import Path
-import tempfile
-import uuid
 
 from migration_cases import command, fixture
 
@@ -52,22 +48,15 @@ def verify(options, server, query, set_settings, child_environment):
                 rows = query(database, join)
                 assert [row[0] for row in rows] == [1, 2, 3], rows
                 assert int(command(loopback, 'count')) == requests, rows
-    # A host pause splits one pack; the backend's engine reports that split as idle.
-    for pause, requests, idle in ((0, 4, 0), (129, 5, 1)):
+    # A host pause past the engine's idle window sends the pending part of a
+    # pack on its own, so one more request is paid.
+    for pause, requests in ((0, 4), (129, 5)):
         statement = PAUSED.format(pause=pause)
-        with fixture(options.loopback, '--stress', 'healthy') as (loopback, url), \
-                tempfile.TemporaryDirectory(prefix='thinkthen-pg-packing-') as scratch:
-            packing, run = Path(scratch) / 'packing.jsonl', uuid.uuid4().hex
-            packing.touch()
+        with fixture(options.loopback, '--stress', 'healthy') as (loopback, url):
             environment = dict(child_environment(), THINKTHEN_TEST_LOOPBACK_URL=url,
-                               THINKTHEN_API_KEY='loopback-test-key', OPENAI_API_KEY='loopback-test-key',
-                               THINKTHEN_INPUT_REPORT=str(packing), THINKTHEN_INPUT_REPORT_RUN=run)
+                               THINKTHEN_API_KEY='loopback-test-key', OPENAI_API_KEY='loopback-test-key')
             with server(environment) as database:
                 query(database, "SET thinkthen.allowed_backends='openai:*'")
                 set_settings(database, {'backend': 'openai', 'batch': 50, 'retry': {'max_retries': 0}})
                 assert query(database, statement) == [(200,)], statement
                 assert int(command(loopback, 'count')) == requests, statement
-            reports = [json.loads(line) for line in packing.read_text().splitlines()]
-            observed = [(item['run'], item['complete'], item['records'], item['packed_requests'],
-                         item['idle_added_requests']) for item in reports]
-            assert observed == [(run, True, 200, requests, idle)], (statement, reports)

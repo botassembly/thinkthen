@@ -13,7 +13,7 @@ Every rule now lives in one Rust core, and each language and database is a thin 
 
 ## One general call
 
-Every operation is one request written as JSON: `ask` for the ten functions, `route`, `experiment`, `audit`, `usage`, `toolbox`, `question`, `labels`, `admit` and `describe`, which lists the others with the error codes and the interface version. Rust code calls `thinkthen::call`, the command reads requests with `thinkthen call`, and each language offers the same call under its own name, taking and returning plain values. The ten typed functions in each language are built on it.
+Every operation is one request written as JSON: `ask` for the ten functions, `route`, `experiment`, `audit`, `run`, `diff`, `usage`, `toolbox`, `question`, `labels`, `admit` and `describe`, which lists the others with the error codes and the interface version. Rust code calls `thinkthen::call`, the command reads requests with `thinkthen call`, and each language offers the same call under its own name, taking and returning plain values. The ten typed functions in each language are built on it.
 
 Settings, questions, the default service, environment variables, error classes and every message are checked and written by the core, so the same mistake gives the same code and message in every language.
 
@@ -48,7 +48,7 @@ See the [command guide](/command-line/guide/), [Python](/sdks/python/), [TypeScr
 | Cancelling a database query | Cancellation can discard the current statement's results, and does not refund sent requests. Earlier committed chunks remain saved. | Commit each chunk's answers and completed-range marker in the same transaction before starting the next chunk. |
 | Swift arrays in one-message calls | Swift’s generic `Encodable & Sendable` constraint also accepts arrays. The call refuses them before any request. | Use the `records:` form for a collection; keep arrays inside a message when they are part of its data. |
 | DuckDB version | The extension loads only into DuckDB 2.0.0, with unsigned extensions allowed. | Start DuckDB with `duckdb -unsigned`. [DuckDB](/sdks/duckdb/) shows the steps. |
-| Toolbox shell steps | A toolbox can run programs on your machine. | ThinkThen runs them only with `--allow-shell`, and passes your key only to a step whose `env` names it. Run only toolboxes you have read. |
+| Toolbox shell steps and eval programs | A toolbox, or an experiment's eval program, can run programs on your machine. | ThinkThen runs them only with `--allow-shell`, and passes your key only to a step or eval whose `env` names it. Run only toolboxes and experiment files you have read. |
 | Slow memory leaks | Releases are not tested for memory over long runs on any platform. Each release runs one short engine leak check, and the engine has a check that later calls start no new threads. A slow leak in one SDK or database extension that shows only after hours of use can go uncaught. Older measurements on Linux left memory growth unresolved for C#, Java and TypeScript. | Keep long-running programs bounded, restart them from time to time and watch their memory. The [resource observations](https://github.com/botassembly/thinkthen/blob/main/docs/resource-observations.md) hold the older measurements. |
 | Full disk during a write | A full disk can interrupt writing output. | Keep the input, check the error and treat incomplete output as unsaved work. |
 | Hard termination | A hard kill can leave an empty temporary file. | Treat empty temporary files as incomplete, and keep the original input. A rerun may send requests again. |

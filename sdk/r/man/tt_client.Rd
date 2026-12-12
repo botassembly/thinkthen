@@ -34,7 +34,7 @@ tt_call(request, client = NULL)
 \item{max_retries}{Optional whole integer retry count.}
 \item{initial_backoff_ms}{Optional whole integer initial retry delay in milliseconds.}
 \item{attempt_timeout_ms}{Optional whole integer attempt timeout in milliseconds. The library checks retry settings when a client opens with them.}
-\item{request}{A named list naming \code{operation}, for any operation the library offers, such as \code{list(operation = "describe")}.}
+\item{request}{A named list naming \code{operation}, for any operation the library offers, such as \code{list(operation = "describe")}. A vector of length one is written as a single value; wrap it in \code{list()} for a JSON array of one. A \code{tt_id_integer()} is written as the exact JSON integer.}
 }
-\value{\code{tt_usage()} returns a copied list of cumulative counters and token subtotals; integers above exact R numeric range remain strings. A snapshot with active calls is not a final total. \code{tt_client()} returns a client. \code{tt_retry()} returns immutable retry settings. \code{tt_close()} returns NULL invisibly. \code{local_tt_client()} returns the client invisibly. \code{with_tt_client()} returns the value of \code{code}. \code{tt_call()} returns a list with one element per result, as plain R lists.}
+\value{\code{tt_usage()} returns a copied list of cumulative counters and token subtotals; integers above exact R numeric range remain strings. A snapshot with active calls is not a final total. \code{tt_client()} returns a client. \code{tt_retry()} returns immutable retry settings. \code{tt_close()} returns NULL invisibly. \code{local_tt_client()} returns the client invisibly. \code{with_tt_client()} returns the value of \code{code}. \code{tt_call()} returns a list with one element per result, as plain R lists; an integer past 2^53 comes back as a \code{tt_id_integer()}, so it goes back into a request unchanged.}
 \seealso{\code{\link{thinkthen-package}}}

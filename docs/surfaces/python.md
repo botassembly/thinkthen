@@ -591,6 +591,7 @@ The library gives every error a class, and each class is one exception type. `co
 | The client could not start, such as no API key | At the call | `tt.SetupError` |
 | The backend refused or failed the whole call | At the call | `tt.BackendError` |
 | The call was cancelled | At the call | `tt.Cancelled` |
+| Something went wrong inside ThinkThen | At the call | `tt.InternalError` |
 | A one-record judgement failed, including blank input or a service failure on its row | At the call | `tt.Failed` |
 | A many-record result or form entry failed | At its answer read or `raise_if_failed()` | `tt.Failed` |
 | An annotate parent failed | At the single call; kept as a failed form in a stream | `tt.Failed` at the single call or a later failed-form read/check |

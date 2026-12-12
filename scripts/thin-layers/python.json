@@ -16,7 +16,8 @@
   "layer_error_codes": {
     "usage.closed": "asked of layer_error for a closed client",
     "usage.settings": "asked of layer_error for settings that are not JSON",
-    "usage.question": "asked of layer_error for a question that is not JSON, or a question or rule given to a call of another function or with options",
+    "usage.question": "asked of layer_error for a question that is not JSON, or a question or rule given options",
+    "usage.function": "asked of layer_error for a question given to a call of another function",
     "usage.record-kind": "asked of layer_error for a collection given to a one-record call",
     "local.cancelled": "asked of layer_error for Ctrl-C",
     "usage.abi": "asked of layer_error for a library built for another major version",

@@ -165,6 +165,10 @@ static void set_setting(sqlite3_context *context,int argc,sqlite3_value **argv) 
     (void)argc;
     Connection *connection=sqlite3_user_data(context);
     const char *name=(const char*)sqlite3_value_text(argv[0]);
+    if(name && memchr(name,'\0',(size_t)sqlite3_value_bytes(argv[0]))) {
+        sqlite3_result_error(context,"usage.settings: a setting name must not contain a zero byte",-1);
+        return;
+    }
     char *message=NULL;
     int result=connection_settings(connection,name?name:"",argv[1],&message);
     if(result==SQLITE_OK)sqlite3_result_int(context,1);

@@ -46,9 +46,11 @@ inline void to_json(nlohmann::json& j, const recognition_detail& v) { j = {{"pie
 inline void to_json(nlohmann::json& j, const relation_detail& v) { j = {{"names", v.names}, {"pairs", v.pairs}}; }
 /// Serialize the error fields using the shared contract.
 inline void to_json(nlohmann::json& j, const error& v) {
-    const std::string_view message=v.what();
-    const auto separator=message.find(": ");
-    j = {{"code", detail::code_name(v.raw_code())}, {"message", message.substr(separator+2)}};
+    // what() is the code's text, ": ", then the engine message; a code the library cannot name
+    // stays its number.
+    const auto* name = detail::code_name(v.raw_code());
+    const std::string_view message = std::string_view{v.what()}.substr(v.code().message().size() + 2);
+    j = {{"code", name ? nlohmann::json(name) : nlohmann::json(v.raw_code())}, {"message", message}};
     if (v.http_status()) j["http_status"] = *v.http_status();
 }
 /// Serialize the source fields using the shared contract.

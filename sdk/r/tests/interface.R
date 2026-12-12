@@ -156,6 +156,18 @@ called <- tt_call(list(operation = "ask", question = list(`function` = "decide",
 stopifnot(identical(vapply(called, function(row) row$position, numeric(1)), c(1, 2)),
           identical(vapply(called, function(row) row$answer, logical(1)),
                     tt_decide(c("alpha", "bravo"), "Ready?", client = described)))
+# An integer id past 2^53, which a double would round, goes in and comes back exact.
+exact <- tt_id_integer("9007199254740993")
+identified <- tt_call(list(operation = "ask", question = list(`function` = "decide", question = "Ready?"),
+                           records = list(list(id = exact, body = "alpha"))), client = described)
+stopifnot(length(identified) == 1L, identical(identified[[1]]$id, exact))
+again <- tt_call(list(operation = "ask", question = list(`function` = "decide", question = "Ready?"),
+                      records = list(list(id = identified[[1]]$id, body = "alpha"))), client = described)
+stopifnot(identical(again[[1]]$id, exact))
+# A vector of ids is a JSON array, never null, so the library refuses it as an array.
+listed <- tt_call(list(operation = "ask", question = list(`function` = "decide", question = "Ready?"),
+                       records = list(list(id = tt_id_integer(c("1", "2")), body = "alpha"))), client = described)
+stopifnot(identical(listed[[1]]$error$code, "record.invalid"), !grepl("null", listed[[1]]$error$message))
 condition(tt_call(list(operation = "no such operation"), client = described), "thinkthen_usage_error")
 # A request R cannot write is an argument error, not a question error.
 condition(tt_call(list(operation = "describe", x = NA_real_)), "thinkthen_usage_error", "usage.argument")

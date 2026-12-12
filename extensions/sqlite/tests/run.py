@@ -271,6 +271,12 @@ with Host() as host:
         result=host.sql('SELECT * FROM thinkthen_decide(?,?) WHERE '+argument+' = '+value,
             ["SELECT 7 AS id, '{}' AS record",'Ready?'])
         assert result['code'] not in (ROW,DONE),(argument,result)
+    result=host.sql("SELECT thinkthen_set('model'||char(0)||'x','other-model')")
+    assert result['code']==ERROR and result['message'].startswith('usage.settings:'),result
+    # A second statement after an empty one is still a second statement.
+    for source in ["SELECT 'x' AS record;;SELECT 2", "SELECT 'x' AS record; ;"]:
+        result=host.sql('SELECT * FROM thinkthen_decide(?,?)',[source,'Ready?'])
+        assert (result['code']==ERROR and 'only one statement' in result['message'])==source.endswith('2'),(source,result)
     host.ok('CREATE TABLE docs(n INTEGER PRIMARY KEY,id,record TEXT)')
     host.ok("INSERT INTO docs VALUES(1,19,'alpha'),(2,x'00ff',NULL),(3,'last','beta')")
     rows=host.ok('SELECT position,typeof(id),hex(id),status,answer,error_code FROM thinkthen_decide(?,?)',

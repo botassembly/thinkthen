@@ -561,7 +561,7 @@ When an error is raised for failed records, treat any rows your program had alre
 
 ## Any operation
 
-`thinkthen_call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as JSON in its `result` column. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes:
+`thinkthen_call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as JSON in its `result` column. Each result is the library's own JSON, except that a span says `start_offset` and `end_offset`, as the answer columns do; rows, labels and saved runs you hand back to another call may say them either way. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes:
 
 ```sql
 SELECT value ->> '$.name' AS operation

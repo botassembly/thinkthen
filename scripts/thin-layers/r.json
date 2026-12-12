@@ -17,6 +17,7 @@
   "layer_error_codes": {
     "usage.argument": "asked of thinkthen_general_error for an R-only argument, such as details, errors, a bind prefix or unnamed dots",
     "usage.question": "asked of thinkthen_general_error for a question R cannot write as JSON or a typed question given options",
+    "usage.function": "asked of thinkthen_general_error for a typed question given to another function's call",
     "usage.settings": "asked of thinkthen_general_error for settings R cannot write as JSON",
     "usage.closed": "asked of thinkthen_general_error for a closed client",
     "record.invalid": "asked of thinkthen_general_error for an atomic vector R cannot write as JSON",

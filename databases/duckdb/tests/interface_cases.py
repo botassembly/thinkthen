@@ -39,10 +39,12 @@ def interface(factory):
                     fields = re.findall(r'[(,]\s*"?(text|kind|start_offset|end_offset|probability)"?\s', answer_type)
                     expected = ['text', 'start_offset', 'end_offset'] if function == 'find' else ['kind', 'text', 'start_offset', 'end_offset', 'probability']
                 assert fields == expected, (function, answer_type)
-        row = host.query("SELECT to_json(t) AS result FROM thinkthen_annotate((SELECT 'hello' AS record), questions := '{\"ready\":{\"function\":\"decide\",\"question\":\"Ready?\"}}'::JSON) t")
-        value = json.loads(row[0]['result'])
-        assert value['answer']['ready'] in (True, False, None), value
-        assert value['detail']['ready']['function'] == 'decide', value
+        # The questions come as JSON or as plain text that holds JSON.
+        for cast in ('::JSON', ''):
+            row = host.query("SELECT to_json(t) AS result FROM thinkthen_annotate((SELECT 'hello' AS record), questions := '{\"ready\":{\"function\":\"decide\",\"question\":\"Ready?\"}}'" + cast + ") t")
+            value = json.loads(row[0]['result'])
+            assert value['answer']['ready'] in (True, False, None), (cast, value)
+            assert value['detail']['ready']['function'] == 'decide', (cast, value)
         host.failure("SELECT * FROM thinkthen_relate((SELECT 'Ada works for Acme.' AS record), rules := [struct_pack(name := 'works_for', source := 'person', target := 'organization')])", 'usage.question')
         host.failure("SELECT * FROM thinkthen_filter((SELECT NULL::VARCHAR AS record), 'Ready?')", 'record.missing')
         host.failure("SELECT * FROM thinkthen_filter((SELECT NULL::VARCHAR AS record), 'Ready?', failures := 'row')")

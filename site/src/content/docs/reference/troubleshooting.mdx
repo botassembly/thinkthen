@@ -386,7 +386,7 @@ The command never returns these. An SDK or a database extension returns them wit
 
 ### The answer belongs to another function
 
-**Code:** `usage.function`. **Cause:** your code read a value with the accessor of another function, such as tag labels from a score answer, read kept lines from a call that isn't filter, or passed C an unknown function number. **Fix:** read each answer with its own function's accessor. The `function` field of each answer names it.
+**Code:** `usage.function`. **Cause:** your code passed a question of another function to a typed call, such as a choose question to `decide`, read a value with the accessor of another function, such as tag labels from a score answer, read kept lines from a call that isn't filter, or passed C an unknown function number. **Fix:** pass each question to its own function's call, and read each answer with its own function's accessor. The `function` field of each answer names it.
 
 <span id="usage-abi"></span>
 

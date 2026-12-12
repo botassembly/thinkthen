@@ -231,25 +231,113 @@ unsafe fn case_rows(name: &str) -> (Value, Vec<Vec<Cell>>) {
             settings[key] = value.clone();
         }
     }
-    let request = case["request"].to_string();
-    // SAFETY: the client and call live until their frees below.
+    let request = &case["request"];
+    let toolbox = json!({"entries":{"q":{"question":request["question"]}}}).to_string();
+    // Each record as a database sends it: text, JSON, or NULL for a missing one.
+    let records: Vec<(u32, String)> = request["records"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|record| match record {
+            Value::Null => (thinkthen::records::RecordKind::Missing.abi(), String::new()),
+            Value::String(text) => (thinkthen::records::RecordKind::Text.abi(), text.clone()),
+            other => (
+                thinkthen::records::RecordKind::Json.abi(),
+                other.to_string(),
+            ),
+        })
+        .collect();
+    let label = request["name"].as_str().map(|label| TextView {
+        data: label.as_ptr(),
+        len: label.len(),
+    });
+    // SAFETY: the client, toolbox, question and call live until their frees below.
     unsafe {
         let client = client(&settings);
-        let mut call = ptr::null_mut();
         let mut error = new_error();
-        let result = thinkthen_sql_call_open_json(
+        let question = if request["question"]["function"] == "annotate" {
+            // A toolbox holds plain questions, so annotate's comes as SQL arguments do.
+            let questions = request["question"]["questions"].to_string();
+            let mut arguments = vec![SqlArgument {
+                name: TextView {
+                    data: b"questions".as_ptr(),
+                    len: 9,
+                },
+                value: SqlCell {
+                    kind: THINKTHEN_SQL_JSON,
+                    ..text_cell(&questions)
+                },
+            }];
+            if let Some(field) = request["question"]["field"].as_str() {
+                arguments.push(SqlArgument {
+                    name: TextView {
+                        data: b"field".as_ptr(),
+                        len: 5,
+                    },
+                    value: text_cell(field),
+                });
+            }
+            from_arguments(thinkthen::FunctionName::Annotate, &arguments)
+                .unwrap_or_else(|failure| panic!("{name}: {failure:?}"))
+        } else {
+            let mut opened = ptr::null_mut();
+            let result = thinkthen_toolbox_from_json(
+                toolbox.as_ptr(),
+                toolbox.len(),
+                &mut opened,
+                &mut error,
+            );
+            assert_eq!(result, 0, "{name}: {:?}", taken(&mut error));
+            let mut question = ptr::null_mut();
+            let result =
+                thinkthen_toolbox_select(opened, b"q".as_ptr(), 1, &mut question, &mut error);
+            assert_eq!(result, 0, "{name}: {:?}", taken(&mut error));
+            thinkthen_toolbox_free(opened);
+            question
+        };
+        let mut call = ptr::null_mut();
+        let result = thinkthen_sql_call_open_question(
             client,
-            request.as_ptr(),
-            request.len(),
+            question,
+            label.as_ref().map_or(ptr::null(), ptr::from_ref),
             &mut call,
             &mut error,
         );
         assert_eq!(result, 0, "{name}: {:?}", taken(&mut error));
+        thinkthen_question_free(question);
         // A case's failed records are rows to check, not an error for the call.
         assert_eq!(
             thinkthen_sql_call_set_raise_if_failed(call, 0, ptr::null_mut()),
             0
         );
+        // The call asks for its records before it gives a row.
+        let mut row: HostRow = zeroed();
+        row.struct_size = size_of::<HostRow>() as u32;
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            assert!(
+                Instant::now() < deadline,
+                "{name}: the call asked for no records"
+            );
+            match thinkthen_sql_call_poll(call, 20, None, ptr::null_mut(), &mut row, &mut error) {
+                2 => break,
+                3 => {}
+                other => panic!("{name}: poll gave {other}: {:?}", taken(&mut error)),
+            }
+        }
+        let inputs: Vec<SqlInput> = records
+            .iter()
+            .map(|(kind, data)| SqlInput {
+                kind: *kind,
+                data: data.as_ptr(),
+                len: data.len(),
+            })
+            .collect();
+        if !inputs.is_empty() {
+            let result =
+                thinkthen_sql_call_send_chunk(call, inputs.as_ptr(), inputs.len(), &mut error);
+            assert_eq!(result, 0, "{name}: {:?}", taken(&mut error));
+        }
         let rows = rows(call, &[]);
         thinkthen_sql_call_free(call);
         thinkthen_client_free(client);
@@ -1191,6 +1279,12 @@ fn an_id_that_is_not_json_is_refused_before_anything_is_sent() {
             code("usage.abi")
         );
         taken(&mut error);
+        // So is a count of records with no records.
+        assert_eq!(
+            thinkthen_sql_call_send_chunk(call, ptr::null(), 1, &mut error),
+            code("usage.abi")
+        );
+        taken(&mut error);
         thinkthen_sql_call_end_input(call);
         assert!(rows(call, &[]).is_empty(), "a refused chunk sent a record");
         thinkthen_sql_call_free(call);
@@ -1266,7 +1360,7 @@ fn a_general_row_postgres_cannot_store_fails_on_its_own() {
 }
 
 /// Open a database call from request JSON and read it as a general table function does:
-/// every result, or the code and message the read ended in.
+/// every result, or the code and message the open or a read ended in.
 unsafe fn general_results(
     client: *mut ClientHandle,
     request: &Value,
@@ -1276,16 +1370,18 @@ unsafe fn general_results(
     // SAFETY: the client is live; the call and each buffer are freed before return.
     unsafe {
         let mut call = ptr::null_mut();
-        assert_eq!(
-            thinkthen_sql_call_open_json(
-                client,
-                request.as_ptr(),
-                request.len(),
-                &mut call,
-                ptr::null_mut()
-            ),
-            0
+        let mut error = new_error();
+        let opened = thinkthen_sql_call_open_json(
+            client,
+            request.as_ptr(),
+            request.len(),
+            &mut call,
+            &mut error,
         );
+        if opened != 0 {
+            assert!(call.is_null());
+            return Err((opened, taken(&mut error)));
+        }
         let deadline = Instant::now() + Duration::from_secs(30);
         let ended = loop {
             assert!(Instant::now() < deadline);
@@ -1317,6 +1413,192 @@ unsafe fn general_results(
         };
         thinkthen_sql_call_free(call);
         ended
+    }
+}
+
+/// Every result of a request the general call runs within a database's limits, with no
+/// database in between.
+fn plain_results(request: &Value) -> Vec<Value> {
+    let mut call = thinkthen::Allowed::serving()
+        .call(
+            &request.to_string(),
+            || unreachable!("a local operation opens no client"),
+            thinkthen::Language::Sql,
+            thinkthen::OffsetUnit::CodePoints,
+        )
+        .unwrap();
+    let mut results = Vec::new();
+    loop {
+        match call.next_step().unwrap() {
+            thinkthen::Step::Result(value) => results.push(value),
+            thinkthen::Step::Finished => break results,
+            other => panic!("{request}: {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn the_general_table_function_gives_the_general_calls_json() {
+    let path = root().join("conformance/typed/operation-audit.json");
+    let case: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let mut audit = case["request"].clone();
+    let labels = json!({"operation":"labels","question":audit["manifest"]["question"],
+        "answers":[{"id":7,"answer":false},{"id":2,"answer":true}]});
+    // SAFETY: the client lives until its free below.
+    unsafe {
+        let client = sql_client(&json!({"backend":"stub"}));
+        // A database's labels go straight into its audit as the key, as in any language.
+        let labeled = general_results(client, &labels).unwrap();
+        audit["key"] = labeled[0]["labels"].clone();
+        for request in [labels, audit, json!({"operation":"describe"})] {
+            let seen = general_results(client, &request);
+            assert_eq!(seen, Ok(plain_results(&request)), "{request}");
+        }
+        thinkthen_client_free(client);
+    }
+}
+
+const SPAN: [&str; 2] = ["start", "end"];
+const SQL_SPAN: [&str; 2] = ["start_offset", "end_offset"];
+
+/// A value with every integer span spelled `to` where it was spelled `from`.
+fn spelled(value: &Value, from: [&str; 2], to: [&str; 2]) -> Value {
+    match value {
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|item| spelled(item, from, to)).collect())
+        }
+        Value::Object(fields) => {
+            let span = from
+                .iter()
+                .all(|key| fields.get(*key).is_some_and(Value::is_u64));
+            Value::Object(
+                fields
+                    .iter()
+                    .map(|(key, item)| {
+                        let key = match from.iter().position(|name| *name == key.as_str()) {
+                            Some(index) if span => to[index].to_owned(),
+                            _ => key.clone(),
+                        };
+                        (key, spelled(item, from, to))
+                    })
+                    .collect(),
+            )
+        }
+        other => other.clone(),
+    }
+}
+
+#[test]
+fn a_databases_own_results_go_back_into_its_general_calls() {
+    let path = root().join("conformance/typed/find-unicode.json");
+    let case: Value = serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let server = loopback::Loopback::case(&case).unwrap();
+    let settings = json!({"backend":"systemone","url":server.base(),"api_key":loopback::KEY});
+    let question = &case["request"]["question"];
+    // A request as SQL writes it gives what the general call gives for it written plainly,
+    // with its spans as SQL says them.
+    let same = |client: *mut ClientHandle, request: &Value| -> Vec<Value> {
+        // SAFETY: the client is live until its free below.
+        let seen = unsafe { general_results(client, request) }.unwrap();
+        let plain = plain_results(&spelled(request, SQL_SPAN, SPAN));
+        assert_eq!(
+            Value::Array(seen.clone()),
+            spelled(&Value::Array(plain), SPAN, SQL_SPAN),
+            "{request}"
+        );
+        seen
+    };
+    // SAFETY: the client lives until its free below.
+    unsafe {
+        let client = client(&settings);
+        let asked =
+            json!({"operation":"ask","question":question,"records":case["request"]["records"]});
+        let asked = general_results(client, &asked).unwrap();
+        let answer = asked[0]["answer"].clone();
+        assert!(answer["start_offset"].is_u64(), "{answer}");
+        let ran = same(
+            client,
+            &json!({"operation":"run","question":question,"rows":asked}),
+        );
+        let gold = json!({"start_offset":answer["start_offset"],"end_offset":answer["end_offset"]});
+        let labeled = same(
+            client,
+            &json!({"operation":"labels","question":question,"answers":[{"id":1,"answer":gold}]}),
+        );
+        let audit = json!({"operation":"audit","manifest":ran[0]["manifest"],"rows":ran[0]["rows"],
+            "key":labeled[0]["labels"]});
+        same(client, &audit);
+        // admit checks such a request as opening it would.
+        same(client, &json!({"operation":"admit","request":audit}));
+        // A repeated member is refused, as the plain call refuses it, not read as its last.
+        let repeated = format!(
+            r#"{{"operation":"run","question":{question},"rows":{},"rows":[]}}"#,
+            Value::Array(asked)
+        );
+        let mut call = ptr::null_mut();
+        let mut error = new_error();
+        let opened = thinkthen_sql_call_open_json(
+            client,
+            repeated.as_ptr(),
+            repeated.len(),
+            &mut call,
+            &mut error,
+        );
+        let message = taken(&mut error);
+        assert_eq!(opened, code("usage.question"), "{message}");
+        assert!(
+            message.contains("request.rows") && message.contains("repeated field"),
+            "{message}"
+        );
+        assert!(call.is_null());
+        thinkthen_client_free(client);
+    }
+}
+
+/// An interrupt check that says stop from its second call on, counting in its context.
+unsafe extern "C" fn second_probe_stops(context: *mut std::ffi::c_void) -> u8 {
+    // SAFETY: the context is the test's counter, live through the poll.
+    let probes = unsafe { &*context.cast::<std::sync::atomic::AtomicU32>() };
+    u8::from(probes.fetch_add(1, std::sync::atomic::Ordering::SeqCst) >= 1)
+}
+
+#[test]
+fn an_interrupt_during_the_wait_stops_a_general_call_as_cancelled() {
+    // SAFETY: the client and call live until their frees below.
+    unsafe {
+        let client = sql_client(&json!({"backend":"stub"}));
+        let request = json!({"operation":"describe"}).to_string();
+        let mut call = ptr::null_mut();
+        assert_eq!(
+            thinkthen_sql_call_open_json(
+                client,
+                request.as_ptr(),
+                request.len(),
+                &mut call,
+                ptr::null_mut()
+            ),
+            0
+        );
+        // The check passes before the wait and stops the call after it, when a result is
+        // already ready: the result is not handed over.
+        let probes = std::sync::atomic::AtomicU32::new(0);
+        let mut out = Buffer {
+            data: ptr::null_mut(),
+            len: 0,
+        };
+        let mut error = new_error();
+        let result = thinkthen_sql_call_poll_json(
+            call,
+            20,
+            Some(second_probe_stops),
+            ptr::from_ref(&probes).cast_mut().cast(),
+            &mut out,
+            &mut error,
+        );
+        let message = taken(&mut error);
+        assert_eq!(result, code("local.cancelled"), "{message}");
+        thinkthen_sql_call_free(call);
+        thinkthen_client_free(client);
     }
 }
 

@@ -138,7 +138,7 @@ jobs:
         run: python3 scripts/release-workflow attach registries release "$RELEASE_SHA"
       - name: Admit the complete release before transporting it to consumers
         id: admit-release
-        if: always() && steps.attach-registries.outcome == 'success' && steps.tag-source-install.outcome == 'success'
+        if: always() && steps.attach-registries.outcome == 'success' && steps.tag-source-install.outcome == 'success' && steps.crate-install.outcome == 'success'
         env:
           RELEASE_TAG: ${{ needs.source.outputs.tag }}
           RELEASE_SHA: ${{ needs.source.outputs.sha }}

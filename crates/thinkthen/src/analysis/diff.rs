@@ -336,18 +336,22 @@ pub(crate) fn compare_threshold(
         left: run.manifest.question_identity.clone(),
         right: right.question_identity.clone(),
     };
+    // A version-2 run keys labels by meaning, which a new bar keeps; a
+    // version-1 run keys them by execution, so each label is copied across.
+    let left_labels = run.manifest.label_identity()?;
+    let right_labels = right.label_identity()?;
     let mut gold = gold;
     if let Some(labels) = &mut gold
-        && right.question_identity != run.manifest.question_identity
+        && right_labels != left_labels
     {
         let copies = labels
             .iter()
             .map(|label| {
-                if label.question_identity != run.manifest.question_identity {
+                if label.question_identity != left_labels {
                     return Err(invalid("threshold gold belongs to a different question"));
                 }
                 let mut copy = label.clone();
-                copy.question_identity = right.question_identity.clone();
+                copy.question_identity.clone_from(&right_labels);
                 Ok(copy)
             })
             .collect::<Result<Vec<_>, _>>()?;

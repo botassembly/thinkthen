@@ -6,7 +6,7 @@
 #include <limits.h>
 
 static char *model;
-static int backend;
+static char *backend;
 static int batch;
 static int retries;
 static int backoff;
@@ -192,8 +192,8 @@ thinkthen_client *tt_client(TtOwner *owner)
     char *policy_snapshot;
     size_t policy_length = 0;
     int result;
-    if (backend)
-        arguments[count++] = setting("backend", THINKTHEN_SQL_TEXT, 0, GetConfigOption("thinkthen.backend", false, false));
+    if (backend[0])
+        arguments[count++] = setting("backend", THINKTHEN_SQL_TEXT, 0, backend);
     if (model[0])
         arguments[count++] = setting("model", THINKTHEN_SQL_TEXT, 0, model);
     if (batch)

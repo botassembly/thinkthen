@@ -14,6 +14,8 @@ def ruby_questions
           client.choose(toolbox.choose(:topic), "refund").to_h, "question snapshots its required domain")
     assert(question.frozen? && toolbox.frozen?, "typed questions are immutable")
     raises(ThinkThen::UsageError) { toolbox.choose(:absent) }
+    equal(:"usage.function", raises(ThinkThen::UsageError) { client.decide(toolbox.choose(:topic), "refund") }.code,
+          "a question of another function")
     raises(ArgumentError) { client.choose(question, "refund", choices: ["changed", "extra"]) }
     annotation = client.annotate(ThinkThen::AnnotationQuestions.new(**{"topic" => toolbox.choose(:topic)}), "refund")
     assert(annotation.answered?, "toolbox annotation returns an outer answered row")

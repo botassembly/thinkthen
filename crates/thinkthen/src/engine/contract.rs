@@ -151,7 +151,6 @@ impl Engine {
             jobs,
             permits,
         } = input;
-        let mut report = super::input_report::InputReport::new(self.batch.get().get());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut packer = Packer::new(
                 question,
@@ -165,42 +164,33 @@ impl Engine {
             // Reserve space before asking the input owner for another batch.
             permits.recv().map_err(|_| fault())?;
             let mut place = 0;
-            let mut send =
-                |chunk, report: &mut super::input_report::InputReport| -> Result<(), Error> {
-                    self.cancel.complete(Ok(()))?;
-                    events.send(Event::Queued).map_err(|_| fault())?;
-                    jobs.send((place, chunk)).map_err(|_| fault())?;
-                    report.packed();
-                    place += 1;
-                    permits.recv().map_err(|_| fault())?;
-                    Ok(())
-                };
+            let mut send = |chunk| -> Result<(), Error> {
+                self.cancel.complete(Ok(()))?;
+                events.send(Event::Queued).map_err(|_| fault())?;
+                jobs.send((place, chunk)).map_err(|_| fault())?;
+                place += 1;
+                permits.recv().map_err(|_| fault())?;
+                Ok(())
+            };
             for record in records {
                 self.cancel.complete(Ok(()))?;
                 let chunk = match record {
-                    RecordEvent::Record(record) => {
-                        report.record();
-                        packer.push(record)
-                    }
-                    RecordEvent::Flush => {
-                        report.idle(packer.pending_records());
-                        packer.flush()
-                    }
+                    RecordEvent::Record(record) => packer.push(record),
+                    RecordEvent::Flush => packer.flush(),
                 };
                 if let Some(chunk) = chunk {
-                    send(chunk, &mut report)?;
+                    send(chunk)?;
                 }
                 if let Some(chunk) = packer.flush_full() {
-                    send(chunk, &mut report)?;
+                    send(chunk)?;
                 }
             }
             if let Some(chunk) = packer.finish() {
-                send(chunk, &mut report)?;
+                send(chunk)?;
             }
             Ok(())
         }))
         .unwrap_or_else(|_| Err(fault()));
-        report.finish(result.is_ok());
         let _ = events.send(Event::Producer(result));
     }
     /// Hand rows to `sink` in input order, returning a permit for each request handed on.

@@ -697,6 +697,60 @@ fn band_fitting_answers_as_many_training_cases_as_the_error_target_allows() {
     }
 }
 
+/// A coverage floor keeps the band with the fewest wrong answers among the
+/// bands that answer enough cases, not the band that answers the most.
+#[test]
+fn band_fitting_with_a_coverage_floor_abstains_where_answers_are_wrong() {
+    let directory = tempfile::tempdir().unwrap();
+    let (rows, manifest, key) = inputs(directory.path());
+    let template = saved_run(&manifest, Decide::new("Is it ready?").unwrap().into(), 20);
+    let holdout = directory.path().join("held-out.json");
+    std::fs::write(&holdout, "[17,18,19,20]").unwrap();
+    let mut saved = String::new();
+    let mut labels = String::new();
+    // Twelve training cases are easy; four near 0.5 split evenly, so only a
+    // band that leaves them unanswered makes no mistakes.
+    let cases = [0.1, 0.15, 0.2, 0.25, 0.3, 0.3]
+        .map(|p| (p, false))
+        .into_iter()
+        .chain([0.75, 0.8, 0.85, 0.9, 0.9, 0.95].map(|p| (p, true)))
+        .chain([(0.5, true), (0.5, false), (0.52, true), (0.52, false)])
+        .chain([(0.2, false), (0.8, true), (0.5, true), (0.5, false)]);
+    for (id, (probability, gold)) in (1..).zip(cases) {
+        let mut row = template.clone();
+        row["id"] = json!(id);
+        row["position"] = json!(id);
+        row["probability"] = json!(probability);
+        row["answer"] = json!(probability >= 0.5);
+        saved.push_str(&format!("{row}\n"));
+        let label = json!({
+            "case_id": id,
+            "question_identity": row["source"]["question_identity"],
+            "gold": gold,
+        });
+        labels.push_str(&format!("{label}\n"));
+    }
+    std::fs::write(&rows, saved).unwrap();
+    std::fs::write(&key, labels).unwrap();
+
+    for limit in ["0.75", "0.5"] {
+        let output = audit_command(&rows, &manifest, &key)
+            .args(["--fit-threshold", "--fit-band", "--min-coverage", limit])
+            .arg("--holdout")
+            .arg(&holdout)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["training_cases"], 16);
+        assert_eq!(
+            report["fitted_threshold"],
+            json!({"low": 0.5, "high": 0.53}),
+            "--min-coverage {limit}"
+        );
+    }
+}
+
 #[test]
 fn threshold_fit_requires_opt_in_for_a_moving_alias() {
     let directory = tempfile::tempdir().unwrap();

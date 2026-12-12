@@ -156,8 +156,9 @@ where S.Element: Encodable & Sendable {
 }
 
 /// An async sequence, read in one task of its own so that a cancelled stream never waits for a
-/// source that ignores cancellation. The task asks the source for a record only when the core
-/// asks for one; a record that arrives after the stream is cancelled is dropped.
+/// source that ignores cancellation. The task starts at the first read, so a stream never read
+/// holds no task, and asks the source for a record only when the core asks for one; a record
+/// that arrives after the stream is cancelled is dropped.
 private final class AsyncSource: RecordSource {
   private struct State {
     var asked: CheckedContinuation<Bool, Never>?
@@ -170,23 +171,29 @@ private final class AsyncSource: RecordSource {
   }
   private let state = Mutex(State())
   private let task = Mutex<Task<Void, Never>?>(nil)
+  /// The reading task's work, given the source it serves.
+  private let read: @Sendable (AsyncSource) async -> Void
 
   init<S: AsyncSequence & Sendable>(_ source: S) where S.Element: Encodable & Sendable {
-    task.withLock { task in
-      task = Task { [self] in
-        var iterator = source.makeAsyncIterator()
-        while await asked() {
-          let result: Result<InputRecord?, any Error>
-          do { result = .success(try await iterator.next().map(InputRecord.init)) } catch {
-            result = .failure(error)
-          }
-          let waiting = state.withLock { state in
-            defer { state.waiting = nil }
-            return state.waiting
-          }
-          waiting?.resume(returning: result)
+    read = { owner in
+      var iterator = source.makeAsyncIterator()
+      while await owner.asked() {
+        let result: Result<InputRecord?, any Error>
+        do { result = .success(try await iterator.next().map(InputRecord.init)) } catch {
+          result = .failure(error)
         }
+        let waiting = owner.state.withLock { state in
+          defer { state.waiting = nil }
+          return state.waiting
+        }
+        waiting?.resume(returning: result)
       }
+    }
+  }
+  private func startReading() {
+    task.withLock { task in
+      guard task == nil, !state.withLock({ $0.stopped }) else { return }
+      task = Task { [self] in await read(self) }
     }
   }
   /// Wait until the reading task asks for a record; false once the stream stops.
@@ -205,6 +212,7 @@ private final class AsyncSource: RecordSource {
     }
   }
   func next() async throws -> InputRecord? {
+    startReading()
     let result = await withCheckedContinuation { continuation in
       let ask: Ask = state.withLock { state in
         if state.stopped { return .stopped }

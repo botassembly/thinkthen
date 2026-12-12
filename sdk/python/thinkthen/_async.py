@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncIterable, Iterable, Mapping
 from typing import Any, TypeVar, overload
 from weakref import WeakSet
 
@@ -25,7 +25,7 @@ from ._questions import (
     TagQuestion,
 )
 from ._runtime import Cancel, single_record
-from ._streams import AsyncKeptStream, AsyncRowStream
+from ._streams import AsyncCallStream, AsyncKeptStream, AsyncRowStream
 from ._types import (
     AnnotateRow,
     BackendInput,
@@ -73,7 +73,7 @@ class AsyncClient:
             max_requests=max_requests,
             retry=retry,
         )
-        self._active: WeakSet[AsyncRowStream[Any]] = WeakSet()
+        self._active: WeakSet[AsyncRowStream[Any] | AsyncCallStream] = WeakSet()
 
     @property
     def settings(self) -> ClientSettings:
@@ -103,6 +103,18 @@ class AsyncClient:
         for stream in active:
             await stream.aclose()
         await asyncio.to_thread(self._client.close)
+
+    def call(
+        self,
+        request: Mapping[str, object],
+        records: Iterable[Record] | AsyncIterable[Record] | None = None,
+    ) -> AsyncCallStream:
+        """Run any operation the core offers; see ``Client.call``."""
+        stream = AsyncCallStream(
+            lambda: self._client._call(request, records, asynchronous=True)
+        )
+        self._active.add(stream)
+        return stream
 
     def _rows(
         self,

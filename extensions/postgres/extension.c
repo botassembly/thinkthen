@@ -145,6 +145,7 @@ Datum thinkthen_pg_call(PG_FUNCTION_ARGS)
 {
     ReturnSetInfo *result = (ReturnSetInfo *)fcinfo->resultinfo;
     MemoryContext invocation;
+    MemoryContext row_context;
     MemoryContext previous;
     TtOwner *owner;
     thinkthen_client *client;
@@ -156,6 +157,8 @@ Datum thinkthen_pg_call(PG_FUNCTION_ARGS)
     InitMaterializedSRF(fcinfo, MAT_SRF_USE_EXPECTED_DESC);
     owner = invocation_owner(&invocation);
     previous = MemoryContextSwitchTo(invocation);
+    /* Each result's text and jsonb live only until the tuplestore has copied them. */
+    row_context = AllocSetContextCreate(invocation, "ThinkThen output row", ALLOCSET_DEFAULT_SIZES);
     request = JsonbToCString(NULL, &PG_GETARG_JSONB_P(0)->root, 0);
     request = tt_utf8(request, strlen(request), &length);
     client = tt_client(owner);
@@ -173,11 +176,14 @@ Datum thinkthen_pg_call(PG_FUNCTION_ARGS)
         if (code == THINKTHEN_NEEDS_INPUT)
             TT_BRIDGE(thinkthen_sql_call_end_input(owner->call));
         else if (code == THINKTHEN_OK) {
+            MemoryContext output_previous = MemoryContextSwitchTo(row_context);
             text *json = tt_server_text((const char *)owner->result.data, owner->result.len);
             Datum value = DirectFunctionCall1(jsonb_in, CStringGetDatum(text_to_cstring(json)));
             bool null = false;
             TT_BRIDGE(thinkthen_buffer_free(&owner->result));
             tuplestore_putvalues(result->setResult, result->setDesc, &value, &null);
+            MemoryContextSwitchTo(output_previous);
+            MemoryContextReset(row_context);
         }
     }
     MemoryContextSwitchTo(previous);

@@ -548,7 +548,7 @@ SET thinkthen_batch = 16;
 
 | Setting | Default | Sets |
 | --- | --- | --- |
-| `thinkthen_backend` | `systemone` | The service: `systemone` or `openai` |
+| `thinkthen_backend` | `systemone` | The service: `systemone`, `openai`, or one the file in `THINKTHEN_SQL_CONFIG` names |
 | `thinkthen_model` | the service's default | The model |
 | `thinkthen_batch` | the engine's default | The most questions in one request |
 | `thinkthen_max_retries` | 3 | Retries after a failed request, from 0 to 3 |
@@ -580,6 +580,8 @@ Two tests let you sort rows by meaning:
 - `status <> 'answered'` finds every row with no answer. That covers not sure and failed.
 - `status = 'failed'` finds every row where something went wrong. Not sure is a result and not an error.
 
+HTTP 401 or 403 stops the call with `backend.status`. The call also stops when every request in its first batch fails and at least one failure has an HTTP status from 400 through 499. These are statement errors even without `raise_if_failed`; other service failures follow the failed-row rule above.
+
 A failed row's `error_code` is one of eight: `record.empty`, `record.missing`, `record.invalid`, `record.json`, `record.too-large`, `backend.transport`, `backend.status` and `backend.reply`. Every other code belongs to a failed statement. Branch on the code, never on the message, which is written for people and can change.
 
 A raised error is DuckDB's `Invalid Input Error`, and its message starts with the code, as in `Invalid Input Error: usage.threshold: ...`. For failed records, that prefix is followed by the first failed record's code, how many failed out of those judged, the first failed position and its actual reason.
@@ -588,7 +590,7 @@ When an error is raised for failed records, treat any rows your program had alre
 
 ## Any operation
 
-`thinkthen_call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as JSON in its `result` column. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes. This asks whether `describe` is one of them:
+`thinkthen_call` runs any operation the library offers, from a request written as JSON, and gives one row for each result, as JSON in its `result` column. Each result is the library's own JSON, except that a span says `start_offset` and `end_offset`, as the answer columns do; rows, labels and saved runs you hand back to another call may say them either way. An operation added to the library can be called this way the day it lands, before it has a function of its own. `{"operation": "describe"}` lists every operation with the request it takes. This asks whether `describe` is one of them:
 
 ```sql
 SELECT list_contains(json_extract_string(result, '$.operations[*].name'), 'describe') AS listed

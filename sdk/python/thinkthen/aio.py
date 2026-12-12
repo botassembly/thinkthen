@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterable, Iterable
+from collections.abc import AsyncIterable, Iterable, Mapping
 from typing import Any, TypeVar, overload
 from weakref import WeakKeyDictionary
 
@@ -25,7 +25,7 @@ from ._questions import (
     TagQuestion,
 )
 from ._runtime import Cancel
-from ._streams import AsyncKeptStream, AsyncRowStream
+from ._streams import AsyncCallStream, AsyncKeptStream, AsyncRowStream
 from ._types import (
     AnnotateRow,
     ChoiceInput,
@@ -72,6 +72,16 @@ async def aclose_default_client() -> None:
     client = _defaults.pop(asyncio.get_running_loop(), None)
     if client is not None:
         await client.aclose()
+
+
+def call(
+    request: Mapping[str, object],
+    records: Iterable[Record] | AsyncIterable[Record] | None = None,
+    *,
+    client: AsyncClient | None = None,
+) -> AsyncCallStream:
+    """Run any operation the core offers; see ``AsyncClient.call``."""
+    return (_default() if client is None else client).call(request, records)
 
 
 @overload
@@ -585,6 +595,7 @@ __all__ = [
     "aclose_default_client",
     "annotate",
     "annotate_stream",
+    "call",
     "choose",
     "choose_stream",
     "decide",

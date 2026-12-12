@@ -25,7 +25,7 @@
     "local.io": "worded here for a library that cannot be found or opened, before the core is loaded to word it, and for a toolbox file Swift cannot read or write",
     "usage.abi": "for a library thinkthen_abi_compatible refuses, with the header's message, and worded here for one missing a general function, which the layer must not call",
     "internal.bug": "worded here for a result Swift cannot read, which only a fault in ThinkThen gives",
-    "usage.argument": "asked of thinkthen_general_error, whose message is a supported argument value, for a stream read twice or by two tasks at once, a request Swift cannot write as JSON, a value Record.encoding cannot encode, saved names Swift would merge, and a saved question of another function given to a call",
+    "usage.argument": "asked of thinkthen_general_error, whose message is a supported argument value, for a stream read twice or by two tasks at once, a request Swift cannot write as JSON, a value Record.encoding cannot encode, and saved names Swift would merge",
     "usage.question": {
       "reason": "asked of thinkthen_general_error, whose message is a JSON-representable question object, for a question Swift cannot write as JSON or saved question text that is not JSON; and with a site, worded as the core's enum checks, for a form entry whose saved words are not the enum's cases in order, or an answer word outside the enum",
       "sites": [
@@ -40,7 +40,7 @@
       ]
     },
     "usage.function": {
-      "reason": "asked of thinkthen_general_error with a site, worded as the core's form lookup, for a form entry of another function; a toolbox entry is refused by the toolbox operation's select",
+      "reason": "asked of thinkthen_general_error for a saved question of another function given to a call; and with a site, worded as the core's form lookup, for a form entry of another function; a toolbox entry is refused by the toolbox operation's select",
       "sites": [
         "form_function"
       ]

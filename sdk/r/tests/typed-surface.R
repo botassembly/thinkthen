@@ -125,6 +125,9 @@ for (call in list(
             grepl("received unknown field", conditionMessage(error), fixed = TRUE),
             grepl("did you mean", conditionMessage(error), fixed = TRUE))
 }
+# A typed question of another function is refused with the code every language gives.
+condition(tt_decide("refund", tt_choose_question("Which team?", c("billing", "shipping")), client = tt_client(backend = "stub")),
+          "thinkthen_usage_error", "usage.function")
 # Unnamed dots retain the host conversion error without evaluating their values.
 unnamed <- condition(tt_decide_question("Ready?", TRUE), "thinkthen_usage_error", "usage.argument")
 unevaluated <- condition(tt_decide_question("Ready?", stop("must stay unevaluated")),

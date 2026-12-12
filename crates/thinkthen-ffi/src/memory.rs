@@ -186,14 +186,15 @@ impl ClientHandle {
             thinkthen::Allowed::default(),
         )
     }
-    /// A client a database opened for its users' statements: its general calls run within
+    /// A client a database opened for its users' statements: its general calls speak SQL and
+    /// count text positions in characters, as its question calls do, and run within
     /// [`thinkthen::Allowed::serving`], so they touch no file, start no program and ask only
     /// this backend.
     pub(crate) fn sql(engine: Engine) -> Self {
         Self(
             engine,
-            thinkthen::Language::C,
-            thinkthen::OffsetUnit::Utf8,
+            thinkthen::Language::Sql,
+            thinkthen::OffsetUnit::CodePoints,
             thinkthen::Allowed::serving(),
         )
     }

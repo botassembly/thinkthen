@@ -311,6 +311,22 @@ test("unsupported host values produce coded secret-free errors before requests o
   } finally {await client.close();await server.close();}
 });
 
+// Feature: plain JavaScript can pass another function's question or a function option; a typed call runs only its own.
+test("typed calls refuse a question or option naming another function before any request", async () => {
+  const server = await backend(caseFor({},[],[]));
+  const client = new sdk.Client({url:server.url});
+  const mismatch = error => error instanceof sdk.UsageError && error.code === "usage.function";
+  const team = {function:"choose",question:"Team?",choices:["billing","shipping"]};
+  try {
+    await assert.rejects(client.decide(team,"evidence"),mismatch);
+    await assert.rejects(client.decideStream(team,["evidence"]).toArray(),mismatch);
+    await assert.rejects(client.decide("Ready?","evidence",{function:"choose"}),mismatch);
+    await assert.rejects(client.recognize("evidence",{function:"decide",question:"Ready?"}),mismatch);
+    await assert.rejects(client.relate("evidence",{function:"decide",question:"Ready?"}),mismatch);
+    assert.equal(await server.count(),0);
+  } finally {await client.close();await server.close();}
+});
+
 // Feature: unordered relation rules translate direction in both input and output.
 test("either relation rules retain the native direction flag", async () => {
   const {readFile} = await import("node:fs/promises");

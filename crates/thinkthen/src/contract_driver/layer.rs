@@ -15,7 +15,7 @@ pub use sql::{
 };
 pub use sql_values::{
     SQL_COLUMNS, SqlCell, sql_argument_names, sql_cells, sql_general_call_error,
-    sql_question_arguments, sql_question_call_error, sql_rename,
+    sql_question_arguments, sql_question_call_error, sql_request, sql_spans,
 };
 /// Reject incompatible native versions before any row or client operation.
 /// # Errors

@@ -18,7 +18,6 @@ use crate::{Cancel, Error, RetryPolicy};
 mod contract;
 #[cfg(test)]
 mod contract_tests;
-mod input_report;
 mod limits;
 mod threads;
 #[cfg(test)]

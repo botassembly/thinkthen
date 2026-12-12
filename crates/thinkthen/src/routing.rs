@@ -157,15 +157,26 @@ impl RouteRule {
     /// Read a saved routing rule.
     ///
     /// # Errors
-    /// Refuses invalid JSON, another version, and routes to unnamed candidates.
+    /// Refuses invalid JSON, another version, routes to unnamed candidates,
+    /// a question other than decide and a capability form other than annotate.
     pub(crate) fn from_json(json: &str) -> Result<Self, Error> {
         let rule: Self =
             serde_json::from_str(json).map_err(|_| invalid("invalid routing rule JSON"))?;
         let named = |name: &str| rule.candidates.iter().any(|c| c.backend == name);
-        let valid = match &rule.policy {
-            Policy::Cascade { low, high } => rule.candidates.len() == 2 && low <= high,
-            Policy::Tree { tree, fallback, .. } => named(fallback) && leaves(tree, &named),
-        };
+        let valid = matches!(rule.question, Question::Decide(_))
+            && match &rule.policy {
+                Policy::Cascade { low, high } => rule.candidates.len() == 2 && low <= high,
+                Policy::Tree {
+                    form,
+                    tree,
+                    fallback,
+                    ..
+                } => {
+                    matches!(**form, Question::Annotate(_))
+                        && named(fallback)
+                        && leaves(tree, &named)
+                }
+            };
         if rule.version != RULE_VERSION || rule.candidates.len() < 2 || !valid {
             return Err(invalid("incompatible routing rule"));
         }

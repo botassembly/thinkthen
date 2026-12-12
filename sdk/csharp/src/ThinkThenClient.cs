@@ -53,7 +53,16 @@ public sealed partial class ThinkThenClient : IDisposable, IAsyncDisposable
     /// <summary>Returns a copied cumulative snapshot, also available after disposal.</summary>
     public Usage Usage
     {
-        get { lock (lifecycle) return finalUsage ?? ReadUsage(false); }
+        get
+        {
+            lock (lifecycle)
+            {
+                if (finalUsage is not null) return finalUsage;
+                // A disposal whose settled read failed kept no snapshot, as Java's close keeps none.
+                if (client.IsClosed) throw Errors.Layer("usage.closed");
+                return ReadUsage(false);
+            }
+        }
     }
     private Usage ReadUsage(bool settled)
     {

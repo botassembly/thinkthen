@@ -176,8 +176,11 @@ impl Allowed {
             .is_none_or(|names| names.contains(&operation.name))
     }
 
-    /// Refuse a request larger than these limits allow, before it is read.
-    fn sized<'a>(&self, request: &'a str) -> Result<&'a str, Error> {
+    /// Refuse a request larger than these limits allow, before it is read, as
+    /// [`Allowed::call`] does; a host that reads a request itself first checks it here.
+    /// # Errors
+    /// `usage.question` for a request larger than these limits allow.
+    pub fn sized<'a>(&self, request: &'a str) -> Result<&'a str, Error> {
         if request.len() <= self.request_bytes {
             return Ok(request);
         }

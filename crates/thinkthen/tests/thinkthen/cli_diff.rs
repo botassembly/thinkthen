@@ -192,3 +192,123 @@ fn a_derived_threshold_row_matches_the_engines_answer() {
     }
     assert_eq!(server.count(), 2);
 }
+
+/// A run saved by `decide --save-run` and labelled by the `labels` call
+/// diffs at a new cut or band with those labels, by command and general call.
+#[test]
+fn a_saved_run_diffs_at_a_new_bar_with_its_reviewed_labels() {
+    let directory = tempfile::tempdir().unwrap();
+    let path = |name: &str| directory.path().join(name);
+    let messages = [
+        "Please refund this.",
+        "Where is my order?",
+        "I want my money back.",
+        "Thanks!",
+    ];
+    let records: String = (1..)
+        .zip(messages)
+        .map(|(id, text)| format!("{}\n", json!({"id": id, "text": text})))
+        .collect();
+    std::fs::write(path("messages.jsonl"), records).unwrap();
+    let decided = support::command()
+        .args(["decide", "Do they request a refund?"])
+        .arg(path("messages.jsonl"))
+        .args([
+            "--json",
+            "--field",
+            "/text",
+            "--backend",
+            "stub",
+            "--save-run",
+        ])
+        .arg(path("run.json"))
+        .output()
+        .unwrap();
+    assert_eq!(decided.status.code(), Some(0), "{decided:?}");
+    std::fs::write(path("rows.jsonl"), &decided.stdout).unwrap();
+    let gold = |id: &Value| id.as_i64().unwrap() % 2 == 1;
+    let request = json!({
+        "operation": "labels",
+        "question": {"function": "decide", "question": "Do they request a refund?"},
+        "answers": (1..=4).map(|id| json!({"id": id, "answer": id % 2 == 1})).collect::<Vec<_>>(),
+    });
+    std::fs::write(path("labels.json"), request.to_string()).unwrap();
+    let labelled = support::command()
+        .arg("call")
+        .arg(path("labels.json"))
+        .output()
+        .unwrap();
+    assert_eq!(labelled.status.code(), Some(0), "{labelled:?}");
+    let labels = serde_json::from_slice::<Value>(&labelled.stdout).unwrap()["labels"].clone();
+    let key: String = labels
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|label| format!("{label}\n"))
+        .collect();
+    std::fs::write(path("labels.jsonl"), key).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&std::fs::read(path("run.json")).unwrap()).unwrap();
+    assert_eq!(manifest["version"], 2);
+    let rows = String::from_utf8(decided.stdout)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect::<Vec<Value>>();
+
+    let bars: [(&[&str], Value, f64, f64); 2] = [
+        (&["--threshold", "0.8"], json!(0.8), 0.8, 0.8),
+        (
+            &["--low", "0.2", "--high", "0.8"],
+            json!({"low": 0.2, "high": 0.8}),
+            0.2,
+            0.8,
+        ),
+    ];
+    for (bar, threshold, low, high) in bars {
+        let output = support::command()
+            .arg("diff")
+            .arg(path("rows.jsonl"))
+            .arg("--manifest")
+            .arg(path("run.json"))
+            .args(bar)
+            .arg("--key")
+            .arg(path("labels.jsonl"))
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0), "{bar:?}: {output:?}");
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        let counts = &report["counts"];
+        assert_eq!(counts["paired_labeled"], 4, "{bar:?}: {counts}");
+        let (mut gained, mut lost) = (0, 0);
+        for case in report["cases"].as_array().unwrap() {
+            let truth = gold(&case["case_id"]);
+            let p = case["left"]["probability"].as_f64().unwrap();
+            let left = case["left"]["answer"] == json!(truth);
+            let right = (p >= high && truth) || (p < low && !truth);
+            assert_eq!(case["left_correct"], json!(left), "{bar:?}: {case}");
+            assert_eq!(case["right_correct"], json!(right), "{bar:?}: {case}");
+            gained += usize::from(!left && right);
+            lost += usize::from(left && !right);
+        }
+        assert_eq!(counts["gained_correct"], gained, "{bar:?}: {counts}");
+        assert_eq!(counts["lost_correct"], lost, "{bar:?}: {counts}");
+
+        let request = json!({
+            "operation": "diff",
+            "left": {"manifest": manifest, "rows": rows},
+            "threshold": threshold,
+            "key": labels,
+        });
+        std::fs::write(path("diff.json"), request.to_string()).unwrap();
+        let called = support::command()
+            .arg("call")
+            .arg(path("diff.json"))
+            .output()
+            .unwrap();
+        assert_eq!(called.status.code(), Some(0), "{bar:?}: {called:?}");
+        let called: Value = serde_json::from_slice(&called.stdout).unwrap();
+        assert_eq!(called["counts"], report["counts"], "{bar:?}");
+        assert_eq!(called["cases"], report["cases"], "{bar:?}");
+    }
+}

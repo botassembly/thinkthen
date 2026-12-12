@@ -27,6 +27,13 @@ step() {
 }
 step native
 unset THINKTHEN_API_KEY OPENAI_API_KEY THINKTHEN_BASE_URL THINKTHEN_BATCH THINKTHEN_LIBRARY CLASSPATH JAVA_TOOL_OPTIONS JDK_JAVA_OPTIONS
+# The job's cores, Relay's share or else the machine's. The checks' pools run that many JVMs at
+# once, each on one core (ONE_CORE in scripts/guide_java.py), and Maven sizes its own JVM to the job.
+jvm_cores=${RELAY_JOB_CORES:-$(getconf _NPROCESSORS_ONLN)}
+jvm_cores=${jvm_cores%%.*}
+[ "$jvm_cores" -ge 1 ] || jvm_cores=1
+PYTHON_CPU_COUNT=$jvm_cores MAVEN_OPTS="-XX:ActiveProcessorCount=$jvm_cores"
+export PYTHON_CPU_COUNT MAVEN_OPTS
 "$JAVA_HOME/bin/java" -version
 "$JAVA_HOME/bin/javac" -version
 if [ -n "${THINKTHEN_JVM_NATIVE_ASSETS:-}" ]; then
@@ -101,8 +108,8 @@ mkdir -p "$scratch/home"
 XDG_CACHE_HOME="$scratch/home/.cache"
 export XDG_CACHE_HOME
 java() { command "$JAVA_HOME/bin/java" "-Duser.home=$scratch/home" "$@"; }
-# The guide examples and the isolation check share no files, so they run side by side;
-# each prints its own log and seconds when all have ended.
+# The guide examples and the isolation check run one after another: each sizes its own JVMs
+# to the job's cores, so side by side they would ask for several times as many.
 java_examples() {
     if [ "$java_host_only" = 1 ]; then
         "$jvm_python" "$root/scripts/java-example-check" "$classpath" "$scratch/target/classes" --host-only
@@ -121,26 +128,15 @@ kotlin_examples() {
 isolation() {
     "$jvm_python" "$root/scripts/jvm-isolation-test" "$native_input" "$THINKTHEN_NATIVE_FIXTURES/wrong-major.${jvm_library##*.}" "$jvm_platform" "$jvm_library"
 }
-beside() {
-    ( started=$(date +%s); outcome=0; "$1" > "$scratch/$1.log" 2>&1 || outcome=$?
-      printf '%s %s\n' "$outcome" "$(( $(date +%s) - started ))" > "$scratch/$1.status" ) &
-}
 if [ "$jvm_tail" = 0 ] && [ "$jvm_after_kotlin_abi" = 0 ]; then
 step readme-examples
 "$jvm_python" "$root/scripts/sdk-readme-examples" jvm "$classpath" "$scratch/m2" "$scratch/home"
-step examples-and-isolation
-beside java_examples
-beside kotlin_examples
-beside isolation
-wait
-side_failed=0
-for side in java_examples kotlin_examples isolation; do
-    cat "$scratch/$side.log"
-    read -r side_status side_seconds < "$scratch/$side.status"
-    printf 'Step %s: %s seconds (exit %s)\n' "$side" "$side_seconds" "$side_status"
-    [ "$side_status" = 0 ] || side_failed=1
-done
-[ "$side_failed" = 0 ]
+step java-examples
+java_examples
+step kotlin-examples
+kotlin_examples
+step isolation
+isolation
 step consumer-cases
 java --enable-native-access=ALL-UNNAMED -cp "$classpath" ConsumerCases "$root/construction/stub.json"
 "$jvm_python" "$root/scripts/native-lookup-check" --embedded "$native_input" -- "$JAVA_HOME/bin/java" "-Duser.home=$scratch/home" \

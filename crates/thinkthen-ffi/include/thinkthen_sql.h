@@ -173,7 +173,10 @@ extern "C" {
  * Open a client for a database extension from settings JSON and the administrator's allowed
  * backends and models.
  *
- * allowed is JSON, or empty for no limit. Returns THINKTHEN_OK with *out set, or a negative
+ * allowed lists the backend:model pairs the administrator allows, separated by commas; a model
+ * of * allows every model of that backend. An empty list allows nothing, and NULL with
+ * allowed_len 0 allows only the default backend and its default model.
+ * Returns THINKTHEN_OK with *out set, or a negative
  * code with *out set to NULL: -THINKTHEN_CODE_USAGE_SQL_POLICY for a policy that is not valid,
  * -THINKTHEN_CODE_USAGE_SQL_SELECTION when it does not allow the chosen backend and model,
  * another usage code for settings that are not valid, or -THINKTHEN_CODE_USAGE_ABI when the
@@ -244,13 +247,14 @@ int32_t thinkthen_sql_call_open_question(const thinkthen_client *client,
 /**
  * Open a database call from request JSON, for a database's general table function.
  *
- * A request with an "operation" is what thinkthen_general_open takes, and the client's limits
- * apply: a request that reads or writes a file, starts a program, or asks another backend
- * fails with -THINKTHEN_CODE_USAGE_NOT_ALLOWED before it acts. Read its results with
- * thinkthen_sql_call_poll_json. A request without one asks its question, and its rows are
- * read with thinkthen_sql_call_poll only: a general table function asks a question with the
- * "ask" operation, as every language does. Returns THINKTHEN_OK with *out set, or a negative
- * code with *out set to NULL: a usage code for a request that is not valid, or
+ * The request is what thinkthen_general_open takes, and the client's limits apply: a request
+ * that reads or writes a file, starts a program, or asks another backend fails with
+ * -THINKTHEN_CODE_USAGE_NOT_ALLOWED before it acts. Read its results with
+ * thinkthen_sql_call_poll_json. A general table function asks a question with the "ask"
+ * operation, as every language does. Rows, labels and saved runs the request brings back may
+ * spell spans start_offset and end_offset, as those results say them in SQL. Returns
+ * THINKTHEN_OK with *out set, or a negative code
+ * with *out set to NULL: a usage code for a request that is not valid, or
  * -THINKTHEN_CODE_USAGE_ABI when the text is not UTF-8. Text positions count characters, as
  * SQL does. The caller owns *out and frees it with thinkthen_sql_call_free; an old handle in
  * *out is not freed.
@@ -273,12 +277,12 @@ int32_t thinkthen_sql_call_open_json(const thinkthen_client *client,
  *
  * Waits at most timeout_ms, calling interrupted(context) around the wait; when it returns
  * nonzero the call stops with -THINKTHEN_CODE_LOCAL_CANCELLED. Returns THINKTHEN_OK with one
- * result's JSON in *out, its spans already saying start_offset and end_offset;
- * THINKTHEN_NEEDS_INPUT when the request waits for records, which a database answers with
- * thinkthen_sql_call_end_input; THINKTHEN_PENDING when the wait ends first; THINKTHEN_END;
- * or a negative code for the call as a whole. -THINKTHEN_CODE_USAGE_QUESTION means the
- * call's request named no operation, as the general call says of such a request in every
- * language; its rows are read with thinkthen_sql_call_poll.
+ * result's JSON in *out, the general call's own with its spans saying start_offset and
+ * end_offset; THINKTHEN_NEEDS_INPUT when the request waits for records, which a database
+ * answers with thinkthen_sql_call_end_input; THINKTHEN_PENDING when the wait ends first;
+ * THINKTHEN_END; or a negative code for the call as a whole. -THINKTHEN_CODE_USAGE_FUNCTION
+ * means the call asks a question, from thinkthen_sql_call_open_question; its rows are read
+ * with thinkthen_sql_call_poll.
  * Pointers and threads:
  * One database thread drives call. interrupted is NULL or a function that returns without
  * throwing, unwinding, long-jumping or calling back into this library. out is writable and

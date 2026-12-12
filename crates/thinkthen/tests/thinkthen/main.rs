@@ -45,7 +45,6 @@ mod cli_jsonl_reporting;
 mod cli_openai;
 mod cli_option_coverage;
 mod cli_output_boundaries;
-mod cli_packing_reports;
 mod cli_parity;
 mod cli_public_contract;
 mod cli_rank;

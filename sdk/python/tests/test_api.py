@@ -571,3 +571,12 @@ def test_client_close_cancels_its_active_call_and_is_idempotent() -> None:
 def test_omitted_records_are_call_errors(operation: str) -> None:
     with tt.Client(backend="stub") as selected, pytest.raises(TypeError):
         getattr(selected, operation)()
+
+
+# Feature: a question of another function given to a call is refused with the code every
+# language gives.
+def test_a_question_of_another_function_is_refused() -> None:
+    team: Any = tt.ChooseQuestion("Which team?", choices=["billing", "shipping"])
+    with tt.Client(backend="stub") as selected, pytest.raises(tt.UsageError) as raised:
+        selected.decide(team, "refund")
+    assert raised.value.code == "usage.function"

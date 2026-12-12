@@ -6,6 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
+from guide_java import CORES
+
 root = Path(__file__).resolve().parent.parent
 classpath, repository = sys.argv[1:]
 classpath = os.pathsep.join(str(Path(part).resolve()) for part in classpath.split(os.pathsep))
@@ -17,13 +19,18 @@ inventory = subprocess.run([*command, '--inventory'], env=environment, capture_o
 assert inventory.returncode == 0 and 'ENABLED kotlin: 31 fenced blocks' in inventory.stdout, inventory.stdout + inventory.stderr
 missing = subprocess.run(command, env=environment, capture_output=True, text=True, timeout=30)
 assert missing.returncode == 1 and 'kotlin: --kotlin-classpath or THINKTHEN_KOTLIN_CLASSPATH is required' in missing.stderr, missing.stdout + missing.stderr
+# The four controls are separate processes with their own folders, so they run side by side,
+# as many at once as the job has cores (jvm-gate sets PYTHON_CPU_COUNT), sharing those cores.
+controls = ('output', 'branch', 'exit', 'refusal')
+workers = min(len(controls), CORES)
+environment['PYTHON_CPU_COUNT'] = str(max(1, CORES // workers))
+
+
 def control_run(control):
     return subprocess.run([*command, '--kotlin-classpath', classpath, '--negative-control', control], env=environment, capture_output=True, text=True, timeout=120)
 
 
-# The four controls are separate processes with their own folders, so they run side by side.
-controls = ('output', 'branch', 'exit', 'refusal')
-with concurrent.futures.ThreadPoolExecutor(max_workers=len(controls)) as pool:
+with concurrent.futures.ThreadPoolExecutor(max_workers=workers) as pool:
     results = list(pool.map(control_run, controls))
 for control, negative in zip(controls, results):
     mismatch = {

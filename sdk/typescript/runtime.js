@@ -231,6 +231,10 @@ export class Client {
     try {
       if (typeof records === "string") layerError("usage.record-kind");
       const executionName = fields.name; delete fields.name;
+      // Plain JavaScript can pass another function's question or a function option; the call runs only its own,
+      // and refuses the question with the code every language gives.
+      const other = (/** @type {unknown} */ value) => value !== null && typeof value === "object" && "function" in value && value.function !== name;
+      if (other(fields) || name !== "annotate" && other(question)) layerError("usage.function");
       const slot = name === "recognize" ? "kinds" : name === "relate" ? "rules" : name === "annotate" ? "questions" : "question";
       const definition = name !== "annotate" && question !== null && typeof question === "object" && "function" in question
         ? {...question, ...fields} : {function: name, [slot]: question, ...fields};

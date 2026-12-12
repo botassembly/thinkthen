@@ -112,8 +112,12 @@ thinkthen_sql_cell Cell(const Value &value, std::deque<string> &held) {
     };
     switch (value.type().id()) {
     case LogicalTypeId::BOOLEAN: cell.kind = THINKTHEN_SQL_BOOLEAN; cell.boolean = value.GetValue<bool>() ? 1 : 0; break;
+    case LogicalTypeId::UBIGINT:
+        // Past the signed range, the digits go as text, which the library refuses where it wants a number.
+        if (value.GetValue<uint64_t>() > static_cast<uint64_t>(NumericLimits<int64_t>::Maximum())) { text(THINKTHEN_SQL_TEXT, value.ToString()); break; }
+        cell.kind = THINKTHEN_SQL_INTEGER; cell.integer = value.GetValue<int64_t>(); break;
     case LogicalTypeId::TINYINT: case LogicalTypeId::SMALLINT: case LogicalTypeId::INTEGER: case LogicalTypeId::BIGINT:
-    case LogicalTypeId::UTINYINT: case LogicalTypeId::USMALLINT: case LogicalTypeId::UINTEGER: case LogicalTypeId::UBIGINT:
+    case LogicalTypeId::UTINYINT: case LogicalTypeId::USMALLINT: case LogicalTypeId::UINTEGER:
         cell.kind = THINKTHEN_SQL_INTEGER; cell.integer = value.GetValue<int64_t>(); break;
     case LogicalTypeId::FLOAT: case LogicalTypeId::DOUBLE: case LogicalTypeId::DECIMAL:
         cell.kind = THINKTHEN_SQL_REAL; cell.real = value.GetValue<double>(); break;
@@ -321,7 +325,15 @@ void Emit(ClientContext &context, DataChunk &output, const thinkthen_row &row, I
     idx_t col = 0;
     for (; col < source->ColumnCount(); ++col) output.data[col].Append(source->GetValue(col, offset));
     for (auto column : COLUMNS) { output.data[col].Append(Finished(context, row, column, bind.types[col])); ++col; }
-    if (--retained.remaining == 0) state.retained.erase(original);
+    if (--retained.remaining == 0) {
+        // Let go of the scan over this chunk's spill before the spill itself.
+        if (state.ranked_chunk_end == original->first) {
+            state.ranked_chunk.Reset();
+            state.ranked_scan = ColumnDataScanState{};
+            state.ranked_chunk_end = 0;
+        }
+        state.retained.erase(original);
+    }
 }
 // Free each input chunk whose every row the library has settled: returned already, or
 // declined by a filter, which returns no row for it. A rank settles none, so each of its
@@ -336,15 +348,18 @@ void Submit(ClientContext &context, Invocation &state, const Binding &bind, Data
     vector<thinkthen_sql_input> records;
     records.reserve(input.size());
     state.position += input.size();
-    auto &retained = state.retained[state.position];
-    retained.remaining = input.size();
-    if (bind.function == "rank") {
-        retained.spilled = make_uniq<ColumnDataCollection>(context, input.GetTypes());
-        if (!state.ranked_chunk.ColumnCount()) retained.spilled->InitializeScanChunk(state.ranked_chunk);
-        retained.spilled->Append(input);
-    } else {
-        retained.source.Initialize(context, input.GetTypes(), input.size());
-        input.Copy(retained.source);
+    // An empty chunk keeps nothing, and must not replace the chunk that ends at this position.
+    if (input.size()) {
+        auto &retained = state.retained[state.position];
+        retained.remaining = input.size();
+        if (bind.function == "rank") {
+            retained.spilled = make_uniq<ColumnDataCollection>(context, input.GetTypes());
+            if (!state.ranked_chunk.ColumnCount()) retained.spilled->InitializeScanChunk(state.ranked_chunk);
+            retained.spilled->Append(input);
+        } else {
+            retained.source.Initialize(context, input.GetTypes(), input.size());
+            input.Copy(retained.source);
+        }
     }
 #ifdef THINKTHEN_TEST_BUILD
     for (auto held = held_peak.load(); held < state.retained.size() && !held_peak.compare_exchange_weak(held, state.retained.size());) {}
@@ -562,7 +577,9 @@ unique_ptr<LogicalOperator> Bind(ClientContext &, TableFunctionBindInput &input,
     if (bind->has_name) bind->name = name.GetValue<string>();
     LogicalType answer, detail;
     if (bind->function == "annotate") {
-        auto questions = Parse(Encode(Argument(input, "questions", 1)));
+        // Text holds the questions' JSON as it is, as Cell reads it; JSON is text too.
+        auto raw = Argument(input, "questions", 1);
+        auto questions = Parse(raw.type().id() == LogicalTypeId::VARCHAR ? raw.ToString() : Encode(raw));
         answer = AnnotationType(yyjson_doc_get_root(questions.get()), true);
         detail = AnnotationType(yyjson_doc_get_root(questions.get()), false);
     } else {

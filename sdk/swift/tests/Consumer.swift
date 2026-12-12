@@ -324,6 +324,13 @@ func layerSites(_ path: String) async throws {
         preconditionFailure("a choose entry was read as decide")
       } catch let error as UsageError { precondition(error.code == "usage.function") }
       do {
+        let other = try JSONDecoder().decode(
+          DecideQuestion.self,
+          from: Data(#"{"function":"choose","question":"Topic?","choices":["red","green"]}"#.utf8))
+        _ = try await Client(.init(backend: .stub)).decide(other, record: "text")
+        preconditionFailure("a choose question ran as decide")
+      } catch let error as UsageError { precondition(error.code == "usage.function") }
+      do {
         _ = try box.decide("missing")
         preconditionFailure("an unknown toolbox name was found")
       } catch let error as UsageError { precondition(error.code == "usage.name") }
@@ -360,7 +367,7 @@ func layerSites(_ path: String) async throws {
       return
     }
     if args[1] == "held-input-cleanup" {
-      try await heldInputCleanup(drop: args[2] == "drop")
+      try await heldInputCleanup(args[2])
       return
     }
     if args[1] == "toolbox-select" {

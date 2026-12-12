@@ -16,6 +16,7 @@
     "usage.closed": "asked of layerError for a call on a closed client",
     "usage.settings": "asked of layerError for options JavaScript cannot write as JSON",
     "usage.question": "asked of layerError for a question JavaScript cannot write as JSON",
+    "usage.function": "asked of layerError for a question or function option of another function given to a typed call",
     "usage.argument": "asked of layerError for a general call's request JavaScript cannot write as JSON",
     "usage.record-kind": "asked of layerError for a collection given to a one-record call, or a string given as records",
     "usage.abi": "asked of layerError for a native module built for another interface major version",

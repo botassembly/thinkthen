@@ -164,8 +164,16 @@ class RowStream(Iterator[R_co], Generic[R_co]):
 class CallStream(Iterator[Any]):
     """The results of one general call, each as plain JSON values."""
 
-    def __init__(self, native: _native.NativeCall) -> None:
+    def __init__(
+        self,
+        native: _native.NativeCall,
+        originals: Held,
+        records: Iterable[Any] | AsyncIterable[Any] | None = None,
+    ) -> None:
         self._native = native
+        self._originals = originals
+        # What an async read sends when the call asks for input.
+        self._records = records
         self._closed = False
 
     def __iter__(self) -> CallStream:
@@ -205,6 +213,61 @@ async def _pause(tries: int) -> None:
     await asyncio.sleep(0 if tries < _TURNS else min(2 ** (tries - _TURNS), 20) / 1000)
 
 
+class _AsyncInput:
+    """The records an async read sends, one each time the call asks."""
+
+    def __init__(
+        self, records: Iterable[Any] | AsyncIterable[Any] | None, originals: Held
+    ) -> None:
+        self._input: Iterator[Any] | AsyncIterator[Any] | None = (
+            None
+            if records is None
+            else aiter(records)
+            if isinstance(records, AsyncIterable)
+            else iter(records)
+        )
+        self._originals = originals
+        self._sent = 0
+
+    async def send(self, native: _native.NativeCall) -> None:
+        """Send the next record, or end the input."""
+        try:
+            if self._input is None:
+                raise StopIteration
+            if isinstance(self._input, AsyncIterator):
+                record = await anext(self._input)
+            else:
+                record = next(self._input)
+        except (StopIteration, StopAsyncIteration):
+            native.end_input()
+            return
+        self._sent += 1
+        item = entry(self._originals, self._sent, record)
+        binding(lambda: native.send(item))
+
+
+async def _step(
+    native: _native.NativeCall,
+    failed: Callable[[list[Any]], tuple[Any, ...]],
+    records: _AsyncInput,
+) -> str | None:
+    """The call's next result as JSON, or ``None`` at its end, sending records
+    as it asks and waiting on the loop while nothing is ready."""
+    idle = 0
+    while True:
+        raw = binding(native.receive_now, failed)
+        if raw is None:
+            await _pause(idle)
+            idle += 1
+        elif raw == "input":
+            idle = 0
+            await records.send(native)
+        elif raw == "end":
+            return None
+        else:
+            return raw
+
+
 class AsyncRowStream(Generic[R_co]):
     """Rows read on the event loop: each read asks the call for its next step
     at once and, when nothing is ready, waits on the loop before asking again,
@@ -223,33 +286,11 @@ class AsyncRowStream(Generic[R_co]):
         self._question = question
         self._cancel_pending = cancel_pending
         self._stream: RowStream[R_co] | None = None
-        self._input: Iterator[Any] | AsyncIterator[Any] | None = None
-        self._sent = 0
+        self._input: _AsyncInput | None = None
         self._closed = False
 
     def __aiter__(self) -> AsyncRowStream[R_co]:
         return self
-
-    async def _send(self, stream: RowStream[R_co]) -> None:
-        """Send the next record, or end the input."""
-        records = stream._records
-        if self._input is None and records is not None:
-            self._input = (
-                aiter(records) if isinstance(records, AsyncIterable) else iter(records)
-            )
-        try:
-            if self._input is None:
-                raise StopIteration
-            if isinstance(self._input, AsyncIterator):
-                record = await anext(self._input)
-            else:
-                record = next(self._input)
-        except (StopIteration, StopAsyncIteration):
-            stream._native.end_input()
-            return
-        self._sent += 1
-        item = entry(stream._originals, self._sent, record)
-        binding(lambda: stream._native.send(item))
 
     async def __anext__(self) -> R_co:
         if self._closed:
@@ -258,19 +299,15 @@ class AsyncRowStream(Generic[R_co]):
             if self._stream is None:
                 self._stream = self._create()
                 self._question = self._stream._question
-            stream = self._stream
-            idle = 0
+                self._input = _AsyncInput(
+                    self._stream._records, self._stream._originals
+                )
+            stream, records = self._stream, cast(_AsyncInput, self._input)
             while True:
-                raw = binding(stream._native.receive_now, stream._failed)
+                raw = await _step(stream._native, stream._failed, records)
                 if raw is None:
-                    await _pause(idle)
-                    idle += 1
-                elif raw == "input":
-                    idle = 0
-                    await self._send(stream)
-                elif raw == "end":
                     raise StopAsyncIteration
-                elif (row := stream._take(raw)) is not None:
+                if (row := stream._take(raw)) is not None:
                     return row
         except BaseException:
             await self.aclose()
@@ -329,6 +366,61 @@ class AsyncRowStream(Generic[R_co]):
             ).to_frame()
         finally:
             await self.aclose()
+
+
+class AsyncCallStream:
+    """The results of one async general call, each as plain JSON values, read
+    on the event loop as ``AsyncRowStream`` reads rows."""
+
+    def __init__(self, create: Callable[[], CallStream]) -> None:
+        self._create = create
+        self._stream: CallStream | None = None
+        self._input: _AsyncInput | None = None
+        # A cancel before the first read stops the call once it opens.
+        self._cancelled = False
+        self._closed = False
+
+    def __aiter__(self) -> AsyncCallStream:
+        return self
+
+    async def __anext__(self) -> Any:
+        if self._closed:
+            raise StopAsyncIteration
+        try:
+            if self._stream is None:
+                self._stream = self._create()
+                self._input = _AsyncInput(
+                    self._stream._records, self._stream._originals
+                )
+                if self._cancelled:
+                    self._stream.cancel()
+            raw = await _step(
+                self._stream._native, tuple, cast(_AsyncInput, self._input)
+            )
+            if raw is None:
+                raise StopAsyncIteration
+            return json.loads(raw)
+        except BaseException:
+            await self.aclose()
+            raise
+
+    def cancel(self) -> None:
+        self._cancelled = True
+        if self._stream is not None:
+            self._stream.cancel()
+
+    async def aclose(self) -> None:
+        if not self._closed:
+            self._closed = True
+            if self._stream is not None:
+                self._stream.cancel()
+                self._stream.close()
+
+    async def __aenter__(self) -> Self:
+        return self
+
+    async def __aexit__(self, *exception: object) -> None:
+        await self.aclose()
 
 
 class KeptStream(Iterator[T_co], Generic[T_co]):
@@ -405,4 +497,11 @@ class AsyncKeptStream(Generic[T_co]):
         await self.aclose()
 
 
-__all__ = ["AsyncKeptStream", "AsyncRowStream", "CallStream", "KeptStream", "RowStream"]
+__all__ = [
+    "AsyncCallStream",
+    "AsyncKeptStream",
+    "AsyncRowStream",
+    "CallStream",
+    "KeptStream",
+    "RowStream",
+]

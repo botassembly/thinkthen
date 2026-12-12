@@ -120,14 +120,12 @@ def install_dotnet(packages, scratch):
     run('dotnet', scratch / 'dotnet-bin/Consumer.dll', ROOT / 'construction/stub.json', '--stub-only', env=isolated)
 
 
-def legacy_jvm_consumer(consumer):
-    """Resolve the old Java name alongside the current Kotlin dependency."""
+def jvm_consumer(consumer):
+    """Resolve the Java coordinate a Java caller names alongside the Kotlin dependency."""
     stage_jvm_consumer(ROOT, consumer)
     pom = consumer / 'pom.xml'
-    # Existing Java callers keep their old coordinate and Maven follows the
-    # published relocation. Kotlin still resolves its ordinary Java dependency.
     pom.write_text(pom.read_text().replace('</dependencies>',
-        '<dependency><groupId>io.github.botassembly</groupId><artifactId>thinkthen-jvm</artifactId>' +
+        '<dependency><groupId>io.github.botassembly</groupId><artifactId>thinkthen-java</artifactId>' +
         f'<version>{version()}</version></dependency></dependencies>'))
     return pom
 
@@ -150,7 +148,7 @@ def install_jvm(packages, scratch):
     # A file-only mirror keeps the release offline while Maven resolves the
     # delivered coordinates into a genuinely empty consumer cache.
     consumer = scratch / 'java-consumer'
-    pom = legacy_jvm_consumer(consumer)
+    pom = jvm_consumer(consumer)
     _, settings = maven_feed(packages, scratch)
     repository = scratch / 'maven-consumer-cache'
     classpath = scratch / 'jvm-classpath'

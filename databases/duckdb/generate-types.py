@@ -58,7 +58,6 @@ lines = ['// Generated at build time from the engine contract.',
          'const char *FunctionName(uint32_t id) { switch (id) {' + ''.join('case ' + str(v['value']) + ': return ' + quote(v['name']) + ';' for v in contract['functions']) + 'default: throw InvalidInputException("usage.abi: unknown function"); } }',
          'LogicalType StatusType() { return ' + enum([v['name'] for v in contract['statuses']]) + '.WithAlias("thinkthen_status"); }',
          'LogicalType CodeType() { return ' + enum([v['name'] for v in contract['codes']]) + '.WithAlias("thinkthen_error_code"); }',
-         'LogicalType BackendType() { return ' + enum([v['name'] for v in contract['backends']]) + '; }',
          'LogicalType SourceType() { return ' + native(schema['$defs']['Source']) + '; }',
          'LogicalType AnswerType(const string &function) {']
 rows = []
@@ -84,7 +83,7 @@ with Path(sys.argv[1]).open("a") as output:
     keys = list(SETTINGS)
     output.write('const char *SettingKey(int index) { static const char *keys[] = {' + ','.join(map(quote, keys)) + '}; return keys[index]; }\n')
     help_text = {
-        'backend': 'Backend that answers: systemone, openai or stub. Credentials come from the environment. Session only.',
+        'backend': 'Backend that answers: systemone, openai, stub or one THINKTHEN_SQL_CONFIG names. Credentials come from the environment. Session only.',
         'model': 'Model selected for this session; NULL uses the backend default.',
         'batch': 'Maximum questions sent in one request. Session only.',
         'max_retries': 'Retries after a failed backend request. Session only.',
@@ -93,7 +92,7 @@ with Path(sys.argv[1]).open("a") as output:
     }
     registrations = []
     for index, key in enumerate(keys):
-        kind = 'BackendType()' if key == 'backend' else 'LogicalType(LogicalTypeId::VARCHAR)' if key == 'model' else 'LogicalType(LogicalTypeId::UBIGINT)'
+        kind = 'LogicalType(LogicalTypeId::VARCHAR)' if key in ('backend', 'model') else 'LogicalType(LogicalTypeId::UBIGINT)'
         default = 'Value(' + kind + ')'
         registrations.append('config.AddExtensionOption("thinkthen_' + key + '", ' + quote(help_text[key]) + ', ' + kind + ', ' + default + ', Configure<' + str(index) + '>, SetScope::SESSION);')
     output.write('#define TT_REGISTER_SETTINGS ' + ' '.join(registrations) + '\n')

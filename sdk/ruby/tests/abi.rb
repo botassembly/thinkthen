@@ -29,6 +29,12 @@ def native_abi_cases
         rescue ThinkThen::Error => error
           abort "wrong compatibility code" unless error.code == :"usage.abi"
           abort "wrong compatibility class: #{error.class}" unless error.is_a?(ThinkThen::SetupError)
+          again = begin
+            ThinkThen::Client.open(backend: :stub) {}
+          rescue ThinkThen::Error => repeated
+            repeated
+          end
+          abort "a second open loaded the refused engine again" unless again.equal?(error)
           puts "rejected"
         end
       RUBY

@@ -2,7 +2,7 @@
 
 ThinkThen is a classifier you call like a function. It reads text, answers one bounded question, and hands back a result you can branch on.
 
-Use Zig 0.17.0. Each ThinkThen release supports exactly one Zig version, the one in its `build.zig.zon`. Run `zig fetch --save=thinkthen https://github.com/botassembly/thinkthen/releases/download/v0.3.0/thinkthen-zig-0.3.0-linux-x86_64.tar.gz`, or name the `linux-arm64` or `macos-arm64` archive. The package includes the engine. Then import the module in `build.zig` and install the engine beside your program:
+Use Zig 0.17.0. Each ThinkThen release supports exactly one Zig version, the one in its `build.zig.zon`. Run `zig fetch --save=thinkthen https://github.com/botassembly/thinkthen/releases/download/v0.3.0/thinkthen-zig-0.3.0-linux-x86_64.tar.gz`, or name the `linux-arm64` or `macos-arm64` archive, or on Windows `thinkthen-zig-0.3.0-windows-x86_64.zip`. The package includes the engine. Then import the module in `build.zig` and install the engine beside your program:
 
 ```zig
 const std = @import("std");

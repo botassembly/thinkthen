@@ -85,8 +85,9 @@ int replay_same(Cursor *cursor,int mask,sqlite3_value **argv) {
         if(type!=sqlite3_value_type(value))return 0;
         if(type==SQLITE_INTEGER) {if(sqlite3_value_int64(old)!=sqlite3_value_int64(value))return 0;}
         else if(type==SQLITE_FLOAT) {if(sqlite3_value_double(old)!=sqlite3_value_double(value))return 0;}
-        else if(sqlite3_value_bytes(old)!=sqlite3_value_bytes(value) ||
-            memcmp(sqlite3_value_blob(old),sqlite3_value_blob(value),(size_t)sqlite3_value_bytes(old)))return 0;
+        /* An empty or NULL value has no bytes to compare, and may have no pointer. */
+        else if(sqlite3_value_bytes(old)!=sqlite3_value_bytes(value) || (sqlite3_value_bytes(old) &&
+            memcmp(sqlite3_value_blob(old),sqlite3_value_blob(value),(size_t)sqlite3_value_bytes(old))))return 0;
     }
     sqlite3_stmt *version=NULL;
     int same=sqlite3_prepare_v2(table->db,"PRAGMA data_version",-1,&version,NULL)==SQLITE_OK

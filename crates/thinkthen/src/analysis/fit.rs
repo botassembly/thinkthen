@@ -255,7 +255,12 @@ pub(super) fn fit_bar(
                     if low >= high || !target.accepts(answered, correct, cases.len()) {
                         continue;
                     }
-                    (answered as f64, correct, distance)
+                    match target {
+                        BandTarget::MaxError(_) => (answered as f64, correct, distance),
+                        BandTarget::MinCoverage(_) => {
+                            (correct as f64 / answered.max(1) as f64, answered, distance)
+                        }
+                    }
                 }
             };
             if best.is_none_or(|(previous, _, _)| quality > previous) {

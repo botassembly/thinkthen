@@ -97,10 +97,6 @@ def ruby_saved_calls
         result = client.rank(question,[record]).to_a
         equal(1,result.length,"saved rank row")
         assert(result.first.item.equal?(record),"saved rank original")
-      elsif %w[recognize relate].include?(function)
-        raises(ArgumentError) { client.public_send(function,question,record) }
-        form = client.annotate(ThinkThen::AnnotationQuestions.new(saved: question),record)
-        equal(function.to_sym,form.answer[:saved].function,"saved record-first question in a form")
       else
         streamed = client.public_send("#{function}_each",question,[record]).to_a
         single = client.public_send(function,question,record)

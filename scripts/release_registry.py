@@ -165,17 +165,6 @@ def jvm(libraries, destination, scratch, notices):
             with zipfile.ZipFile(package / f'thinkthen-{name}-{version()}-javadoc.jar', 'w') as archive:
                 archive.writestr('index.html', '<!doctype html><meta charset="utf-8"><pre>' +
                                  html.escape(released_readme(name).decode()) + '</pre>')
-    relocation = destination / 'io/github/botassembly/thinkthen-jvm' / version()
-    relocation.mkdir(parents=True)
-    (relocation / f'thinkthen-jvm-{version()}.pom').write_text(
-        '<project xmlns="http://maven.apache.org/POM/4.0.0"><modelVersion>4.0.0</modelVersion>'
-        '<parent><groupId>io.github.botassembly</groupId><artifactId>thinkthen-jvm-parent</artifactId>'
-        f'<version>{version()}</version><relativePath/></parent>'
-        '<groupId>io.github.botassembly</groupId><artifactId>thinkthen-jvm</artifactId>'
-        f'<version>{version()}</version><packaging>pom</packaging><name>ThinkThen JVM</name>'
-        '<distributionManagement><relocation><groupId>io.github.botassembly</groupId>'
-        f'<artifactId>thinkthen-java</artifactId><version>{version()}</version>'
-        '</relocation></distributionManagement></project>\n')
 
 
 def jvm_javadoc(folder, repository, destination, scratch):

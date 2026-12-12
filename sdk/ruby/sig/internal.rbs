@@ -153,6 +153,7 @@ module ThinkThen
     def single_result: (untyped) -> untyped
     def single_record: (untyped, Symbol) -> Array[untyped]
     def build_question: (Symbol, untyped, untyped) -> untyped
+    def leading_question: (Symbol, untyped, untyped, untyped) -> [untyped, untyped]
     def open_rows: (untyped, untyped, untyped, untyped, ?filter: bool) -> untyped
     def open_stream: (String, untyped, untyped, ^(untyped, untyped, String?) -> untyped, ?hold: bool, ?filter: bool) -> untyped
     def usage_of: (Hash[String, untyped]) -> Usage

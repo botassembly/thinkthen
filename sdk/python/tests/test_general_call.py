@@ -3,18 +3,20 @@
 from __future__ import annotations
 
 import _thread
+import asyncio
 import concurrent.futures
 import itertools
 import json
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 import thinkthen as tt
+from thinkthen import aio
 
 QUESTIONS = {"refund": tt.DecideQuestion("Refund?"), "late": tt.DecideQuestion("Late?")}
 RECORDS = ["Please refund my order.", "The parcel is late."]
@@ -39,6 +41,56 @@ def test_an_ask_through_call_gives_the_rows_a_typed_call_gives() -> None:
         typed = selected.decide_stream("Ready?", RECORDS).to_list()
     assert [row["position"] for row in called] == [1, 2]
     assert [row["answer"] for row in called] == [row.answer for row in typed]
+
+
+def test_the_async_general_call_gives_what_the_sync_call_gives() -> None:
+    request = {
+        "operation": "ask",
+        "question": {"function": "decide", "question": "Ready?"},
+        "records": RECORDS[:1],
+    }
+    with tt.Client(backend="stub") as selected:
+        expected = list(selected.call(request, RECORDS[1:]))
+
+    async def later() -> AsyncIterator[str]:
+        yield RECORDS[1]
+
+    async def run() -> tuple[list[Any], list[Any]]:
+        async with tt.AsyncClient(backend="stub") as selected:
+            async with selected.call(request, later()) as stream:
+                called = [row async for row in stream]
+            described = [
+                value
+                async for value in aio.call({"operation": "describe"}, client=selected)
+            ]
+        return called, described
+
+    called, described = asyncio.run(run())
+    assert [row["position"] for row in called] == [1, 2]
+    assert [row["answer"] for row in called] == [row["answer"] for row in expected]
+    assert described == [tt.describe()]
+
+
+def test_an_async_general_call_cancelled_before_its_first_read_stops() -> None:
+    request = {
+        "operation": "ask",
+        "question": {"function": "decide", "question": "Ready?"},
+        "records": RECORDS,
+    }
+    with tt.Client(backend="stub") as selected:
+        stream = selected.call(request)
+        stream.cancel()
+        with pytest.raises(tt.Cancelled):
+            next(stream)
+
+    async def run() -> None:
+        async with tt.AsyncClient(backend="stub") as selected:
+            started = selected.call(request)
+            started.cancel()
+            with pytest.raises(tt.Cancelled):
+                await anext(started)
+
+    asyncio.run(run())
 
 
 def rule(selected: tt.Client, intercept: float, model: str | None = None) -> tt.Rule:

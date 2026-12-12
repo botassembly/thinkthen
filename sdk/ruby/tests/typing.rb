@@ -14,6 +14,8 @@ ThinkThen::Client.open(backend: :stub) do |client|
   end
   choice = ThinkThen::Toolbox.new(questions: {topic: ThinkThen::ChooseQuestion.new("Team?", choices: %i[billing shipping])})
   client.choose(choice.choose(:topic), "refund")
+  recognized = ThinkThen::Toolbox.new(questions: {names: ThinkThen::RecognizeQuestion.new(kinds: %i[person])})
+  puts client.recognize(recognized.recognize(:names), "Ada").answered?
   result = client.decide("Ready?", "record")
   case result.status
   in :answered then puts result.answer
