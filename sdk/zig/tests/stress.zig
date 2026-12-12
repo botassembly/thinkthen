@@ -58,7 +58,7 @@ fn drive(work: *Work) void {
             .failed => {
                 const failure = row.failure.?;
                 work.failed += 1;
-                std.debug.assert(std.mem.eql(u8, failure.name(), work.code));
+                std.debug.assert(std.mem.eql(u8, failure.code, work.code));
             },
             .unsure => @panic("unexpected unsure row"),
         }

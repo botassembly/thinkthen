@@ -19,17 +19,7 @@ pub const Toolbox = struct {
         }
         const a = arena.allocator();
         // Naming Zig lets the library word a refusal's hint with Zig's functions.
-        const request = try std.json.Stringify.valueAlloc(a, .{ .operation = "toolbox", .language = "zig", .saved = json }, .{});
-        var stream = try g.Stream.open(null, null, request, diag);
-        defer stream.deinit();
-        const bytes = switch (try stream.next(diag)) {
-            .result => |bytes| bytes,
-            else => return d.incompatible(diag),
-        };
-        const Saved = struct { questions: std.json.Value, saved: []const u8 };
-        const result = std.json.parseFromSliceLeaky(Saved, a, bytes, .{ .allocate = .alloc_always, .ignore_unknown_fields = true }) catch |failure|
-            return if (failure == error.OutOfMemory) error.OutOfMemory else d.incompatible(diag);
-        if (result.questions != .object) return d.incompatible(diag);
+        const result = try ask(a, try std.json.Stringify.valueAlloc(a, .{ .operation = "toolbox", .language = "zig", .saved = json }, .{}), diag);
         var toolbox: Toolbox = .{ .owned = arena, .definitions = result.questions, .entries = &.{}, .saved = result.saved };
         const entries = try a.alloc(q.NamedQuestion, result.questions.object.count());
         var iterator = result.questions.object.iterator();
@@ -72,16 +62,7 @@ pub const Toolbox = struct {
             .select = Selection{ .name = name, .function = @tagName(Q.function), .labels = labels },
         }, .{ .emit_null_optional_fields = false });
         defer scratch.free(request);
-        var stream = try g.Stream.open(null, null, request, diag);
-        defer stream.deinit();
-        const bytes = switch (try stream.next(diag)) {
-            .result => |bytes| bytes,
-            else => return d.incompatible(diag),
-        };
-        const Selected = struct { questions: std.json.Value };
-        const result = std.json.parseFromSliceLeaky(Selected, a, bytes, .{ .allocate = .alloc_always, .ignore_unknown_fields = true }) catch |failure|
-            return if (failure == error.OutOfMemory) error.OutOfMemory else d.incompatible(diag);
-        if (result.questions != .object) return d.incompatible(diag);
+        const result = try ask(a, request, diag);
         const value = result.questions.object.get(name) orelse return d.incompatible(diag);
         return build(Q, a, value);
     }
@@ -171,6 +152,21 @@ pub const Toolbox = struct {
         return self.select(q.Rank(E), name, diag);
     }
 };
+/// The library's one result for a toolbox request, read into a: the questions it admitted and,
+/// when it saved them, their saved text.
+const Answer = struct { questions: std.json.Value, saved: []const u8 = "" };
+fn ask(a: A, request: []const u8, diag: ?*d.Diagnostic) d.Error!Answer {
+    var stream = try g.Stream.open(null, null, request, diag);
+    defer stream.deinit();
+    const bytes = switch (try stream.next(diag)) {
+        .result => |bytes| bytes,
+        else => return d.incompatible(diag),
+    };
+    const result = std.json.parseFromSliceLeaky(Answer, a, bytes, .{ .allocate = .alloc_always, .ignore_unknown_fields = true }) catch |failure|
+        return if (failure == error.OutOfMemory) error.OutOfMemory else d.incompatible(diag);
+    if (result.questions != .object) return d.incompatible(diag);
+    return result;
+}
 fn wordsKey(comptime function: @import("types.zig").Function) []const u8 {
     return switch (function) {
         .choose => "choices",

@@ -454,6 +454,9 @@ impl Settings {
     }
     /// Bound actual send attempts over the resulting client's lifetime.
     /// None is unlimited; zero prevents every remote send. Clones share the allowance.
+    /// Once it is spent, a call ends with [`Code::LocalRequestLimit`](crate::Code): a record
+    /// refused before a later record's answer, which a request already sent keeps, first gets a
+    /// failed row with that code in its place.
     #[must_use]
     pub fn max_requests(mut self, max_requests: Option<u64>) -> Self {
         self.max_requests = max_requests;

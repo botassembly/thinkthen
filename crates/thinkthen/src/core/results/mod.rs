@@ -538,7 +538,7 @@ pub(crate) fn admit_outcome<F: Function + Decode>(
             detail: detail(raw)?,
         },
         crate::core::Outcome::Failed { error } => {
-            if !error.code().is_record() {
+            if !error.code().fails_a_row() {
                 return Err(error);
             }
             Outcome::Failed { error }
@@ -562,7 +562,7 @@ use admission::RowWire;
 
 fn record_error<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Error, D::Error> {
     let error = Error::deserialize(d)?;
-    if !error.code().is_record() {
+    if !error.code().fails_a_row() {
         return Err(serde::de::Error::custom(
             "a call-level error cannot be a failed row",
         ));
@@ -576,7 +576,7 @@ fn record_error_schema(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
         .and_then(|fields| fields.get_mut("properties"))
         .and_then(|value| value.as_object_mut())
     {
-        properties.insert("code".into(),serde_json::json!({"type":"string","enum":super::Code::ALL.iter().filter(|code|code.is_record()).map(|code|code.as_str()).collect::<Vec<_>>()}));
+        properties.insert("code".into(),serde_json::json!({"type":"string","enum":super::Code::ALL.iter().filter(|code|code.fails_a_row()).map(|code|code.as_str()).collect::<Vec<_>>()}));
     }
     schema
 }

@@ -10,16 +10,20 @@
   }
   .tt_record(fields, class)
 }
-`$.tt_span` <- function(x, name) vctrs::field(x, name)
-`$.tt_name` <- function(x, name) vctrs::field(x, name)
-format.tt_span <- function(x, ...) vctrs::field(x, "text")
-format.tt_name <- function(x, ...) vctrs::field(x, "text")
-vec_ptype_abbr.tt_span <- function(x, ...) "tt_span"
-vec_ptype_abbr.tt_name <- function(x, ...) "tt_name"
-vec_ptype2.tt_span.tt_span <- function(x, y, ...) .tt_span()
-vec_cast.tt_span.tt_span <- function(x, to, ...) x
-vec_ptype2.tt_name.tt_name <- function(x, y, ...) .tt_span(class = "tt_name")
-vec_cast.tt_name.tt_name <- function(x, to, ...) x
+# The record classes' vctrs methods: each prints its text, relation or start, and two of one
+# class combine as that class.
+`$.tt_span` <- `$.tt_name` <- `$.tt_endpoint` <- `$.tt_relation` <- function(x, name) vctrs::field(x, name)
+format.tt_span <- format.tt_name <- format.tt_endpoint <- format.tt_piece <- function(x, ...) vctrs::field(x, "text")
+format.tt_relation <- format.tt_rule <- function(x, ...) vctrs::field(x, "relation")
+format.tt_name_detail <- function(x, ...) as.character(vctrs::field(x, "start"))
+vec_ptype_abbr.tt_span <- vec_ptype_abbr.tt_name <- vec_ptype_abbr.tt_endpoint <- vec_ptype_abbr.tt_relation <-
+  vec_ptype_abbr.tt_piece <- vec_ptype_abbr.tt_name_detail <- vec_ptype_abbr.tt_rule <- function(x, ...) class(x)[[1]]
+vec_ptype2.tt_span.tt_span <- vec_ptype2.tt_name.tt_name <- vec_ptype2.tt_endpoint.tt_endpoint <-
+  vec_ptype2.tt_relation.tt_relation <- vec_ptype2.tt_piece.tt_piece <- vec_ptype2.tt_name_detail.tt_name_detail <-
+  vec_ptype2.tt_rule.tt_rule <- vec_ptype2.tt_id_integer.tt_id_integer <- function(x, y, ...) vctrs::vec_slice(x, integer())
+vec_cast.tt_span.tt_span <- vec_cast.tt_name.tt_name <- vec_cast.tt_endpoint.tt_endpoint <-
+  vec_cast.tt_relation.tt_relation <- vec_cast.tt_piece.tt_piece <- vec_cast.tt_name_detail.tt_name_detail <-
+  vec_cast.tt_rule.tt_rule <- vec_cast.tt_id_integer.tt_id_integer <- function(x, to, ...) x
 
 .tt_relations <- function(rows = list()) {
   .tt_record(list(source = .tt_span(lapply(rows, `[[`, "source"), "tt_endpoint"),
@@ -28,11 +32,6 @@ vec_cast.tt_name.tt_name <- function(x, to, ...) x
                   probability = .tt_scalar(rows, "probability", NA_real_, as.double),
                   either = .tt_scalar(rows, "either", FALSE)), "tt_relation")
 }
-`$.tt_relation` <- function(x, name) vctrs::field(x, name)
-format.tt_relation <- function(x, ...) vctrs::field(x, "relation")
-vec_ptype_abbr.tt_relation <- function(x, ...) "tt_relation"
-vec_ptype2.tt_relation.tt_relation <- function(x, y, ...) .tt_relations()
-vec_cast.tt_relation.tt_relation <- function(x, to, ...) x
 
 .tt_scalar <- function(rows, key, missing, convert = identity) {
   vapply(rows, function(row) {
@@ -87,18 +86,14 @@ vec_cast.tt_relation.tt_relation <- function(x, to, ...) x
     detail$pairs <- .tt_relations(detail$pairs)
   }
   if (verb == "recognize") {
-    detail$pieces <- .tt_record(list(
-      text = .tt_scalar(detail$pieces, "text", NA_character_),
-      start = .tt_scalar(detail$pieces, "start", NA_real_, as.double),
-      end = .tt_scalar(detail$pieces, "end", NA_real_, as.double),
-      tags = vctrs::new_list_of(lapply(detail$pieces, function(piece) .tt_named_double(piece$tags)), ptype = double())
-    ), "tt_piece")
-    detail$names <- .tt_record(list(
-      text = .tt_scalar(detail$names, "text", NA_character_, as.character),
-      start = .tt_scalar(detail$names, "start", NA_real_, as.double),
-      end = .tt_scalar(detail$names, "end", NA_real_, as.double),
-      kinds = vctrs::new_list_of(lapply(detail$names, function(name) .tt_named_double(name$kinds)), ptype = double())
-    ), "tt_name_detail")
+    # Each text piece with its tags' probabilities, and each candidate name with its kinds'.
+    scored <- function(rows, key, class) .tt_record(setNames(list(
+      .tt_scalar(rows, "text", NA_character_, as.character), .tt_scalar(rows, "start", NA_real_, as.double),
+      .tt_scalar(rows, "end", NA_real_, as.double),
+      vctrs::new_list_of(lapply(rows, function(row) .tt_named_double(row[[key]])), ptype = double())),
+      c("text", "start", "end", key)), class)
+    detail$pieces <- scored(detail$pieces, "tags", "tt_piece")
+    detail$names <- scored(detail$names, "kinds", "tt_name_detail")
   }
   structure(detail, class = paste0("tt_", verb, "_detail"))
 }
@@ -109,39 +104,36 @@ vec_cast.tt_relation.tt_relation <- function(x, to, ...) x
 # The levels of R's status factor; the backend factor's come from describe.
 .tt_statuses <- c("answered", "unsure", "failed")
 
-.tt_metadata <- function(rows) {
-  codes <- vapply(rows, function(row) if (is.null(row$error)) NA_character_ else row$error$code, character(1))
-  list(
-    position = .tt_scalar(rows, "position", NA_real_, as.double),
-    id = lapply(rows, `[[`, "id"),
-    item = vector("list", length(rows)),
-    status = factor(.tt_scalar(rows, "status", NA_character_), levels = .tt_statuses),
+# The state columns of rows, or of a form's entries, in the order .tt_entry_suffixes names them.
+.tt_states <- function(rows, verbs) {
+  errors <- lapply(rows, `[[`, "error")
+  list(status = factor(.tt_scalar(rows, "status", NA_character_), levels = .tt_statuses),
     probability = .tt_scalar(rows, "probability", NA_real_, as.double),
-    source = lapply(rows, function(row) {
+    error_code = .tt_scalar(errors, "code", NA_character_), error_message = .tt_scalar(errors, "message", NA_character_),
+    error_http_status = .tt_scalar(errors, "http_status", NA_integer_, as.integer),
+    detail = unname(Map(function(row, verb) .tt_detail_value(row$detail, verb), rows, verbs)))
+}
+
+.tt_metadata <- function(rows) {
+  states <- .tt_states(rows, lapply(rows, `[[`, "function"))
+  c(list(position = .tt_scalar(rows, "position", NA_real_, as.double), id = lapply(rows, `[[`, "id"),
+         item = vector("list", length(rows))),
+    states[c("status", "probability")],
+    list(source = lapply(rows, function(row) {
       source <- row$source
       source$backend <- factor(source$backend, levels = .tt_backends())
       structure(source, class = "tt_source")
-    }),
-    error_code = codes,
-    error_message = vapply(rows, function(row) if (is.null(row$error)) NA_character_ else row$error$message, character(1)),
-    error_http_status = vapply(rows, function(row) if (is.null(row$error$http_status)) NA_integer_ else as.integer(row$error$http_status), integer(1)),
-    detail = lapply(rows, function(row) .tt_detail_value(row$detail, row[["function"]])))
+    })),
+    states[c("error_code", "error_message", "error_http_status", "detail")])
 }
 
 .tt_form_columns <- function(rows, definitions) {
   columns <- list()
   for (name in names(definitions)) {
-    definition <- definitions[[name]]
-    verb <- definition[["function"]]
+    verb <- definitions[[name]][["function"]]
     children <- lapply(rows, function(row) row$answer[[name]])
-    errors <- lapply(children, `[[`, "error")
-    columns[name] <- list(.tt_answer_values(children, verb, definition))
-    state <- factor(.tt_scalar(children, "status", NA_character_), levels = .tt_statuses)
-    columns[paste0(name, .tt_entry_suffixes)] <- list(
-      state, .tt_scalar(children, "probability", NA_real_, as.double),
-      .tt_scalar(errors, "code", NA_character_), .tt_scalar(errors, "message", NA_character_),
-      .tt_scalar(errors, "http_status", NA_integer_, as.integer),
-      lapply(children, function(child) .tt_detail_value(child$detail, verb)))
+    columns[name] <- list(.tt_answer_values(children, verb, definitions[[name]]))
+    columns[paste0(name, .tt_entry_suffixes)] <- .tt_states(children, rep(list(verb), length(children)))
   }
   columns
 }
@@ -157,35 +149,17 @@ vec_cast.tt_relation.tt_relation <- function(x, to, ...) x
   result
 }
 
-vec_ptype2.tt_details.tt_details <- function(x, y, ...) {
-  if (!identical(class(x), class(y)) || !identical(attr(x,".thinkthen_function"),attr(y,".thinkthen_function")) ||
-      !identical(attr(x,".thinkthen_children"),attr(y,".thinkthen_children"))) .tt_layer_error("usage.argument")
-  out <- vctrs::vec_ptype2(tibble::as_tibble(x), tibble::as_tibble(y))
+# Two details tables combine only when they come from the same function and form.
+.tt_details_combine <- function(x, y, combine) {
+  same <- function(name) identical(attr(x, name), attr(y, name))
+  if (!identical(class(x), class(y)) || !same(".thinkthen_function") || !same(".thinkthen_children")) {
+    .tt_layer_error("usage.argument")
+  }
+  out <- combine(tibble::as_tibble(x), tibble::as_tibble(y))
   class(out) <- class(x)
   attr(out, ".thinkthen_function") <- attr(x, ".thinkthen_function")
   attr(out, ".thinkthen_children") <- attr(x, ".thinkthen_children")
   out
 }
-vec_cast.tt_details.tt_details <- function(x, to, ...) {
-  if (!identical(class(x), class(to)) || !identical(attr(x,".thinkthen_function"),attr(to,".thinkthen_function")) ||
-      !identical(attr(x,".thinkthen_children"),attr(to,".thinkthen_children"))) .tt_layer_error("usage.argument")
-  out <- vctrs::vec_cast(tibble::as_tibble(x), tibble::as_tibble(to))
-  class(out) <- class(to)
-  attr(out, ".thinkthen_function") <- attr(to, ".thinkthen_function")
-  attr(out, ".thinkthen_children") <- attr(to, ".thinkthen_children")
-  out
-}
-
-`$.tt_endpoint` <- function(x, name) vctrs::field(x, name)
-format.tt_endpoint <- function(x, ...) vctrs::field(x, "text")
-vec_ptype_abbr.tt_endpoint <- function(x, ...) "tt_endpoint"
-vec_ptype2.tt_endpoint.tt_endpoint <- function(x, y, ...) .tt_span(class = "tt_endpoint")
-vec_cast.tt_endpoint.tt_endpoint <- function(x, to, ...) x
-format.tt_piece <- function(x, ...) vctrs::field(x, "text")
-vec_ptype_abbr.tt_piece <- function(x, ...) "tt_piece"
-vec_ptype2.tt_piece.tt_piece <- function(x, y, ...) vctrs::vec_slice(x, integer())
-vec_cast.tt_piece.tt_piece <- function(x, to, ...) x
-format.tt_name_detail <- function(x, ...) as.character(vctrs::field(x, "start"))
-vec_ptype_abbr.tt_name_detail <- function(x, ...) "tt_name_detail"
-vec_ptype2.tt_name_detail.tt_name_detail <- function(x, y, ...) vctrs::vec_slice(x, integer())
-vec_cast.tt_name_detail.tt_name_detail <- function(x, to, ...) x
+vec_ptype2.tt_details.tt_details <- function(x, y, ...) .tt_details_combine(x, y, vctrs::vec_ptype2)
+vec_cast.tt_details.tt_details <- function(x, to, ...) .tt_details_combine(x, to, vctrs::vec_cast)

@@ -26,7 +26,7 @@
   "requests": 0,
   "not_applicable": {
     "java": "The public AnnotationQuestions.Builder.put accepts only AnnotationQuestion, which excludes rank at compile time. Java exposes no raw annotation parser; the public type rejection is checked separately.",
-    "cpp": "The public annotation_question variant excludes rank at compile time; an actual static_assert refusal witness runs separately.",
+    "cpp": "The public annotation_entry refuses a rank question at compile time; an actual static_assert refusal witness runs separately.",
     "go": "The public AnnotationQuestion interface excludes Rank at compile time; TestAnnotationTypesRejectIneligibleQuestions checks the compiler refusal.",
     "zig": "The public AnnotationQuestion union has no rank member; the invalid_annotation consumer checks the compiler refusal."
   }

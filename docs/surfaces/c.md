@@ -1042,7 +1042,7 @@ if (rc == THINKTHEN_OK) {
 thinkthen_client_free(limited);
 ```
 
-`thinkthen_settings_set_url` points the client at another address for the backend, such as a gateway. `thinkthen_settings_set_api_key` sets the key when your program holds it, such as from a secret store; never write it in your code. `thinkthen_settings_set_max_requests` caps how many requests the client may send in all; the one after the cap fails with `local.request-limit`, a `setup` error, as the second call above does.
+`thinkthen_settings_set_url` points the client at another address for the backend, such as a gateway. `thinkthen_settings_set_api_key` sets the key when your program holds it, such as from a secret store; never write it in your code. `thinkthen_settings_set_max_requests` caps how many requests the client may send in all; the one after the cap fails with `local.request-limit`, a `setup` error, as the second call above does. A request already sent still finishes and its answers are kept: a record refused before one of them reads as a failed row with that code in its place, before the call's error.
 
 ## Copy a question
 

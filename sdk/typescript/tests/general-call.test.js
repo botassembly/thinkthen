@@ -1,6 +1,8 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { sdk, backend, caseFor } from "./support.js";
 
 // Feature: an operation with no typed function reaches TypeScript through the general call.
@@ -56,6 +58,28 @@ test("timers fire while a read waits on the backend, and abort and close return"
     assert.equal(await held.event("closed"), "closed");
     await client.close();
   } finally { await stream.return(); await client.close(); await held.close(); }
+});
+
+// Feature: an online experiment through the general call returns its report, and its client closes.
+test("an online experiment on the stub returns its report and its client closes", { timeout: 60000 }, async () => {
+  const folder = await mkdtemp(join(tmpdir(), "thinkthen-experiment-"));
+  const cases = Array.from({ length: 40 }, (_, index) => index + 1);
+  const lines = values => values.map(value => JSON.stringify(value) + "\n").join("");
+  await writeFile(join(folder, "records.jsonl"), lines(cases.map(id => ({ id, text: `Parcel ${id}` }))));
+  // The labels key the main question's meaning, as the review sheet writes it.
+  const identity = "412d339ee3dcd74240cb3957a0c0813c09048b3387624d020454c8035678cb2c";
+  await writeFile(join(folder, "labels.jsonl"), lines(cases.map(id => ({ case_id: id, question_identity: identity, gold: id % 2 === 0 }))));
+  const spec = join(folder, "spec.json");
+  await writeFile(spec, JSON.stringify({ main: "ready", field: "/text", records: "records.jsonl", labels: "labels.jsonl",
+    questions: { ready: { function: "decide", question: "Is the parcel ready to ship?" }, checked: { function: "decide", question: "Was it checked?" } },
+    split: { held_out: cases.slice(32) }, eval: "audit" }));
+  const client = new sdk.Client({ backend: "stub" });
+  try {
+    // The experiment waits only for its own requests, so it returns, and so does the close.
+    const [report] = await client.call({ operation: "experiment", action: "run", spec }).toArray();
+    assert.equal(report.kind, "thinkthen.experiment/1");
+    assert.deepEqual([report.asked, report.reused], [32, 0]);
+  } finally { await client.close(); await rm(folder, { recursive: true, force: true }); }
 });
 
 // Feature: an array's records go in the request, so a slow reader does not split batches.

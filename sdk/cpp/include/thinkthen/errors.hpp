@@ -42,11 +42,8 @@ public:
     [[nodiscard]] std::int32_t raw_code() const noexcept { return code().value(); }
     /// Read the engine code family, or an empty view when its family is unavailable.
     [[nodiscard]] std::string_view family() const noexcept {
-        if (!detail::compatible()) {
-            const auto* name = detail::code_name(raw_code());
-            const std::string_view code = name ? name : "";
-            return code.substr(0, code.find('.'));
-        }
+        // A library of another version is asked nothing; its one known code is usage.abi.
+        if (!detail::compatible()) return raw_code() == THINKTHEN_CODE_USAGE_ABI ? "usage" : "";
         const auto* family = thinkthen_code_family(raw_code());
         return family ? std::string_view{family} : std::string_view{};
     }
@@ -107,35 +104,26 @@ namespace detail {
 inline void check_abi() {
     if (!compatible()) incompatible();
 }
-/// Append one code point as UTF-8.
-inline void utf8(std::string& out, std::uint32_t point) {
-    if (point < 0x80) out += static_cast<char>(point);
-    else if (point < 0x800) { out += static_cast<char>(0xC0 | point >> 6); out += static_cast<char>(0x80 | (point & 0x3F)); }
-    else if (point < 0x10000) { out += static_cast<char>(0xE0 | point >> 12); out += static_cast<char>(0x80 | (point >> 6 & 0x3F)); out += static_cast<char>(0x80 | (point & 0x3F)); }
-    else { out += static_cast<char>(0xF0 | point >> 18); out += static_cast<char>(0x80 | (point >> 12 & 0x3F)); out += static_cast<char>(0x80 | (point >> 6 & 0x3F)); out += static_cast<char>(0x80 | (point & 0x3F)); }
-}
-/// Read the JSON string member "message" of the library's error text.
+/// Read the JSON string member "message" of the library's error text, which escapes only
+/// quotes, backslashes and control characters.
 inline std::string json_message(std::string_view text) {
     constexpr std::string_view key = "\"message\":\"";
     auto at = text.find(key);
     std::string out;
     if (at == std::string_view::npos) return out;
-    const auto hex = [&](std::size_t from) { return static_cast<std::uint32_t>(std::stoul(std::string(text.substr(from, 4)), nullptr, 16)); };
     for (at += key.size(); at < text.size() && text[at] != '"'; ++at) {
         if (text[at] != '\\') { out += text[at]; continue; }
         const char escaped = text[++at];
-        if (escaped == 'u') {
-            std::uint32_t point = hex(at + 1);
-            at += 4;
-            if (point >= 0xD800 && point < 0xDC00 && text.substr(at + 1, 2) == "\\u") {
-                point = 0x10000 + ((point - 0xD800) << 10) + (hex(at + 3) - 0xDC00);
-                at += 6;
-            }
-            utf8(out, point);
-        } else out += escaped == 'n' ? '\n' : escaped == 't' ? '\t' : escaped == 'r' ? '\r'
+        if (escaped == 'u') { out += static_cast<char>(std::stoul(std::string(text.substr(at + 1, 4)), nullptr, 16)); at += 4; }
+        else out += escaped == 'n' ? '\n' : escaped == 't' ? '\t' : escaped == 'r' ? '\r'
             : escaped == 'b' ? '\b' : escaped == 'f' ? '\f' : escaped;
     }
     return out;
+}
+/// Copy the library's text and free its buffer.
+[[nodiscard]] inline std::string take(thinkthen_buffer value) {
+    std::unique_ptr<thinkthen_buffer, decltype(&thinkthen_buffer_free)> owner(&value, thinkthen_buffer_free);
+    return value.len ? std::string(reinterpret_cast<const char*>(value.data), value.len) : std::string{};
 }
 /// Throw the library's own refusal for a case C++ checks on a value it holds;
 /// request names the site, as thinkthen_general_error takes it.
@@ -143,8 +131,7 @@ inline std::string json_message(std::string_view text) {
     check_abi();
     thinkthen_buffer text{};
     const auto result = thinkthen_general_error(request.data(), request.size(), &text);
-    std::unique_ptr<thinkthen_buffer, decltype(&thinkthen_buffer_free)> owner(&text, thinkthen_buffer_free);
-    raise(error(static_cast<errc>(-result), json_message({reinterpret_cast<const char*>(text.data), text.len})));
+    raise(error(static_cast<errc>(-result), json_message(take(text))));
 }
 }
 [[nodiscard]] inline const std::error_category& category() noexcept {

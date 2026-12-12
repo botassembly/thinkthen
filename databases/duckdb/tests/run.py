@@ -66,12 +66,18 @@ class Host:
         self.process.stdin.flush()
         result = json.loads(read_line(self.process.stdout))
         assert 'error' in result and (text is None or text in result['error']), result
+        return result['error']
 
     def general(self, request):
         return [json.loads(row['result']) for row in self.query('SELECT result FROM thinkthen_call(' + quote(json.dumps(request)) + ')')]
 
     def general_failure(self, request, code):
-        self.failure('SELECT result FROM thinkthen_call(' + quote(json.dumps(request)) + ')', code + ':')
+        return self.failure('SELECT result FROM thinkthen_call(' + quote(json.dumps(request)) + ')', code + ':')
+
+    def form(self, questions):
+        row, = self.query("SELECT to_json(answer) AS answer, to_json(detail) AS detail, to_json(source) AS source "
+                          "FROM thinkthen_annotate((SELECT 'x' AS record), questions := " + quote(json.dumps(questions)) + '::JSON)')
+        return [json.loads(row[name]) for name in ('answer', 'detail', 'source')]
 
     def call_failure(self, request, code):
         self.failure('SELECT * FROM ' + invocation(request), code)

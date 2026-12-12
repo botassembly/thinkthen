@@ -18,8 +18,6 @@ tt_id_integer <- function(x) {
 
 format.tt_id_integer <- function(x, ...) vctrs::field(x, "decimal")
 vec_ptype_abbr.tt_id_integer <- function(x, ...) "tt_id"
-vec_ptype2.tt_id_integer.tt_id_integer <- function(x, y, ...) .tt_id_value(character())
-vec_cast.tt_id_integer.tt_id_integer <- function(x, to, ...) x
 
 # One id as the request carries it: exact integers and doubles as JSON numbers written
 # verbatim, anything else as jsonlite writes it, for the library to admit or refuse.

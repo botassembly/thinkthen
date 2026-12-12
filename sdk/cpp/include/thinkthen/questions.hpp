@@ -59,7 +59,6 @@ struct rule {
     /** Relation label. */ std::string relation;
     /** Optional wording describing the relation. */ std::optional<std::string> reads{};
     /** Permit both endpoint directions. */ bool either = false;
-
 };
 namespace detail {
 // The word list functions take C strings, which end at a null character. A word holding one
@@ -89,9 +88,6 @@ protected:
         return Q(std::move(value));
     }
     void complete() { auto admitted = clone(value_.get()); value_ = {admitted.release(), thinkthen_question_free}; }
-    template<class F> void add(const std::vector<std::string>& values, F setter) {
-        for (const auto& value : values) invoke(setter, const_cast<thinkthen_question*>(value_.get()), bytes(value), value.size());
-    }
     // Sets the whole word list in one call; an empty list is left for completion to refuse.
     template<class F> void set_words(const std::vector<std::string>& values, F setter) {
         if (values.empty()) return;
@@ -233,7 +229,8 @@ class [[nodiscard]] recognize : public detail::question<recognize> {
     THINKTHEN_QUESTION_COMMON(recognize, recognize)
     /// Admit the name kinds to recognize.
     explicit recognize(const std::vector<std::string>& kinds) : question(THINKTHEN_FUNCTION_RECOGNIZE, {}) {
-        add(kinds, thinkthen_question_add_kind); complete();
+        for (const auto& kind : kinds) detail::invoke(thinkthen_question_add_kind, building(), detail::bytes(kind), kind.size());
+        complete();
     }
     /// Return a question with this cutoff or not-sure band.
     [[nodiscard]] recognize threshold(double value) const { return changed([&](auto* q) { detail::invoke(thinkthen_question_set_cut, q, value); }); }
@@ -253,8 +250,6 @@ class [[nodiscard]] relate : public detail::question<relate> {
     /// Return a question with this cutoff or not-sure band.
     [[nodiscard]] relate threshold(double value) const { return changed([&](auto* q) { detail::invoke(thinkthen_question_set_cut, q, value); }); }
 };
-/// The functions that may be annotation children.
-using annotation_question = std::variant<decide, choose<>, tag<>, score<>, find, recognize, relate>;
 /// A named annotation question, erased only after its native definition is retained.
 struct annotation_entry {
     std::string name;
@@ -265,26 +260,18 @@ struct annotation_entry {
         question = {owned.release(), thinkthen_question_free};
     }
 };
-/// Annotation questions keyed by child name.
-using annotation_questions = std::map<std::string, annotation_question>;
 /// A question that a saved toolbox can hold.
 using toolbox_question = std::variant<decide, choose<>, tag<>, score<>, filter, rank<>, find, recognize, relate>;
 /// An immutable annotate question admitted and validated by the engine.
 class [[nodiscard]] annotate : public detail::question<annotate> {
     THINKTHEN_QUESTION_COMMON(annotate, annotate)
     /// Admit named child questions; filter, rank and nested annotate are excluded by type.
-    annotate(std::initializer_list<annotation_entry> entries) : question(THINKTHEN_FUNCTION_ANNOTATE, {}) {
+    explicit annotate(const std::vector<annotation_entry>& entries) : question(THINKTHEN_FUNCTION_ANNOTATE, {}) {
         for (const auto& entry : entries)
             detail::invoke(thinkthen_question_add_entry, building(), entry.name.data(), entry.name.size(), entry.question.get());
         complete();
     }
-    /// Admit the retained map form used by existing reference callers.
-    explicit annotate(const annotation_questions& entries) : question(THINKTHEN_FUNCTION_ANNOTATE, {}) {
-        for (const auto& entry : entries) std::visit([&](const auto& q) {
-            detail::invoke(thinkthen_question_add_entry, building(), entry.first.data(), entry.first.size(), q.native_handle());
-        }, entry.second);
-        complete();
-    }
+    annotate(std::initializer_list<annotation_entry> entries) : annotate(std::vector<annotation_entry>(entries)) {}
 };
 #undef THINKTHEN_QUESTION_COMMON
 /// An immutable set of named questions serialized by the engine.
@@ -297,10 +284,6 @@ class [[nodiscard]] toolbox {
             if (kind == static_cast<std::uint32_t>(Q::kind)) return Q(std::move(value));
             return wrap<I + 1>(kind, std::move(value));
         } else detail::incompatible();
-    }
-    [[nodiscard]] static std::string buffer(thinkthen_buffer value) {
-        std::unique_ptr<thinkthen_buffer, decltype(&thinkthen_buffer_free)> owner(&value, thinkthen_buffer_free);
-        return detail::copy({reinterpret_cast<const char *>(value.data), value.len});
     }
 public:
     /// Copy named questions into a new toolbox.
@@ -318,7 +301,7 @@ public:
     }
     /// Serialize the saved entries JSON format.
     [[nodiscard]] std::string to_json() const {
-        return buffer(detail::get<thinkthen_buffer>(thinkthen_toolbox_to_json, native_.get()));
+        return detail::take(detail::get<thinkthen_buffer>(thinkthen_toolbox_to_json, native_.get()));
     }
     /// Select a named question while retaining its function type.
     [[nodiscard]] toolbox_question select(std::string_view name) const {

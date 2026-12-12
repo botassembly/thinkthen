@@ -3,7 +3,6 @@
 #include <thinkthen/answers.hpp>
 #include <iterator>
 #include <ranges>
-#include <deque>
 namespace thinkthen { inline namespace v0_3 {
 namespace detail {
 template<class T> concept recordable = requires(const T& value) { { to_record(value) } -> std::same_as<record>; };
@@ -21,6 +20,12 @@ inline thinkthen_record_input input(const record& value) {
         }
     }, value);
     return result;
+}
+/// The record for a caller's value; a value whose conversion throws fails in its own row.
+template<class T> record encode(const T& value) {
+    try { return to_record(value); }
+    catch (const std::bad_alloc&) { throw; }
+    catch (...) { return record_encoding::invalid(); }
 }
 struct cancellation {
     owner<thinkthen_cancel, thinkthen_cancel_free> native{nullptr, thinkthen_cancel_free};
@@ -81,6 +86,25 @@ public:
     }
 };
 template<class R> concept record_range = std::ranges::viewable_range<R> && recordable<std::ranges::range_reference_t<R>>;
+template<class T> auto& unwrap(T& value) {
+    if constexpr (requires { value.get(); }) return value.get(); else return value;
+}
+/// A single-pass iterator over what a stream's next() gives, until it gives nothing.
+template<class S> class pull_iterator {
+    S* source_ = nullptr;
+    mutable decltype(std::declval<S&>().next()) current_;
+public:
+    using iterator_category = std::input_iterator_tag;
+    using value_type = std::remove_cvref_t<decltype(unwrap(*current_))>;
+    using difference_type = std::ptrdiff_t;
+    pull_iterator() = default;
+    explicit pull_iterator(S* source) : source_(source), current_(source->next()) {}
+    auto& operator*() const { return unwrap(*current_); }
+    auto* operator->() const { return std::addressof(**this); }
+    pull_iterator& operator++() { current_ = source_->next(); return *this; }
+    void operator++(int) { ++*this; }
+    friend bool operator==(const pull_iterator& value, std::default_sentinel_t) { return !value.current_; }
+};
 }
 /// A weak cancellation handle, safe to use from another thread.
 class [[nodiscard]] cancel_handle {
@@ -126,11 +150,8 @@ template<class Q, class T = record> class [[nodiscard]] stream {
         auto item = source_ ? source_->next() : std::nullopt;
         if (!item) { thinkthen_call_end_input(call); source_.reset(); return; }
         pending_.emplace(++submitted_, *item);
-        std::optional<record> encoding;
-        try { encoding.emplace(to_record(*item->item)); }
-        catch (const std::bad_alloc&) { throw; }
-        catch (...) { detail::invoke(thinkthen_call_send_invalid, call); return; }
-        const auto input = detail::input(*encoding);
+        const auto encoded = detail::encode(*item->item);
+        const auto input = detail::input(encoded);
         if (input.kind == THINKTHEN_RECORD_TEXT) detail::invoke(thinkthen_call_send_text, call, input.data, input.len);
         else if (input.kind == THINKTHEN_RECORD_JSON) detail::invoke(thinkthen_call_send_json, call, input.data, input.len);
         else if (input.kind == THINKTHEN_RECORD_MISSING) detail::invoke(thinkthen_call_send_missing, call);
@@ -189,21 +210,7 @@ public:
     void close() noexcept { if (state_) thinkthen_call_cancel(state_->call); state_.reset(); source_.reset(); held_.clear(); pending_.clear(); failed_.clear(); }
     [[nodiscard]] thinkthen::cancel_handle cancel_handle() const noexcept { return thinkthen::cancel_handle(state_); }
     [[nodiscard]] std::optional<row<Q, T>> next() { return pull(); }
-    class iterator {
-        stream* stream_ = nullptr;
-        std::optional<row<Q, T>> current_;
-    public:
-        using iterator_category = std::input_iterator_tag;
-        using value_type = row<Q, T>;
-        using difference_type = std::ptrdiff_t;
-        iterator() = default;
-        explicit iterator(stream* value) : stream_(value), current_(value->pull()) {}
-        row<Q, T>& operator*() const { return const_cast<row<Q, T>&>(*current_); }
-        row<Q, T>* operator->() const { return std::addressof(operator*()); }
-        iterator& operator++() { current_ = stream_->pull(); return *this; }
-        void operator++(int) { ++*this; }
-        friend bool operator==(const iterator& value, std::default_sentinel_t) { return !value.current_; }
-    };
+    using iterator = detail::pull_iterator<stream>;
     [[nodiscard]] iterator begin() {
         if (started_) throw std::logic_error("a stream can be read once");
         started_ = true; return iterator(this);
@@ -226,21 +233,7 @@ public:
         if (auto value = rows_.pull()) { current_.emplace(std::move(*value)); return std::cref(current_->item()); }
         return {};
     }
-    class iterator {
-        kept_stream* stream_{};
-        std::optional<std::reference_wrapper<const T>> current_;
-    public:
-        using iterator_category = std::input_iterator_tag;
-        using value_type = T;
-        using difference_type = std::ptrdiff_t;
-        iterator() = default;
-        explicit iterator(kept_stream* value) : stream_(value), current_(value->next()) {}
-        const T& operator*() const { return current_->get(); }
-        const T* operator->() const { return std::addressof(current_->get()); }
-        iterator& operator++() { current_ = stream_->next(); return *this; }
-        void operator++(int) { ++*this; }
-        friend bool operator==(const iterator& value, std::default_sentinel_t) { return !value.current_; }
-    };
+    using iterator = detail::pull_iterator<kept_stream>;
     [[nodiscard]] iterator begin() { if (started_) throw std::logic_error("a stream can be read once"); started_ = true; return iterator(this); }
     [[nodiscard]] std::default_sentinel_t end() const noexcept { return {}; }
 };
@@ -260,6 +253,16 @@ class client {
     detail::owner<thinkthen_client, thinkthen_client_free> value_{nullptr, thinkthen_client_free};
     std::shared_ptr<detail::cancellation> stop_;
     void live() const { if (!value_) throw std::logic_error("the client was moved from"); }
+    // Open a call with the records the caller holds, so the library batches them whole.
+    template<class Q> thinkthen_call* open(const Q& question, const std::vector<record>& records,
+        std::optional<std::string_view> name) const {
+        live();
+        std::vector<thinkthen_record_input> inputs;
+        for (const auto& value : records) inputs.push_back(detail::input(value));
+        const auto named = name ? detail::view(*name) : thinkthen_text{};
+        return detail::get<thinkthen_call*>(thinkthen_call_open_records_question, value_.get(), question.native_handle(),
+            name ? &named : nullptr, inputs.data(), inputs.size(), sizeof(thinkthen_record_input), THINKTHEN_OFFSET_UTF8);
+    }
     template<class Q, class T> stream<Q, T> start(const Q& question,
         std::unique_ptr<detail::record_input<T>> source, std::optional<std::string_view> name) const {
         live(); const auto named = name ? detail::view(*name) : thinkthen_text{};
@@ -272,25 +275,15 @@ class client {
         using V = std::views::all_t<R>;
         using T = std::remove_cvref_t<std::ranges::range_reference_t<V>>;
         if constexpr (std::ranges::forward_range<V> && std::is_lvalue_reference_v<std::ranges::range_reference_t<V>>) {
-            // Records the caller already holds go to the library at open, so it batches them whole.
             live();
             auto range = std::make_shared<V>(std::views::all(std::forward<R>(records)));
             std::vector<detail::record_slot<T>> held;
             std::vector<record> encoded;
             for (auto& item : *range) {
                 held.push_back({std::addressof(item), range});
-                try { encoded.push_back(to_record(item)); }
-                catch (const std::bad_alloc&) { throw; }
-                catch (...) { encoded.push_back(detail::record_encoding::invalid()); }
+                encoded.push_back(detail::encode(item));
             }
-            std::vector<thinkthen_record_input> inputs;
-            inputs.reserve(encoded.size());
-            for (const auto& value : encoded) inputs.push_back(detail::input(value));
-            const auto named = name ? detail::view(*name) : thinkthen_text{};
-            auto* call = detail::get<thinkthen_call*>(thinkthen_call_open_records_question, value_.get(),
-                question.native_handle(), name ? &named : nullptr, inputs.data(), inputs.size(),
-                sizeof(thinkthen_record_input), THINKTHEN_OFFSET_UTF8);
-            return stream<Q, T>(call, stop_, nullptr, std::move(held));
+            return stream<Q, T>(open(question, encoded, name), stop_, nullptr, std::move(held));
         } else {
             std::unique_ptr<detail::record_input<T>> source = std::make_unique<detail::range_input<V>>(std::views::all(std::forward<R>(records)));
             return start(question, std::move(source), name);
@@ -302,14 +295,7 @@ class client {
     }
     template<class Q, detail::recordable R> row<Q> one(const Q& question, const R& value,
         std::optional<std::string_view> name) const {
-        live(); std::optional<record> encoded;
-        try { encoded.emplace(to_record(value)); }
-        catch (const std::bad_alloc&) { throw; }
-        catch (...) { encoded.emplace(detail::record_encoding::invalid()); }
-        const auto input = detail::input(*encoded);
-        const auto named = name ? detail::view(*name) : thinkthen_text{};
-        detail::owner<thinkthen_call, thinkthen_call_free> call(detail::get<thinkthen_call*>(thinkthen_call_open_records_question,
-            value_.get(), question.native_handle(), name ? &named : nullptr, &input, std::size_t{1}, sizeof input, THINKTHEN_OFFSET_UTF8), thinkthen_call_free);
+        detail::owner<thinkthen_call, thinkthen_call_free> call(open(question, {detail::encode(value)}, name), thinkthen_call_free);
         detail::native_row result;
         detail::diagnostic diagnostic;
         detail::check(thinkthen_call_next(call.get(), &result.value, &diagnostic.value), diagnostic);

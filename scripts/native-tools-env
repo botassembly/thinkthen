@@ -13,7 +13,8 @@ if [ -n "${RELAY_JOB_CORES:-}" ]; then
     # Go: -p, its parallel builds and test binaries, defaults to GOMAXPROCS (go help build).
     # .NET: MSBuild's -maxcpucount, which dotnet build passes, and the AOT compiler
     # default to Environment.ProcessorCount, which DOTNET_PROCESSOR_COUNT sets.
-    # Python 3.13: os.cpu_count(), which the guide checks' worker pools read.
+    # Python: PYTHON_CPU_COUNT, which os.cpu_count() reads only from 3.13; the guide checks'
+    # worker pools read it on every version through guide_java.CORES.
     # Swift, Zig and Node's test runner take flags from CARGO_BUILD_JOBS in their gates;
     # Make and CMake read MAKEFLAGS, which Relay's job runner sets.
     GOMAXPROCS=$CARGO_BUILD_JOBS DOTNET_PROCESSOR_COUNT=$CARGO_BUILD_JOBS PYTHON_CPU_COUNT=$CARGO_BUILD_JOBS

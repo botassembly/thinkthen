@@ -6,7 +6,7 @@ namespace tt = thinkthen;
 using json = nlohmann::json;
 using any_question = std::variant<tt::decide, tt::choose<>, tt::tag<>, tt::score<>, tt::filter, tt::rank<>, tt::find, tt::recognize, tt::relate, tt::annotate>;
 // Feature: annotation construction refuses ranking at the public type boundary.
-static_assert(!std::is_constructible_v<tt::annotation_question, tt::rank<>>);
+static_assert(!std::is_constructible_v<tt::annotation_entry, std::string, tt::rank<>>);
 
 template<class Q> Q options(Q q, const json& value) {
     if (value.contains("field")) q = q.field(value.at("field").get<std::string>());
@@ -42,11 +42,11 @@ static any_question question(const json& q) {
         return options(tt::relate{rules}, q);
     }
     assert(f == "annotate");
-    tt::annotation_questions entries;
+    std::vector<tt::annotation_entry> entries;
     for (auto it = q.at("questions").begin(); it != q.at("questions").end(); ++it) {
         std::visit([&](const auto& child) {
             using Q = std::decay_t<decltype(child)>;
-            if constexpr (!std::is_same_v<Q, tt::filter> && !std::is_same_v<Q, tt::rank<>> && !std::is_same_v<Q, tt::annotate>) entries.emplace(it.key(), child);
+            if constexpr (!std::is_same_v<Q, tt::filter> && !std::is_same_v<Q, tt::rank<>> && !std::is_same_v<Q, tt::annotate>) entries.emplace_back(it.key(), child);
             else assert(false);
         }, question(it.value()));
     }

@@ -64,6 +64,9 @@ pub(crate) struct Account {
     limit: Option<u64>,
     price: Arc<Mutex<Pricing>>,
     transport_diagnostic: Option<fn(u64, Duration, &Error)>,
+    /// The client's account, for an account of one operation's own work, which counts each
+    /// of its requests and calls there too: see [`Account::for_operation`].
+    client: Option<Box<Account>>,
 }
 /// The prices of the backends that share an account.
 #[derive(Debug, Default)]
@@ -130,6 +133,8 @@ impl CancelWake for Lifecycle {
 pub(crate) struct ActiveCall {
     lifecycle: Arc<Lifecycle>,
     held: Arc<AtomicBool>,
+    /// The same call's place in the client's count, for an operation's own account.
+    client: Option<Box<ActiveCall>>,
 }
 impl ActiveCall {
     /// The flag a forked child reads, under the count's lock, to know whether this place
@@ -149,6 +154,9 @@ impl Drop for ActiveCall {
             *calls -= 1;
         }
         self.lifecycle.settled.notify_all();
+        drop(calls);
+        // Then the call's place on the client, for an operation's own account.
+        drop(self.client.take());
     }
 }
 #[derive(Debug, Clone, Copy)]
@@ -166,6 +174,21 @@ impl Account {
     }
     pub(crate) const fn limit(&self) -> Option<u64> {
         self.limit
+    }
+    /// An account of one operation's own work on this client, such as an experiment's. Each
+    /// of its requests and calls also counts on the client, under the client's request limit
+    /// and prices, but its usage, and its wait for its calls to end, see only its own: the
+    /// operation's own call on the client is not one it waits for, and another call open on
+    /// the client neither delays it nor adds to it.
+    pub(crate) fn for_operation(&self) -> Self {
+        Self {
+            usage: Arc::default(),
+            lifecycle: Arc::default(),
+            limit: self.limit,
+            price: self.price.clone(),
+            transport_diagnostic: None,
+            client: Some(Box::new(self.clone())),
+        }
     }
 
     /// Note the price of a backend an engine on this account sends to.
@@ -202,6 +225,7 @@ impl Account {
     }
 
     pub(crate) fn open_call(&self) -> Result<ActiveCall, Error> {
+        let client = self.client.as_deref().map(Self::open_call).transpose()?;
         let mut calls = self
             .lifecycle
             .calls
@@ -216,6 +240,7 @@ impl Account {
         Ok(ActiveCall {
             lifecycle: self.lifecycle.clone(),
             held: Arc::new(AtomicBool::new(true)),
+            client: client.map(Box::new),
         })
     }
     /// Wait until every call opened on this account has ended, or until
@@ -264,6 +289,12 @@ impl Account {
         usage
     }
     pub(crate) fn begin(&self, bytes: usize, reason: Reason) -> Result<Attempt, Error> {
+        // The client's limit refuses first; an operation's own count never exceeds the client's.
+        let client = self
+            .client
+            .as_deref()
+            .map(|client| client.begin(bytes, reason))
+            .transpose()?;
         let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
         if self.limit.is_some_and(|limit| usage.attempts >= limit) {
             return Err(Error::from_contract(
@@ -299,6 +330,7 @@ impl Account {
         *usage = next;
         Ok(Attempt {
             account: self.clone(),
+            client: client.map(Box::new),
             tokens: (None, None),
             response: false,
             started: self
@@ -310,12 +342,18 @@ impl Account {
 #[derive(Debug)]
 pub(crate) struct Attempt {
     account: Account,
+    /// The same attempt on the client's account, for an operation's own account.
+    client: Option<Box<Attempt>>,
     tokens: (Option<u64>, Option<u64>),
     response: bool,
     started: Option<(u64, Instant)>,
 }
 impl Attempt {
     pub(crate) fn transport_failure(&self, error: &Error) {
+        // The client numbers the attempts it reports.
+        if let Some(client) = &self.client {
+            client.transport_failure(error);
+        }
         if let Some(report) = self.account.transport_diagnostic
             && let Some((number, start)) = self.started
         {
@@ -345,6 +383,10 @@ impl Attempt {
                 raw.and_then(|raw| serde_json::from_str::<u64>(raw.get()).ok())
             };
             self.tokens = (count(tokens.input_tokens), count(tokens.output_tokens));
+        }
+        if let Some(client) = &mut self.client {
+            client.response = self.response;
+            client.tokens = self.tokens;
         }
     }
 }

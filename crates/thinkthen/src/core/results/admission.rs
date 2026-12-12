@@ -77,7 +77,7 @@ impl<F: Function> RowWire<F> {
                 Field::Missing,
                 Field::Missing,
                 Field::Present(error),
-            ) if error.code().is_record() => Outcome::Failed { error },
+            ) if error.code().fails_a_row() => Outcome::Failed { error },
             _ => return Err("the row fields do not match its status"),
         };
         shape::validate::<F>(&outcome)?;

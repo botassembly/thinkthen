@@ -127,6 +127,9 @@ enum Reach {
     Files,
     /// Start a program, when the request sets `allow_shell`.
     Program,
+    /// Ask configured backends other than the client's own, as every fitted
+    /// route does, since the fitter keeps two or more.
+    Backends,
 }
 
 /// One operation the general call runs: its name, what it may do, how its
@@ -157,7 +160,7 @@ const OPERATIONS: &[Operation] = &[
     },
     Operation {
         name: "route",
-        reach: &[],
+        reach: &[Reach::Backends],
         admit: admit_route,
         input: route_input,
         output: routed_output,

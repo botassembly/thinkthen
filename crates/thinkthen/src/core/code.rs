@@ -109,3 +109,11 @@ mod definition {
     }
 }
 pub use definition::Code;
+
+impl Code {
+    /// Whether a failed row may carry this code: a record's own failure, or a spent request
+    /// allowance, which fails each record it refused before a later record's answer.
+    pub(crate) const fn fails_a_row(self) -> bool {
+        self.is_record() || matches!(self, Self::LocalRequestLimit)
+    }
+}

@@ -62,13 +62,38 @@ impl NewOutput {
 /// Replace the file at `path` with `bytes` in one step, so a reader sees either
 /// the old file or the new one, never part of it.
 pub(crate) fn replace(path: &Path, bytes: &[u8]) -> Result<(), Error> {
-    let (mut file, _paths) = stage(path)?;
-    file.write_all(bytes)
-        .and_then(|()| file.as_file().sync_all())
-        .map_err(|error| file_error(path, &error))?;
-    file.persist(path)
-        .map_err(|error| file_error(path, &error.error))?;
-    Ok(())
+    Staged::write(path, bytes)?.publish().map(drop)
+}
+
+/// A whole replacement for one file, written beside it and removed unless it
+/// is published.
+#[derive(Debug)]
+pub(crate) struct Staged {
+    file: NamedTempFile,
+    path: PathBuf,
+    _paths: TemporaryPaths,
+}
+
+impl Staged {
+    pub(crate) fn write(path: &Path, bytes: &[u8]) -> Result<Self, Error> {
+        let (mut file, paths) = stage(path)?;
+        file.write_all(bytes)
+            .and_then(|()| file.as_file().sync_all())
+            .map_err(|error| file_error(path, &error))?;
+        Ok(Self {
+            file,
+            path: path.to_owned(),
+            _paths: paths,
+        })
+    }
+
+    /// Replace the file in one step, and return its path.
+    pub(crate) fn publish(self) -> Result<PathBuf, Error> {
+        self.file
+            .persist(&self.path)
+            .map_err(|error| file_error(&self.path, &error.error))?;
+        Ok(self.path)
+    }
 }
 
 /// A temporary file beside `path`, removed if the process is stopped first.

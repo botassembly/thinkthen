@@ -4,8 +4,9 @@ use crate::loopback;
 use loopback::{KEY, Loopback, Reply, Request};
 use serde_json::{Value, json};
 use std::sync::{
-    Arc, Barrier,
+    Arc, Barrier, Mutex,
     atomic::{AtomicUsize, Ordering},
+    mpsc,
 };
 use std::time::Duration;
 use thinkthen::{BackendName, Code, Decide, Engine, Error, Key, Record, Retry, Settings};
@@ -107,31 +108,96 @@ fn allowance_is_atomic_across_concurrent_calls_on_clones() {
 }
 
 #[test]
-fn exhaustion_is_one_terminal_error_not_failed_rows_or_successful_eof() {
-    let server = Loopback::noul(0.9).unwrap();
+fn exhaustion_after_the_last_answer_is_one_terminal_error_not_failed_rows_or_successful_eof() {
+    // No record after the first is read until its request has arrived, so the first takes
+    // the allowance and every later record is refused after the last answer.
+    let (arrived, arrival) = mpsc::channel();
+    let server = Loopback::start(move |request| {
+        let _ = arrived.send(());
+        answered(request)
+    })
+    .unwrap();
     let engine = settings(server.base(), 1)
         .batch("1".parse().unwrap())
         .engine(|_| None)
         .unwrap();
-    let records: Vec<_> = (0..20)
-        .map(|index| Record::text(format!("record {index}")))
-        .collect();
+    let records = (0..20).map(move |index| {
+        if index == 1 {
+            let _ = arrival.recv_timeout(Duration::from_secs(60));
+        }
+        Record::text(format!("record {index}"))
+    });
     let rows: Vec<_> = engine
         .rows(&Decide::new("Relevant?").unwrap(), records)
         .unwrap()
         .collect();
-    assert_eq!(rows.iter().filter(|row| row.is_err()).count(), 1);
+    assert_eq!(rows.len(), 2, "{rows:?}");
     assert_eq!(
-        rows.last().unwrap().as_ref().unwrap_err().code(),
+        rows[0].as_ref().unwrap().status(),
+        thinkthen::Status::Answered
+    );
+    assert_eq!(
+        rows[1].as_ref().unwrap_err().code(),
         Code::LocalRequestLimit
     );
-    assert!(
-        rows.iter()
-            .filter_map(|row| row.as_ref().ok())
-            .all(|row| row.status() != thinkthen::Status::Failed)
-    );
-    assert!(server.count() <= 1);
+    assert_eq!(server.count(), 1);
     assert_eq!(engine.settled_usage().attempts, 1);
+}
+
+#[test]
+fn exhaustion_before_a_later_answer_fails_each_refused_record_and_keeps_the_answer() {
+    // The first record's request fails with a retried 503 only once the second record's
+    // request has arrived, so the second takes the last of two requests and the first's
+    // retry is refused, out of input order.
+    let (arrived, arrival) = mpsc::channel();
+    let arrival = Mutex::new(arrival);
+    let server = Loopback::start(move |request| {
+        if request.json().unwrap().to_string().contains("first") {
+            let _ = arrival
+                .lock()
+                .unwrap()
+                .recv_timeout(Duration::from_secs(60));
+            Reply::json(503, &json!({}))
+        } else {
+            let _ = arrived.send(());
+            answered(request)
+        }
+    })
+    .unwrap();
+    let engine = settings(server.base(), 2)
+        .batch("1".parse().unwrap())
+        .retry(Retry::new(1, Duration::ZERO, Duration::from_secs(5)).unwrap())
+        .engine(|_| None)
+        .unwrap();
+    let rows: Vec<_> = engine
+        .rows(
+            &Decide::new("Relevant?").unwrap(),
+            vec![Record::text("first"), Record::text("second")],
+        )
+        .unwrap()
+        .collect();
+    // The refused record fails in its place, the paid answer is kept, then the call ends.
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    let refused = serde_json::to_value(rows[0].as_ref().unwrap()).unwrap();
+    assert_eq!(
+        (
+            &refused["position"],
+            &refused["status"],
+            &refused["error"]["code"]
+        ),
+        (&json!(1), &json!("failed"), &json!("local.request-limit"))
+    );
+    let kept = serde_json::to_value(rows[1].as_ref().unwrap()).unwrap();
+    assert_eq!(
+        (&kept["position"], &kept["status"]),
+        (&json!(2), &json!("answered"))
+    );
+    assert_eq!(
+        rows[2].as_ref().unwrap_err().code(),
+        Code::LocalRequestLimit
+    );
+    assert_eq!(server.count(), 2);
+    assert_eq!(engine.settled_usage().attempts, 2);
 }
 
 #[test]

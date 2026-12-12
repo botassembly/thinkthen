@@ -634,4 +634,6 @@ FROM thinkthen.call('{"operation": "describe"}');
 
 It runs only operations that read no file and start no program, and asks only a service the session may use. Any other request fails with `usage.not-allowed` before it does anything. A request needs an `operation`: to ask a question this way, use `"ask"` and put the records in the request's `records`. An administrator grants it like the other functions, with `GRANT EXECUTE ON FUNCTION thinkthen.call TO app`.
 
+Fitted routing is not supported in SQL in this release: `describe` leaves out `route`, and a `route` request fails with `usage.not-allowed` before it asks any service, since a fitted route asks two or more services and a database's calls ask only one. Run a routing rule from an SDK or with `thinkthen route` on the command line.
+
 ---

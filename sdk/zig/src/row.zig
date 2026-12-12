@@ -20,18 +20,8 @@ pub const RecordId = union(enum) {
     string: []const u8,
     signed: i64,
     unsigned: u64,
-    /// Read JSON, for `std.json.parseFromSlice`.
-    pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!RecordId {
-        var exact_options = options;
-        exact_options.parse_numbers = false;
-        const value = try std.json.innerParse(std.json.Value, allocator, source, exact_options);
-        return fromValue(allocator, value, options);
-    }
     /// Read a parsed JSON value, for `std.json.parseFromValue`.
     pub fn jsonParseFromValue(allocator: Allocator, value: std.json.Value, options: std.json.ParseOptions) std.json.ParseFromValueError!RecordId {
-        return fromValue(allocator, value, options);
-    }
-    fn fromValue(allocator: Allocator, value: std.json.Value, options: std.json.ParseOptions) std.json.ParseFromValueError!RecordId {
         return switch (value) {
             .string => .{ .string = try std.json.innerParseFromValue([]const u8, allocator, value, options) },
             .integer => |v| if (v < 0) .{ .signed = v } else .{ .unsigned = @intCast(v) },
@@ -96,38 +86,13 @@ pub fn Outcome(comptime function: t.Function) type {
         answered: struct { answer: Answer(function), probability: ?f64, detail: ?Detail(function) },
         unsure: struct { probability: f64, detail: ?Detail(function) },
         failed: d.Failure,
-        const Self = @This();
-        /// The answer. A not-sure outcome returns `error.Unsure`, with its probability in diag.
-        /// A failed outcome returns its error, with its code and message in diag.
-        pub fn answer(self: Self, diag: ?*d.Diagnostic) d.AnswerError!Answer(function) {
-            d.clear(diag);
-            return switch (self) {
-                .answered => |value| value.answer,
-                .unsure => |value| {
-                    if (diag) |target| target.setUnsure(value.probability);
-                    return error.Unsure;
-                },
-                .failed => |failure| {
-                    if (diag) |target| target.set(failure);
-                    return error.Failed;
-                },
-            };
-        }
         /// The probability, when the outcome has one.
-        pub fn probability(self: Self) ?f64 {
+        pub fn probability(self: @This()) ?f64 {
             return switch (self) {
                 .answered => |value| value.probability,
                 .unsure => |value| value.probability,
                 .failed => null,
             };
-        }
-        /// True when the outcome is not sure.
-        pub fn isUnsure(self: Self) bool {
-            return self == .unsure;
-        }
-        /// True when the outcome failed.
-        pub fn isFailed(self: Self) bool {
-            return self == .failed;
         }
     };
 }
@@ -148,24 +113,6 @@ pub const Annotations = struct {
             }
         }
         return null;
-    }
-    /// Write as JSON, for `std.json.Stringify`.
-    pub fn jsonStringify(self: Annotations, writer: anytype) !void {
-        try writer.beginObject();
-        for (self.entries) |entry| {
-            try writer.objectField(entry.name);
-            try writer.beginObject();
-            switch (entry.value) {
-                inline else => |child, tag| {
-                    const f = @field(t.Function, @tagName(tag));
-                    try writer.objectField("function");
-                    try writer.write(f);
-                    try writeOutcome(f, child, writer);
-                },
-            }
-            try writer.endObject();
-        }
-        try writer.endObject();
     }
 };
 
@@ -230,82 +177,11 @@ pub fn Row(comptime function: t.Function) type {
         pub fn status(self: Self) Status {
             return std.meta.activeTag(self.outcome);
         }
-        /// The answer. A not-sure row returns `error.Unsure`, and a failed row returns its error.
-        /// diag then holds the row's position, and the probability or the failure's code and message.
-        pub fn answer(self: Self, diag: ?*d.Diagnostic) d.AnswerError!Answer(function) {
-            const result = self.outcome.answer(diag);
-            if (diag) |target| target.position = self.position;
-            return result;
-        }
-        /// The probability, when the row has one.
-        pub fn probability(self: Self) ?f64 {
-            return self.outcome.probability();
-        }
-        /// True when the row is not sure.
-        pub fn isUnsure(self: Self) bool {
-            return self.outcome.isUnsure();
-        }
-        /// True when the row failed.
-        pub fn isFailed(self: Self) bool {
-            return self.outcome.isFailed();
-        }
-        /// Read JSON, for `std.json.parseFromSlice`.
-        pub fn jsonParse(allocator: Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!Self {
-            var exact_options = options;
-            exact_options.parse_numbers = false;
-            const value = try std.json.innerParse(std.json.Value, allocator, source, exact_options);
-            return jsonParseFromValue(allocator, value, options);
-        }
         /// Read a parsed JSON value, for `std.json.parseFromValue`.
         pub fn jsonParseFromValue(allocator: Allocator, value: std.json.Value, options: std.json.ParseOptions) std.json.ParseFromValueError!Self {
             const kind = try field(t.Function, allocator, value, "function", options);
             if (kind != function) return error.UnexpectedToken;
             return .{ .position = try field(u64, allocator, value, "position", options), .id = try optional(RecordId, allocator, value, "id", options), .source = try field(Source, allocator, value, "source", options), .outcome = try outcome(function, allocator, value, options) };
         }
-        /// Write as JSON, for `std.json.Stringify`.
-        pub fn jsonStringify(self: Self, writer: anytype) !void {
-            try writer.beginObject();
-            try writer.objectField("function");
-            try writer.write(function);
-            try writer.objectField("position");
-            try writer.write(self.position);
-            if (self.id) |id| {
-                try writer.objectField("id");
-                try writer.write(id);
-            }
-            try writer.objectField("source");
-            try writer.write(self.source);
-            try writeOutcome(function, self.outcome, writer);
-            try writer.endObject();
-        }
     };
-}
-fn writeOutcome(comptime function: t.Function, value: Outcome(function), writer: anytype) !void {
-    try writer.objectField("status");
-    try writer.write(std.meta.activeTag(value));
-    switch (value) {
-        .failed => |failure| {
-            try writer.objectField("error");
-            try writer.write(failure);
-        },
-        inline else => |payload, status| {
-            if (status == .answered) {
-                try writer.objectField("answer");
-                try writer.write(payload.answer);
-            }
-            if (status == .answered) {
-                if (payload.probability) |v| {
-                    try writer.objectField("probability");
-                    try writer.write(v);
-                }
-            } else {
-                try writer.objectField("probability");
-                try writer.write(payload.probability);
-            }
-            if (comptime Detail(function) != void) if (payload.detail) |v| {
-                try writer.objectField("detail");
-                try writer.write(v);
-            };
-        },
-    }
 }

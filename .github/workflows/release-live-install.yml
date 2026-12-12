@@ -48,6 +48,27 @@ jobs:
         with:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
+      - name: Read the source the release records
+        id: recorded
+        if: inputs.scope != 'swift'
+        run: |
+          python3 - <<'PY' >> "$GITHUB_OUTPUT"
+          import json, re
+          revision = json.load(open('release-source.json', encoding='utf-8'))['revision']
+          if not re.fullmatch('[0-9a-f]{40}', revision):
+              raise ValueError('The release records no source revision')
+          print('revision=' + revision)
+          PY
+      # The tag's Swift folder is the staged package, without Swift's tests, so Swift's
+      # consumer comes from a separate checkout: the source the release records, or
+      # corrected tooling on a Swift-only retry.
+      - name: Check out Swift's consumer from the source the release records
+        if: inputs.scope != 'swift'
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          ref: ${{ steps.recorded.outputs.revision }}
+          path: tooling
+          persist-credentials: false
       - name: Select corrected tooling for the Swift-only retry
         if: inputs.scope == 'swift'
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
@@ -100,13 +121,15 @@ jobs:
               runtime()
               prepare_msys2()
           env = prepare_swift(environment(), TOOLS / 'windows-check')
-          if retry_swift:
-              command = [sys.executable, 'tooling/scripts/release-live-install-check', 'swift', '--source', '.']
-          else:
+          commands = []
+          if not retry_swift:
               channel = tomllib.loads(Path('rust-toolchain.toml').read_text())['toolchain']['channel']
               cargo = subprocess.check_output(['rustup', 'which', '--toolchain', channel, 'cargo'], text=True).strip()
               env['PATH'] = str(Path(cargo).parent) + os.pathsep + env['PATH']
-              command = [sys.executable, 'scripts/release-live-install-check',
-                  'pypi', 'npm', 'rubygems', 'nuget', 'maven', 'crates', 'go', 'swift', 'r', 'installer']
-          subprocess.run(command, env=env, check=True)
+              commands.append([sys.executable, 'scripts/release-live-install-check',
+                  'pypi', 'npm', 'rubygems', 'nuget', 'maven', 'crates', 'go', 'r', 'installer'])
+          commands.append([sys.executable, 'tooling/scripts/release-live-install-check', 'swift', '--source', '.'])
+          failed = [command[1] for command in commands if subprocess.run(command, env=env, check=False).returncode]
+          if failed:
+              raise SystemExit('live install failed in ' + ', '.join(failed))
           PY

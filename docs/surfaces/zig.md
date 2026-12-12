@@ -281,7 +281,7 @@ fn whereItGoes(is_refund: tt.Row(tt.Decide, []const u8), buffer: []u8) ![]const 
         return if (yes) "refund queue" else "inbox";
     } else |err| switch (err) {
         error.Unsure => return std.fmt.bufPrint(buffer, "a person reads it: {d}", .{is_refund.probability.?}),
-        error.Failed => return std.fmt.bufPrint(buffer, "try again later: {s}", .{is_refund.failure.?.name()}),
+        error.Failed => return std.fmt.bufPrint(buffer, "try again later: {s}", .{is_refund.failure.?.code}),
     }
 }
 ```

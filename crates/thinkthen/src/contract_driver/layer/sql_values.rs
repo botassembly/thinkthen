@@ -51,23 +51,26 @@ pub fn sql_spans(value: &mut Value) {
 }
 
 /// Spell a value as every SQL surface's types do, everywhere in it: its spans as
-/// [`sql_spans`] does; a relation always has `either`, false unless it holds both ways; and a
-/// source always has `name`, null when the question has none. A database then casts the JSON
-/// to its own types field by field.
+/// [`sql_spans`] does, and a relation always has `either`, false unless it holds both ways. A
+/// database then casts the JSON to its own types field by field.
 fn rename(value: &mut Value, typed: bool) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(|item| rename(item, typed)),
+        Value::Array(items) => {
+            for item in items {
+                // A relation is only ever an item of a list, as relate's answer and its
+                // detail's pairs are; labels and a form's questions are an object's members,
+                // so names a caller chose keep their keys.
+                if let Some(fields) = item.as_object_mut().filter(|_| typed)
+                    && ["source", "target", "relation"]
+                        .iter()
+                        .all(|key| fields.contains_key(*key))
+                {
+                    fields.entry("either").or_insert(Value::Bool(false));
+                }
+                rename(item, typed);
+            }
+        }
         Value::Object(fields) => {
-            if typed
-                && ["source", "target", "relation"]
-                    .iter()
-                    .all(|key| fields.contains_key(*key))
-            {
-                fields.entry("either").or_insert(Value::Bool(false));
-            }
-            if typed && fields.contains_key("question_identity") {
-                fields.entry("name").or_insert(Value::Null);
-            }
             respan(fields, SPAN, SQL_SPAN);
             fields.values_mut().for_each(|item| rename(item, typed));
         }
@@ -162,6 +165,15 @@ fn json(mut value: Value) -> SqlCell {
     SqlCell::Json(value.to_string())
 }
 
+/// The source column, as every SQL surface's source type has it: with `name`, null when the
+/// question has none. Only this column is a source, so a form's question names stay as asked.
+fn source(mut value: Value) -> SqlCell {
+    if let Some(fields) = value.as_object_mut() {
+        fields.entry("name").or_insert(Value::Null);
+    }
+    json(value)
+}
+
 fn scalar(value: Option<&Value>) -> SqlCell {
     match value {
         None | Some(Value::Null) => SqlCell::Null,
@@ -240,7 +252,7 @@ pub fn sql_cells(row: &Value, id: Option<&str>) -> Result<Vec<SqlCell>, Error> {
         scalar(part("code")),
         scalar(part("message")),
         scalar(part("http_status")),
-        fields.get("source").cloned().map_or(SqlCell::Null, json),
+        fields.get("source").cloned().map_or(SqlCell::Null, source),
         detail
             .filter(|detail| !detail.is_null())
             .cloned()

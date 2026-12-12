@@ -8,7 +8,7 @@ Run the [side-question walkthrough](../../src/content/docs/how-tos/improve-a-wea
 - `question.json`: the plain question.
 - `plain.jsonl`: the plain question's saved answers for the 180 statements outside the held-out part.
 - `round-1.json` to `round-4.json`: the four question lists, in the order they were run.
-- `civic.experiment/`: the saved answers to every list, from `jev-1.14.0` on 2026-12-04.
+- `civic.experiment/`: the saved answers to every list, from `jev-1.14.0` on 2026-12-04. Beside each set, its `-source.json` file names the service that gave it and holds a hash of each statement it was asked about, so an edited statement is asked again.
 - `usage.jsonl`: the request and token usage of the four steps that asked the model.
 - `summary.jq`: the jq filter the walkthrough reads each report with.
 

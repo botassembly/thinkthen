@@ -101,10 +101,12 @@ fn describe_lists_only_what_the_client_may_run() {
     assert_eq!(
         names(&Allowed::serving()),
         [
-            "ask", "route", "audit", "run", "diff", "usage", "toolbox", "question", "labels",
-            "admit", "describe"
+            "ask", "audit", "run", "diff", "usage", "toolbox", "question", "labels", "admit",
+            "describe"
         ]
     );
+    // A client kept to its own backend lists no route, which asks others.
+    assert!(!names(&Allowed::default().other_backends(false)).contains(&"route".to_owned()));
     let two = Allowed::default().operations(["describe", "ask"]).unwrap();
     assert_eq!(names(&two), ["ask", "describe"]);
     let unknown = Allowed::default().operations(["ask", "fit"]).unwrap_err();
@@ -128,26 +130,9 @@ fn route_request(first: (&str, &str), second: (&str, &str)) -> String {
 #[cfg(feature = "command")]
 /// In the child, as the parent says: route from `cheap` to `strong` on a client
 /// kept to its own backend or on a program's own client, whose keys come from
-/// the environment or, for `source`, from the client's own key source; or
-/// route between its own backend twice on a kept client opened without the
-/// configuration file, which must not look that backend up again.
+/// the environment or, for `source`, from the client's own key source.
 fn route_in_child(mode: &str) {
     let (client, allowed, request) = match mode {
-        "same" => {
-            let base = std::env::var("THINKTHEN_TEST_CHEAP_BASE").unwrap();
-            let engine = Settings::default()
-                .with_backend(thinkthen::BackendName::SystemOne)
-                .url(base)
-                .api_key(thinkthen::Key::new(loopback::KEY).unwrap())
-                .model("cheap-1")
-                .engine(|_| None);
-            let own = ("systemone", "cheap-1");
-            (
-                engine,
-                Allowed::default().other_backends(false),
-                route_request(own, own),
-            )
-        }
         "source" => (
             Settings::default()
                 .with_backend_name("cheap")
@@ -173,23 +158,21 @@ fn route_in_child(mode: &str) {
             route_request(("cheap", "cheap-1"), ("strong", "strong-1")),
         ),
     };
-    let mut call = allowed
-        .call(&request, || client, Language::Rust, OffsetUnit::Utf8)
-        .unwrap();
-    let expected = match mode {
-        "own" => {
-            let refused = call.next_step().unwrap_err();
-            assert_eq!(refused.code(), Code::UsageNotAllowed, "{refused}");
-            assert!(refused.message().contains("strong"), "{refused}");
-            return;
-        }
-        "same" => "systemone",
-        _ => "strong",
-    };
-    let Step::Result(row) = call.next_step().unwrap() else {
+    let opened = allowed.call(&request, || client, Language::Rust, OffsetUnit::Utf8);
+    if mode == "own" {
+        // A kept client runs no route, so it is refused before it is read.
+        let refused = opened.unwrap_err();
+        assert_eq!(refused.code(), Code::UsageNotAllowed, "{refused}");
+        assert!(
+            refused.message().starts_with("route: fitted routing"),
+            "{refused}"
+        );
+        return;
+    }
+    let Step::Result(row) = opened.unwrap().next_step().unwrap() else {
         panic!("{mode}: a route gives a row");
     };
-    assert_eq!(row["route"], expected, "{row}");
+    assert_eq!(row["route"], "strong", "{row}");
 }
 
 #[cfg(feature = "command")]
@@ -213,12 +196,7 @@ fn a_client_kept_to_its_backend_sends_no_route_to_another() {
         "strong": backend(&strong, "strong-1", "STRONG_KEY"),
     }});
     std::fs::write(folder.join("config.json"), config.to_string()).unwrap();
-    for (mode, sent) in [
-        ("own", (0, 0)),
-        ("same", (2, 0)),
-        ("every", (3, 1)),
-        ("source", (4, 2)),
-    ] {
+    for (mode, sent) in [("own", (0, 0)), ("every", (1, 1)), ("source", (2, 2))] {
         let mut child = support::isolated(std::env::current_exe().unwrap());
         child
             .args([
@@ -227,8 +205,7 @@ fn a_client_kept_to_its_backend_sends_no_route_to_another() {
             ])
             .env(CHILD, mode)
             .env("HOME", home.path())
-            .env("CHEAP_KEY", loopback::KEY)
-            .env("THINKTHEN_TEST_CHEAP_BASE", cheap.base());
+            .env("CHEAP_KEY", loopback::KEY);
         // A kept client gets no key for `strong`, so looking that backend up
         // at all would fail with usage.key-missing, not usage.not-allowed. A
         // client with its own key source routes with it, not the environment.

@@ -97,6 +97,12 @@ class Host:
     def general_failure(self, request, code):
         result = self.sql('SELECT result FROM thinkthen_call(?)', [json.dumps(request)])
         assert result['code'] == ERROR and result['message'].startswith(code + ':') and not result['rows'], result
+        return result['message']
+
+    def form(self, questions):
+        row, = self.ok("SELECT answer,detail,source FROM thinkthen_annotate('SELECT ''x'' AS record') WHERE questions = ?",
+                       [json.dumps(questions)])
+        return [json.loads(value) for value in row]
 
     def call_failure(self, request, code):
         self.call(request, code)

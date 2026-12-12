@@ -8,3 +8,5 @@ sdk/r/R/contract.R text eol=lf
 sdk/java/library/src/main/java/io/thinkthen/internal/Contract.java text eol=lf
 sdk/ruby/lib/thinkthen/contract.rb text eol=lf
 sdk/cpp/include/thinkthen/codes.hpp text eol=lf
+# Saved experiment answers carry hashes of their exact files.
+site/examples/side-questions-civic/civic.experiment/** text eol=lf

@@ -256,7 +256,7 @@ You see `thinkthen: backend.reply: … the backend's reply is not a System One r
 
 ### It reached the request allowance
 
-**Code:** `local.request-limit`, exit code 5. **Cause:** the invocation used its `--max-requests` allowance, or the value from `THINKTHEN_MAX_REQUESTS`. The explicit option takes precedence. The count includes actual HTTP attempts for retries, split requests and saved function steps. Zero prevents remote sends; unset is unlimited. Already reserved attempts may finish.
+**Code:** `local.request-limit`, exit code 5. **Cause:** the invocation used its `--max-requests` allowance, or the value from `THINKTHEN_MAX_REQUESTS`. The explicit option takes precedence. The count includes actual HTTP attempts for retries, split requests and saved function steps. Zero prevents remote sends; unset is unlimited. Already reserved attempts may finish, and their answers are kept: a line refused before one of them gets a failed result with this code in its place, and the call then ends with this error. When no later answer came, the call ends with the error alone.
 
 **Fix:** keep completed output and recovery exports, inspect `--usage` accounting, and choose the unfinished work for a later invocation. A plain rerun can pay for completed work again. The allowance is a request count, not a dollar guarantee or a limit on shell subprocesses. SQL does not support it; bound SQL input and commit saved chunks separately.
 
@@ -328,7 +328,7 @@ These come from `thinkthen experiment` and `thinkthen route`, or an `experiment`
 
 ### It says an offline step lacks saved answers
 
-**Code:** `usage.saved-answers`. **Cause:** with `--offline`, or `"offline": true`, an experiment uses only the answers and costs earlier online steps saved, and asks no model. A changed question list, a new message, or a routing candidate never run online leaves something to ask. **Fix:** run the step online once, with a service and its key. Later offline steps reuse what it saves.
+**Code:** `usage.saved-answers`. **Cause:** with `--offline`, or `"offline": true`, an experiment uses only the answers and costs earlier online steps saved, and asks no model. A changed question list, a new or edited message, answers saved by another service or without their `-source.json` file, or a routing candidate never run online leaves something to ask; the error names one message it lacks. **Fix:** run the step online once, with a service and its key. Later offline steps reuse what it saves.
 
 <span id="usage-shell"></span>
 

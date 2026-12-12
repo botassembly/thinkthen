@@ -132,7 +132,7 @@ done
 if [ "${THINKTHEN_CPP_INTERFACE_ONLY:-0}" = 1 ]; then exit 0; fi
 
 # Negative type contracts exclude rank and general toolboxes from annotations.
-for expression in 'thinkthen::annotation_question q = thinkthen::rank{"Rank?", {"low", "high"}};' 'thinkthen::annotate q{thinkthen::toolbox{{{"ready", thinkthen::decide{"Ready?"}}}}};'; do
+for expression in 'thinkthen::annotate q{{"rank", thinkthen::rank{"Rank?", {"low", "high"}}}};' 'thinkthen::annotate q{thinkthen::toolbox{{{"ready", thinkthen::decide{"Ready?"}}}}};'; do
     printf '#include <thinkthen/thinkthen.hpp>\nint main() { %s }\n' "$expression" > "$scratch/negative.cpp"
     if c++ -std=c++20 -fsyntax-only -I"$prefix/include" "$scratch/negative.cpp" > "$scratch/negative.log" 2>&1; then
         echo 'annotation accepted an excluded question type' >&2

@@ -601,7 +601,7 @@ fn hints_name_functions_each_layer_defines() {
                 "sdk/zig/src",
                 ".zig",
                 format!("{name}All"),
-                "pub fn {}(",
+                "pub const {} = ",
             ),
             (
                 Language::C,

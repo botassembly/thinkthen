@@ -129,19 +129,6 @@ pub const Input = union(enum) {
     /// Records pulled from a source while rows are read.
     source: RecordSource,
 };
-/// One label, level or kind.
-pub const Choice = struct {
-    /// The label.
-    name: []const u8,
-    /// Read a parsed JSON value, for `std.json.parseFromValue`.
-    pub fn jsonParseFromValue(allocator: std.mem.Allocator, value: std.json.Value, options: std.json.ParseOptions) std.json.ParseFromValueError!Choice {
-        return .{ .name = try std.json.innerParseFromValue([]const u8, allocator, if (value == .object) value.object.get("name") orelse return error.MissingField else value, options) };
-    }
-    /// Write as JSON, for `std.json.Stringify`.
-    pub fn jsonStringify(self: Choice, writer: anytype) !void {
-        try writer.write(self.name);
-    }
-};
 /// One relation to find between recognized names. It is written `relation` in saved JSON.
 pub const RelationRule = struct {
     /// Read a parsed JSON value, for `std.json.parseFromValue`.
@@ -165,16 +152,6 @@ pub const RelationRule = struct {
         try writer.write(.{ .relation = self.relation, .source = self.source, .target = self.target, .reads = self.reads, .either = self.either });
     }
 };
-
-/// Choices from label names, built at compile time: `tt.choices(&.{ "billing", "shipping" })`.
-pub fn choices(comptime names: []const []const u8) []const Choice {
-    const result = comptime blk: {
-        var list: [names.len]Choice = undefined;
-        for (names, &list) |name, *choice| choice.* = .{ .name = name };
-        break :blk list;
-    };
-    return &result;
-}
 
 /// A single probability bar.
 pub const Cut = struct {

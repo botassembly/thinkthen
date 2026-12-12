@@ -135,13 +135,15 @@ pub struct Error {
     hint: Option<Hint>,
 }
 
-/// A message whose last words name a function in the caller's language.
+/// A message worded for the caller's language, such as one whose last words name its function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Hint {
     /// Filter was given a low/high band, which only decide takes.
     Band,
     /// A call that takes one record was given a collection.
     OneRecord(FunctionName),
+    /// A client kept to its own backend was given a fitted route.
+    Route,
 }
 
 impl Hint {
@@ -166,6 +168,12 @@ impl Hint {
                 name(function),
                 language.many(function)
             ),
+            (Self::Route, Some(Language::Sql)) => "route: fitted routing is not supported in \
+                SQL; run a routing rule from an SDK or the command line"
+                .to_owned(),
+            (Self::Route, _) => "route: fitted routing asks several backends, and this client \
+                asks only its own; run a routing rule from a client that may ask other backends"
+                .to_owned(),
         }
     }
 }

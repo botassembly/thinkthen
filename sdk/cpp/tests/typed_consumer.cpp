@@ -254,7 +254,7 @@ static void snapshots_and_names() {
     const auto cut = original.threshold(0.8);
     assert(owner.choose(cut, tt::text{"evidence"}).source().question_identity != unnamed.source().question_identity);
     assert(owner.choose(original, tt::text{"evidence"}).source().question_identity == unnamed.source().question_identity);
-    tt::annotation_questions entries{{"ready", tt::decide{"Ready?"}}};
+    const std::vector<tt::annotation_entry> entries{{"ready", tt::decide{"Ready?"}}};
     const auto annotation = owner.annotate(tt::annotate{entries}, tt::text{"evidence"});
     assert(tt::get<tt::decide>(annotation.answer(),"ready").answered());
     std::error_code code = tt::errc::record_missing;

@@ -6,6 +6,7 @@ mod spec;
 mod store;
 
 use crate::analysis::{self, AuditOptions, SavedRun};
+use crate::files::new_output::Staged;
 use crate::{Cancel, Code, Engine, Error, Usage};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -86,7 +87,7 @@ pub(crate) struct Report {
     pub(crate) reused: usize,
     /// Records whose answer failed; a step with any scores nothing.
     pub(crate) failed: usize,
-    /// The client's requests and tokens.
+    /// The step's own requests and tokens: none of another call's on the client.
     pub(crate) usage: Usage,
     /// Dollars at the configured price; null when none is configured or it
     /// could not price every attempt.
@@ -190,17 +191,22 @@ pub(crate) fn execute(
     }
     let work = spec.work_directory(path)?;
     let step = Step::prepare(&spec, &work, stage)?;
+    // The step's usage and cost count only its own requests, and its waits for them to end
+    // wait for no other call: not the one running this step, nor another open on the client.
+    let engine = engine.map(Engine::for_operation);
+    let engine = engine.as_ref();
     let mut report = if let Some(route) = spec.route() {
         route::run(&spec, route, &step, engine, cancel)?
     } else {
         side(&spec, &step, engine, cancel)?
     };
+    // Usage is filled in once, so the record of a freeze is the report returned.
+    report.usage = engine.map(Engine::settled_usage).unwrap_or_default();
     if stage == Stage::Freeze && report.failed == 0 {
         for lock in &step.frozen {
             store::replace_json(lock, &report)?;
         }
     }
-    report.usage = engine.map(Engine::settled_usage).unwrap_or_default();
     Ok(Outcome {
         failed: report.failed > 0,
         report,
@@ -312,10 +318,12 @@ impl Step {
     /// Claim the held-out part just before its answers are scored, after
     /// every check that needs none of them, so a failed scoring or a
     /// concurrent freeze cannot take a second look. A claim that cannot be
-    /// recorded everywhere is withdrawn, leaving the part unspent.
-    pub(crate) fn claim(&self) -> Result<(), Error> {
+    /// recorded everywhere is withdrawn, leaving the part unspent. Only the
+    /// freeze that wins the claim publishes its staged rule, and the path it
+    /// is published at is returned.
+    pub(crate) fn claim(&self, rule: Option<Staged>) -> Result<Option<PathBuf>, Error> {
         if self.stage != Stage::Freeze {
-            return Ok(());
+            return Ok(None);
         }
         for (made, lock) in self.frozen.iter().enumerate() {
             if let Err(error) = claim_one(lock) {
@@ -325,16 +333,20 @@ impl Step {
                 return Err(error);
             }
         }
-        Ok(())
+        rule.map(Staged::publish).transpose()
     }
 
-    /// Save a frozen rule beside the experiment, named for this held-out part.
-    /// It is saved before the claim, so a freeze that stopped before scoring
-    /// replaces it.
-    pub(crate) fn save_rule(&self, rule: &impl Serialize) -> Result<PathBuf, Error> {
+    /// At freeze, write the rule beside the experiment before the claim, so a
+    /// disk error leaves the held-out part unspent. It replaces
+    /// `rule-KEY.json`, named for this held-out part, only once claimed.
+    pub(crate) fn stage_rule(&self, rule: &impl Serialize) -> Result<Option<Staged>, Error> {
+        if self.stage != Stage::Freeze {
+            return Ok(None);
+        }
         let path = self.work.join(format!("rule-{}.json", self.held_key));
-        store::replace_json(&path, rule)?;
-        Ok(path)
+        let mut bytes = serde_json::to_vec(rule).map_err(|_| store::unencoded())?;
+        bytes.push(b'\n');
+        Staged::write(&path, &bytes).map(Some)
     }
 }
 
@@ -360,7 +372,9 @@ fn side(
     let saved = store::Saved::read(&step.work, "rows", question, spec.records(), engine)?;
     let manifest = spec.manifest(question, saved.backend, saved.model.clone())?;
     let labels = step.labels.clone();
-    let answers = saved.complete(spec.records(), &manifest, &step.needed(), engine, cancel)?;
+    let answers = saved
+        .complete(spec.records(), &manifest, &step.needed(), engine, cancel)?
+        .finished()?;
     let mut report = step.report(&answers);
     report.cost = engine
         .and_then(Engine::backend_price)
@@ -376,7 +390,7 @@ fn side(
     if let Some(program) = spec.program() {
         let started = program::start(program, spec.directory())?;
         let lines = program::lines(&run, &labels, &step.parts, freeze)?;
-        step.claim()?;
+        step.claim(None)?;
         report.eval = Some(started.finish(lines, cancel)?);
     } else {
         let part = if freeze {
@@ -387,17 +401,11 @@ fn side(
         let (main, split, options) = (spec.main(), &step.split, AuditOptions::default());
         let fit = if spec.choice().is_some() {
             let fitted = analysis::fit_choice_rule(run, labels, main, split, options)?;
-            if freeze {
-                report.rule_file = Some(step.save_rule(fitted.rule())?);
-            }
-            step.claim()?;
+            report.rule_file = step.claim(step.stage_rule(fitted.rule())?)?;
             Fit::Choice(Box::new(fitted.score(split, part, spec.negligible())?))
         } else {
             let fitted = analysis::fit_side_rule(run, labels, main, split, options)?;
-            if freeze {
-                report.rule_file = Some(step.save_rule(fitted.rule())?);
-            }
-            step.claim()?;
+            report.rule_file = step.claim(step.stage_rule(fitted.rule())?)?;
             Fit::Side(Box::new(fitted.score(split, part, spec.negligible())?))
         };
         report.fit = Some(fit);

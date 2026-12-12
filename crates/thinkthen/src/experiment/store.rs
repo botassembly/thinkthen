@@ -1,9 +1,12 @@
 //! Saved answers, reused question by question for as long as a question's
-//! wording, backend and model and the record's text stay the same.
+//! wording, the service and model that answered it and the record's text stay
+//! the same.
 //!
-//! The current step's answers are `STEM.jsonl` with their run in the run file
-//! and a hash of each record's text in `STEM-records.json`. When the question
-//! changes, the earlier files move to `rounds/` and are kept.
+//! The current step's answers are `STEM.jsonl` with their run in the run file,
+//! and the service that gave them and a hash of each record's text in
+//! `STEM-source.json`. Answers without that file are unverified and never
+//! reused. When the question, service or model changes, the earlier files move
+//! to `rounds/` and are kept.
 use super::spec::{Records, read};
 use super::{in_file, invalid, spent};
 use crate::analysis::{Manifest, decode_row, id_key};
@@ -11,13 +14,14 @@ use crate::files::new_output::{NewOutput, file_error, replace};
 use crate::questions::Annotate;
 use crate::results::{AnnotationEntry, Annotations, Outcome, Row, Source};
 use crate::{AnyRow, BackendName, Cancel, Engine, Error, OffsetUnit, Question, Request, Status};
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 const ROUNDS: &str = "rounds";
 
-/// Answers kept from earlier steps for the same backend and model.
+/// Answers kept from earlier steps for the same service and model.
 #[derive(Debug)]
 pub(super) struct Saved {
     pub(super) backend: BackendName,
@@ -25,11 +29,54 @@ pub(super) struct Saved {
     known: Known,
     work: PathBuf,
     stem: String,
-    /// The current run file, moved to `rounds/` before another run replaces it.
-    current: Option<Manifest>,
+    /// The service whose answers are reused: the engine's, or offline the
+    /// latest saved one.
+    service: Option<Service>,
     /// A hash of each current record's text, by record key.
     texts: BTreeMap<String, String>,
 }
+
+/// The service that gave a set of answers: its configured name, and a hash of
+/// that name, its wire format and its address. A service renamed, moved or
+/// pointed elsewhere under the same name gives answers of its own; the
+/// address is kept only in the hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Service {
+    name: String,
+    identity: String,
+}
+
+impl Service {
+    fn of(engine: &Engine) -> Result<Self, Error> {
+        let backend = engine.backend();
+        Ok(Self {
+            name: backend.name().to_owned(),
+            identity: crate::contract_driver::hash_identity(&(
+                backend.name(),
+                backend.backend_name(),
+                backend.base_url(),
+            ))?,
+        })
+    }
+}
+
+/// Where a set of answers came from: the service, a hash of the answers file
+/// and the run file as saved, and a hash of each record's text by record key
+/// when they were asked. Files that no longer match their hashes, such as
+/// answers another step replaced, are unverified.
+#[derive(Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Asked {
+    service: Service,
+    answers: String,
+    run: String,
+    records: BTreeMap<String, String>,
+}
+
+/// One saved set: its run, its answers file's path and text, and where it
+/// came from when that is still verified.
+type Set = (Manifest, PathBuf, String, Option<Asked>);
 
 /// Reusable answers by record key.
 #[derive(Debug)]
@@ -53,6 +100,21 @@ pub(crate) struct Answers {
     pub(super) failed: usize,
     /// The form questions asked in this step.
     pub(super) questions: BTreeSet<String>,
+    /// Whether each record asked was asked every question, so the cost
+    /// measured is the whole question's or form's.
+    pub(super) whole: bool,
+    /// Records asked in this step whose every answer came back.
+    pub(super) answered: usize,
+    /// The request limit or interruption that cut the step short, after the
+    /// answers received were saved.
+    pub(super) stopped: Option<Error>,
+}
+
+impl Answers {
+    /// The answers, or the error that cut their step short.
+    pub(super) fn finished(mut self) -> Result<Self, Error> {
+        self.stopped.take().map_or(Ok(self), Err)
+    }
 }
 
 impl Saved {
@@ -71,43 +133,59 @@ impl Saved {
                 Ok((key.clone(), crate::contract_driver::hash_identity(record)?))
             })
             .collect::<Result<BTreeMap<_, _>, Error>>()?;
-        // Answers saved without hashes are about text that is unknown, and reused.
-        let fresh = |saved: &Option<BTreeMap<String, String>>, key: &String| {
+        // An answer is reused only about the text it was asked about.
+        let fresh = |saved: &BTreeMap<String, String>, key: &String| {
             saved
-                .as_ref()
-                .is_none_or(|saved| saved.get(key) == texts.get(key))
+                .get(key)
+                .is_some_and(|hash| texts.get(key) == Some(hash))
         };
-        let current = manifest(&work.join(run_name(stem)))?;
-        let engine_route = engine
-            .map(|engine| crate::contract_driver::source(engine, question, None))
-            .transpose()?
-            .map(|source| (source.backend(), source.model().to_owned()));
+        let current = (
+            work.join(format!("{stem}.jsonl")),
+            work.join(run_name(stem)),
+        );
         let mut sources = Vec::new();
-        if let Some(manifest) = &current {
-            sources.push((manifest.clone(), work.join(format!("{stem}.jsonl"))));
+        for (rows, run) in std::iter::once(current).chain(rounds(work, stem).into_iter().rev()) {
+            sources.extend(saved_set(&rows, &run)?);
         }
-        for (rows, run) in rounds(work, stem).into_iter().rev() {
-            if let Some(manifest) = manifest(&run)? {
-                sources.push((manifest, rows));
+        // Offline, the latest answers that say where they came from choose
+        // the service; answers that do not are never reused.
+        let (backend, model, service) = match engine {
+            Some(engine) => {
+                let source = crate::contract_driver::source(engine, question, None)?;
+                let service = Service::of(engine)?;
+                (source.backend(), source.model().to_owned(), Some(service))
             }
-        }
-        let (backend, model) = engine_route
-            .or_else(|| {
-                sources
-                    .first()
-                    .map(|(manifest, _)| (manifest.backend, manifest.model.clone()))
-            })
-            .ok_or_else(|| {
-                super::online("an offline experiment needs saved answers to the same questions")
-            })?;
+            None => sources
+                .iter()
+                .find_map(|(manifest, _, _, asked)| {
+                    let service = asked.as_ref()?.service.clone();
+                    Some((manifest.backend, manifest.model.clone(), Some(service)))
+                })
+                .or_else(|| {
+                    let (manifest, _, _, _) = sources.first()?;
+                    Some((manifest.backend, manifest.model.clone(), None))
+                })
+                .ok_or_else(|| {
+                    super::online("an offline experiment needs saved answers to the same questions")
+                })?,
+        };
         let sources = sources
             .into_iter()
-            .filter(|(manifest, _)| manifest.backend == backend && manifest.model == model);
+            .filter_map(|(manifest, path, text, asked)| {
+                let asked = asked.filter(|asked| Some(&asked.service) == service.as_ref())?;
+                (manifest.backend == backend && manifest.model == model).then_some((
+                    manifest,
+                    path,
+                    text,
+                    asked.records,
+                ))
+            })
+            .collect::<Vec<_>>();
         let known = match question {
             Question::Annotate(form) => {
                 let wanted = wordings(form)?;
                 let mut entries = BTreeMap::<String, BTreeMap<String, AnnotationEntry>>::new();
-                for (manifest, path) in sources {
+                for (manifest, path, text, hashes) in &sources {
                     let Question::Annotate(saved) = &manifest.question else {
                         continue;
                     };
@@ -123,8 +201,7 @@ impl Saved {
                     if names.is_empty() {
                         continue;
                     }
-                    let saved = saved_texts(&path)?;
-                    for row in saved_rows(&path)? {
+                    for row in saved_rows(path, text)? {
                         let (Some(key), AnyRow::Annotate(row)) = (row.id().map(id_key), &row)
                         else {
                             continue;
@@ -133,7 +210,7 @@ impl Saved {
                         let Outcome::Answered { answer: form, .. } = row.outcome() else {
                             continue;
                         };
-                        if !fresh(&saved, &key) {
+                        if !fresh(hashes, &key) {
                             continue;
                         }
                         let record = entries.entry(key).or_default();
@@ -151,15 +228,14 @@ impl Saved {
             _ => {
                 let identity = crate::contract_driver::identity(question, None)?;
                 let mut rows = BTreeMap::new();
-                for (manifest, path) in sources {
+                for (manifest, path, text, hashes) in &sources {
                     if manifest.question_identity != identity {
                         continue;
                     }
-                    let saved = saved_texts(&path)?;
-                    for row in saved_rows(&path)? {
+                    for row in saved_rows(path, text)? {
                         if let (Some(key), false) = (row.id().map(id_key), incomplete(&row)) {
                             let key = key?;
-                            if fresh(&saved, &key) {
+                            if fresh(hashes, &key) {
                                 rows.entry(key).or_insert(row);
                             }
                         }
@@ -174,7 +250,7 @@ impl Saved {
             known,
             work: work.to_owned(),
             stem: stem.to_owned(),
-            current,
+            service,
             texts,
         })
     }
@@ -198,6 +274,8 @@ impl Saved {
         // Records to ask, grouped by the form questions each lacks.
         let mut asks = BTreeMap::<BTreeSet<String>, Vec<serde_json::Value>>::new();
         let mut reused = 0;
+        // The first record to ask, named when offline cannot ask it.
+        let mut first = None;
         for (index, (key, id, record)) in records.iter().enumerate() {
             let lacking = match &self.known {
                 Known::Rows(known) => match known.get(key) {
@@ -227,6 +305,7 @@ impl Saved {
             if lacking.is_empty() {
                 reused += 1;
             } else {
+                first.get_or_insert(key);
                 asks.entry(lacking).or_default().push(record.clone());
             }
         }
@@ -237,6 +316,12 @@ impl Saved {
             .filter(|name| !name.is_empty())
             .cloned()
             .collect();
+        let whole = match &self.known {
+            Known::Rows(_) => true,
+            Known::Entries(form, _) => asks
+                .keys()
+                .all(|lacking| lacking.len() == form.questions().len()),
+        };
         if asked == 0 {
             return Ok(Answers {
                 rows,
@@ -244,14 +329,18 @@ impl Saved {
                 reused,
                 failed: 0,
                 questions,
+                whole,
+                answered: 0,
+                stopped: None,
             });
         }
         let Some(engine) = engine else {
             return Err(super::online(&format!(
-                "an offline experiment lacks saved answers for {asked} records"
+                "an offline experiment lacks saved answers for {asked} records, such as record {}",
+                first.map_or("", String::as_str)
             )));
         };
-        let mut failed = 0;
+        let (mut failed, mut answered) = (0, 0);
         let mut stopped = None;
         for (lacking, missing) in asks {
             let question = match &self.known {
@@ -266,7 +355,11 @@ impl Saved {
             for row in call.rows() {
                 match row.and_then(|row| self.merge(row, &source)) {
                     Ok(row) => {
-                        failed += usize::from(incomplete(&row));
+                        if incomplete(&row) {
+                            failed += 1;
+                        } else {
+                            answered += 1;
+                        }
                         rows.push(row);
                     }
                     Err(error) => {
@@ -280,18 +373,28 @@ impl Saved {
             }
         }
         // Answers received before a request limit or an interruption are kept,
-        // so the next step asks only the rest.
-        self.save(&rows, manifest)?;
-        if let Some(error) = stopped {
-            return Err(error);
-        }
+        // so the next step asks only the rest; the caller records what they
+        // cost before returning the error.
+        self.save(&rows, manifest, Service::of(engine)?)?;
         Ok(Answers {
             rows,
             asked,
             reused,
             failed,
             questions,
+            whole,
+            answered,
+            stopped,
         })
+    }
+
+    /// Reuse none of the saved answers, so the step asks every question of
+    /// the records it needs.
+    pub(super) fn forget(&mut self) {
+        self.known = match &self.known {
+            Known::Rows(_) => Known::Rows(BTreeMap::new()),
+            Known::Entries(form, _) => Known::Entries(form.clone(), BTreeMap::new()),
+        };
     }
 
     /// Complete a row asked with part of the form from the saved answers.
@@ -327,34 +430,55 @@ impl Saved {
         )))
     }
 
+    /// The key a routing cost is kept under: the service and model whose
+    /// answers are reused, and the question, or `None` before any is saved.
+    pub(super) fn cost_key(&self, manifest: &Manifest) -> Result<Option<String>, Error> {
+        self.service
+            .as_ref()
+            .map(|service| {
+                crate::contract_driver::hash_identity(&(
+                    &service.identity,
+                    &self.model,
+                    &manifest.question_identity,
+                ))
+            })
+            .transpose()
+    }
+
     /// Replace the current answers, first keeping a run for other questions,
-    /// another backend or another model in `rounds/`.
-    fn save(&self, rows: &[AnyRow], manifest: &Manifest) -> Result<(), Error> {
+    /// another service or another model in `rounds/`. The current files are
+    /// read again here, so answers another step saved meanwhile are kept too.
+    fn save(self, rows: &[AnyRow], manifest: &Manifest, service: Service) -> Result<(), Error> {
         let rows_file = self.work.join(format!("{}.jsonl", self.stem));
         let run_file = self.work.join(run_name(&self.stem));
-        let texts_file = texts_name(&rows_file);
-        if self.current.as_ref().is_some_and(|current| {
-            (&current.question_identity, current.backend, &current.model)
-                != (
-                    &manifest.question_identity,
-                    manifest.backend,
-                    &manifest.model,
-                )
+        let source_file = source_name(&rows_file);
+        let current = saved_set(&rows_file, &run_file)?;
+        if current.as_ref().is_some_and(|(current, _, _, saved)| {
+            (
+                &current.question_identity,
+                current.backend,
+                &current.model,
+                saved.as_ref().map(|saved| &saved.service),
+            ) != (
+                &manifest.question_identity,
+                manifest.backend,
+                &manifest.model,
+                Some(&service),
+            )
         }) {
             let number = rounds(&self.work, &self.stem).len() + 1;
             let directory = self.work.join(ROUNDS);
             std::fs::create_dir_all(&directory).map_err(|error| file_error(&directory, &error))?;
             let (rows_round, run_round) = round(&self.work, &self.stem, number);
-            // Answers move before their hashes, so answers are never left
-            // without them; a round counts only once its run file has moved.
-            let texts_round = texts_name(&rows_round);
+            // A round counts only once its run file has moved.
+            let source_round = source_name(&rows_round);
             if rows_file.exists() {
                 std::fs::rename(&rows_file, rows_round)
                     .map_err(|error| file_error(&rows_file, &error))?;
             }
-            if texts_file.exists() {
-                std::fs::rename(&texts_file, texts_round)
-                    .map_err(|error| file_error(&texts_file, &error))?;
+            if source_file.exists() {
+                std::fs::rename(&source_file, source_round)
+                    .map_err(|error| file_error(&source_file, &error))?;
             }
             std::fs::rename(&run_file, run_round).map_err(|error| file_error(&run_file, &error))?;
         }
@@ -363,14 +487,24 @@ impl Saved {
             serde_json::to_writer(&mut text, row).map_err(|_| unencoded())?;
             text.push(b'\n');
         }
-        // No hashes match until the answers below are saved, so a failure in
-        // between can only make a later step ask again: a missing hash file
-        // would count as old answers and be reused for any text.
-        replace_json(&texts_file, &BTreeMap::<String, String>::new())?;
+        // Answers without their source are never reused, so a failure before
+        // it is written can only make a later step ask again.
+        match std::fs::remove_file(&source_file) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(file_error(&source_file, &error));
+            }
+            _ => {}
+        }
         replace(&rows_file, &text)?;
         let manifest = serde_json::to_vec(manifest).map_err(|_| unencoded())?;
         replace(&run_file, &manifest)?;
-        replace_json(&texts_file, &self.texts)
+        let asked = Asked {
+            service,
+            answers: digest(&text),
+            run: digest(&manifest),
+            records: self.texts,
+        };
+        replace_json(&source_file, &asked)
     }
 }
 
@@ -399,41 +533,57 @@ fn rounds(work: &Path, stem: &str) -> Vec<(PathBuf, PathBuf)> {
         .collect()
 }
 
-fn manifest(path: &Path) -> Result<Option<Manifest>, Error> {
-    match read(path) {
-        Ok(text) => serde_json::from_str::<Manifest>(&text)
-            .map(Some)
-            .map_err(|_| in_file(path, &invalid("the saved experiment run is not valid"))),
-        Err(_) if !path.exists() => Ok(None),
-        Err(error) => Err(error),
+/// The saved set with answers `rows` and run `run`, if its run exists. Its
+/// source counts only while both files are as they were saved.
+fn saved_set(rows: &Path, run: &Path) -> Result<Option<Set>, Error> {
+    let Some(run_bytes) = bytes(run)? else {
+        return Ok(None);
+    };
+    let manifest = serde_json::from_slice::<Manifest>(&run_bytes)
+        .map_err(|_| in_file(run, &invalid("the saved experiment run is not valid")))?;
+    let rows_bytes = bytes(rows)?.unwrap_or_default();
+    let asked = asked(rows)?
+        .filter(|asked| asked.answers == digest(&rows_bytes) && asked.run == digest(&run_bytes));
+    let text = String::from_utf8(rows_bytes)
+        .map_err(|_| in_file(rows, &invalid("the saved answers are not UTF-8 text")))?;
+    Ok(Some((manifest, rows.to_owned(), text, asked)))
+}
+
+/// A file's bytes, or `None` when it does not exist.
+fn bytes(path: &Path) -> Result<Option<Vec<u8>>, Error> {
+    match std::fs::read(path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(file_error(path, &error)),
     }
 }
 
-/// The file of record hashes beside the answers file `rows`.
-fn texts_name(rows: &Path) -> PathBuf {
+fn digest(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(bytes))
+}
+
+/// The file beside the answers file `rows` that says where they came from.
+fn source_name(rows: &Path) -> PathBuf {
     let mut name = rows.file_stem().unwrap_or_default().to_os_string();
-    name.push("-records.json");
+    name.push("-source.json");
     rows.with_file_name(name)
 }
 
-/// The hash of each record's text when the answers in `rows` were saved, or
-/// `None` for answers saved without them.
-fn saved_texts(rows: &Path) -> Result<Option<BTreeMap<String, String>>, Error> {
-    let path = texts_name(rows);
+/// Where the answers in `rows` came from, or `None` for answers saved
+/// without it, which are never reused.
+fn asked(rows: &Path) -> Result<Option<Asked>, Error> {
+    let path = source_name(rows);
     if !path.exists() {
         return Ok(None);
     }
     serde_json::from_str(&read(&path)?)
         .map(Some)
-        .map_err(|_| in_file(&path, &invalid("the saved record hashes are not valid")))
+        .map_err(|_| in_file(&path, &invalid("the saved answers' source is not valid")))
 }
 
-fn saved_rows(path: &Path) -> Result<Vec<AnyRow>, Error> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    read(path)?
-        .lines()
+fn saved_rows(path: &Path, text: &str) -> Result<Vec<AnyRow>, Error> {
+    text.lines()
         .filter(|line| !line.trim().is_empty())
         .map(decode_row)
         .collect::<Result<_, _>>()
@@ -509,7 +659,7 @@ fn incomplete(row: &AnyRow) -> bool {
         }
 }
 
-fn unencoded() -> Error {
+pub(super) fn unencoded() -> Error {
     crate::core::local("the experiment answers could not be encoded")
 }
 

@@ -380,6 +380,186 @@ fn cascade_sends_the_cheap_backends_unsure_band_to_the_strong_backend() {
     route_fresh(&fixture, freeze[0]["rule_file"].as_str().unwrap(), (2, 1));
 }
 
+/// A candidate moved to another service at another price is costed at what
+/// the new service measured alone, not averaged with the first's.
+#[test]
+fn a_moved_candidate_is_costed_by_its_new_service_alone() {
+    let fixture = Fixture::new();
+    fixture.spec(
+        "cascade.json",
+        json!({
+            "question": {"function": "decide", "question": QUESTION},
+            "candidates": ["cheap", "strong"],
+            "policy": "cascade",
+        }),
+    );
+    let args = [
+        "experiment",
+        "run",
+        "cascade.json",
+        "--backend",
+        "cheap",
+        "--batch",
+        "8",
+    ];
+    let first = json_output(&fixture.command(&args));
+    // Four requests at $0.001 each for 32 records.
+    close(
+        &first[0]["fit"]["candidates"]["cheap"]["cost_per_record"],
+        0.001 / 8.0,
+    );
+    let moved = Loopback::answering(cheap_answer).unwrap();
+    fixture.configure(&moved, json!({"price_per_call": 0.002}));
+    let second = json_output(&fixture.command(&args));
+    assert_eq!(moved.count(), 4);
+    close(
+        &second[0]["fit"]["candidates"]["cheap"]["cost_per_record"],
+        0.002 / 8.0,
+    );
+}
+
+/// The rule pays for the whole capability form on every record, so its cost
+/// is measured only on steps that ask the whole form. A reworded or removed
+/// question is asked with the whole form again online, and offline refuses
+/// until then.
+#[test]
+fn a_changed_capability_form_is_asked_and_costed_whole() {
+    const LARGE: &str = "Is it a large order?";
+    const HEAVY: &str = "Is the order heavy?";
+    let fixture = Fixture::new();
+    // Ten input tokens for each question a request carries, so the cost
+    // follows how much of the form was asked. The size questions say nothing.
+    let priced = Loopback::start(|request| {
+        let body = request.json().unwrap();
+        let questions = body["questions"].as_object().unwrap();
+        let answers = questions
+            .iter()
+            .map(|(name, question)| {
+                let text = question["instructions"].as_str().unwrap();
+                let answer = if text.contains(LARGE) || text.contains(HEAVY) {
+                    json!({"type": "noul", "noul": 0.5})
+                } else {
+                    cheap_answer(question)
+                };
+                (name.clone(), answer)
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let usage = json!({"input_tokens": 10 * questions.len(), "output_tokens": 0});
+        Reply::json(
+            200,
+            &json!({"model": body["model"], "answers": answers, "usage": usage}),
+        )
+    })
+    .unwrap();
+    fixture.configure(&priced, json!({"price_per_token": 0.00001}));
+    let spec = |size: Option<&str>| {
+        let mut capabilities = json!({"express": {"function": "decide", "question": CAPABILITY}});
+        if let Some(size) = size {
+            capabilities["size"] = json!({"function": "decide", "question": size});
+        }
+        fixture.spec(
+            "tree.json",
+            json!({
+                "question": {"function": "decide", "question": QUESTION},
+                "candidates": ["cheap", "strong"],
+                "capabilities": capabilities,
+            }),
+        );
+    };
+    let args = [
+        "experiment",
+        "run",
+        "tree.json",
+        "--backend",
+        "cheap",
+        "--batch",
+        "8",
+    ];
+    let rule_cost = || {
+        let run = json_output(&fixture.command(&args));
+        run[0]["fit"]["rule"]["cost_per_record"].as_f64().unwrap()
+    };
+    spec(Some(LARGE));
+    let whole = rule_cost();
+
+    // One of two questions reworded: the whole form is asked and costed again.
+    spec(Some(HEAVY));
+    let before = priced.count();
+    let reworded = rule_cost();
+    assert_eq!(priced.count() - before, 4);
+    assert!((reworded - whole).abs() < 1e-12, "{reworded} != {whole}");
+
+    // One of two removed: offline refuses, naming why; online asks the
+    // one-question form whole, at ten tokens a record rather than twenty.
+    spec(None);
+    let offline = fixture.command(&["experiment", "run", "tree.json", "--offline"]);
+    assert_eq!(
+        support::reported(&offline),
+        "usage.saved-answers",
+        "{offline:?}"
+    );
+    let stderr = String::from_utf8_lossy(&offline.stderr);
+    assert!(stderr.contains("the capability questions"), "{stderr}");
+    let before = priced.count();
+    let one = rule_cost();
+    assert_eq!(priced.count() - before, 4);
+    assert!(
+        (whole - one - 10.0 * 0.00001).abs() < 1e-12,
+        "{whole} - {one}"
+    );
+}
+
+/// A routing step cut short by its request limit keeps the answers and the
+/// cost of what it asked, so later steps ask only the rest: the run finishes
+/// over several steps, asks each record once, and reaches the costs a run
+/// with no limit reaches.
+#[test]
+fn a_routing_run_cut_short_by_its_request_limit_resumes_where_it_stopped() {
+    let fixture = Fixture::new();
+    fixture.spec(
+        "cascade.json",
+        json!({
+            "question": {"function": "decide", "question": QUESTION},
+            "candidates": ["cheap", "strong"],
+            "policy": "cascade",
+        }),
+    );
+    let args = [
+        "experiment",
+        "run",
+        "cascade.json",
+        "--backend",
+        "cheap",
+        "--batch",
+        "8",
+    ];
+    let limited = [&args[..], &["--max-requests", "1"]].concat();
+    let mut steps = 0;
+    let finished = loop {
+        steps += 1;
+        assert!(
+            steps <= 12,
+            "the run never finished: {:?}",
+            fixture.counts()
+        );
+        let output = fixture.command(&limited);
+        if output.status.code() == Some(0) {
+            break json_output(&output);
+        }
+        assert_eq!(
+            support::reported(&output),
+            "local.request-limit",
+            "{output:?}"
+        );
+    };
+    // Four batches of eight on each candidate, one request a step.
+    assert_eq!(fixture.counts(), (4, 4));
+    assert_eq!(steps, 8);
+    let candidates = &finished[0]["fit"]["candidates"];
+    close(&candidates["cheap"]["cost_per_record"], 0.001 / 8.0);
+    close(&candidates["strong"]["cost_per_record"], 0.01 / 8.0);
+}
+
 #[test]
 fn a_retried_request_leaves_a_per_token_cost_unknown_and_the_run_going() {
     let fixture = Fixture::new();
@@ -450,7 +630,7 @@ fn a_candidate_without_a_price_is_its_own_refusal() {
 }
 
 #[test]
-fn routing_refuses_a_correctness_file_with_an_unknown_name_or_a_missing_record() {
+fn routing_refuses_a_correctness_file_with_an_unknown_name_a_missing_or_a_repeated_record() {
     let fixture = Fixture::new();
     fixture.spec(
         "supplied.json",
@@ -471,6 +651,15 @@ fn routing_refuses_a_correctness_file_with_an_unknown_name_or_a_missing_record()
             "names backend stronk, which is not a candidate",
         ),
         (lines(2..=40, "strong"), "has no line for record 1"),
+        // Two grading files joined, in either order, would let the last decide.
+        (
+            lines(1..=40, "cheap") + &lines(1..=40, "strong"),
+            "has a second line for record 1",
+        ),
+        (
+            lines(1..=40, "strong") + &lines(1..=40, "cheap"),
+            "has a second line for record 1",
+        ),
     ] {
         std::fs::write(fixture.path("correct.jsonl"), text).unwrap();
         let output = fixture.command(&["experiment", "run", "supplied.json", "--backend", "cheap"]);

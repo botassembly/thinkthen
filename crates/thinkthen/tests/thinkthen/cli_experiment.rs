@@ -138,13 +138,33 @@ impl Fixture {
     }
 
     fn command(&self, args: &[&str]) -> Output {
-        support::command()
+        self.prepared(args).output().unwrap()
+    }
+
+    fn prepared(&self, args: &[&str]) -> std::process::Command {
+        let mut command = support::command();
+        command
             .current_dir(self.directory.path())
             .env("HOME", self.path("home"))
             .env("LOCAL_SERVICE_KEY", "synthetic-local")
-            .args(args)
-            .output()
-            .unwrap()
+            .args(args);
+        command
+    }
+
+    /// Configure each named service at its address with its model, all with
+    /// the same wire format, key and price.
+    fn configure(&self, services: &[(&str, &str, &str)]) {
+        let backends = services
+            .iter()
+            .map(|(name, address, model)| {
+                let backend = json!({"format": "systemone", "address": address,
+                    "model": model, "key_variable": "LOCAL_SERVICE_KEY", "price_per_call": 0.25});
+                ((*name).to_owned(), backend)
+            })
+            .collect::<serde_json::Map<_, _>>();
+        let config = json!({"backends": backends});
+        let path = self.path("home/.config/thinkthen/config.json");
+        std::fs::write(path, config.to_string()).unwrap();
     }
 
     /// Record texts the backend has seen, from every request so far.
@@ -232,6 +252,18 @@ fn run_fits_on_training_scores_check_and_freeze_scores_held_out_once() {
     let freeze =
         report(&fixture.run(&["freeze", "spec.json", "--backend", "local", "--batch", "8"]));
     assert_eq!(fixture.server.count(), 5);
+    // The freeze's record beside the labels is the report returned, with the usage of its one
+    // request.
+    assert_eq!(freeze["usage"]["attempts"], 1);
+    assert_eq!(freeze["usage"]["input_tokens"]["reported"], 8);
+    let records = std::fs::read_dir(fixture.path("labels.frozen"))
+        .unwrap()
+        .map(|entry| std::fs::read(entry.unwrap().path()).unwrap())
+        .collect::<Vec<_>>();
+    let [record] = records.as_slice() else {
+        panic!("{} freeze records", records.len());
+    };
+    assert_eq!(serde_json::from_slice::<Value>(record).unwrap(), freeze);
     assert!(mentions_held_out(&fixture.asked()));
     assert_eq!(
         (freeze["asked"].clone(), freeze["reused"].clone()),
@@ -796,7 +828,7 @@ fn a_record_whose_text_changed_is_asked_again_and_the_rest_are_reused() {
     assert_eq!(offline.status.code(), Some(2), "{offline:?}");
     assert_eq!(support::reported(&offline), "usage.saved-answers");
     assert!(
-        String::from_utf8_lossy(&offline.stderr).contains("for 1 records"),
+        String::from_utf8_lossy(&offline.stderr).contains("for 1 records, such as record 2"),
         "{offline:?}"
     );
 
@@ -823,6 +855,175 @@ fn a_record_whose_text_changed_is_asked_again_and_the_rest_are_reused() {
         (json!(0), json!(32))
     );
     assert_eq!(replay["fit"], rerun["fit"]);
+
+    // Answers that no longer say which text they were about are unverified:
+    // offline names a record it lacks, and online asks every record again.
+    std::fs::remove_file(fixture.path("spec.experiment/rows-source.json")).unwrap();
+    let offline = fixture.run(&["run", "spec.json", "--offline"]);
+    assert_eq!(support::reported(&offline), "usage.saved-answers");
+    assert!(
+        String::from_utf8_lossy(&offline.stderr).contains("for 32 records, such as record 1"),
+        "{offline:?}"
+    );
+    let again = report(&fixture.run(&args));
+    assert_eq!(
+        (again["asked"].clone(), again["reused"].clone()),
+        (json!(32), json!(0))
+    );
+    assert_eq!(fixture.server.count(), 9);
+}
+
+/// Saved answers belong to the service that gave them. Another service with
+/// the same wire format and model string, or the same name at another
+/// address, is asked for its own; the unchanged service still replays.
+#[test]
+fn a_service_with_the_same_model_string_is_asked_for_its_own_answers() {
+    let fixture = Fixture::new();
+    let other = Loopback::answering(|question| {
+        let text = question["instructions"].as_str().unwrap();
+        let p = if text.contains("cleared") { 0.8 } else { 0.3 };
+        json!({"type": "noul", "noul": p})
+    })
+    .unwrap();
+    let run = |name: &str| fixture.run(&["run", "spec.json", "--backend", name, "--batch", "8"]);
+    let model = "parcel-model-1";
+    let first = report(&run("local"));
+    assert_eq!(fixture.server.count(), 4);
+
+    fixture.configure(&[
+        ("local", fixture.server.base(), model),
+        ("other", other.base(), model),
+    ]);
+    let second = report(&run("other"));
+    assert_eq!(
+        (second["asked"].clone(), second["reused"].clone()),
+        (json!(32), json!(0))
+    );
+    assert_eq!((fixture.server.count(), other.count()), (4, 4));
+    // The saved answers name their service and keep its address only as a hash.
+    let source = std::fs::read_to_string(fixture.path("spec.experiment/rows-source.json")).unwrap();
+    let source: Value = serde_json::from_str(&source).unwrap();
+    assert_eq!(source["service"]["name"], "other", "{source}");
+    assert!(!source.to_string().contains(other.base()), "{source}");
+
+    // The unchanged service replays its own answers, online and offline.
+    let again = report(&run("local"));
+    assert_eq!(
+        (again["asked"].clone(), again["reused"].clone()),
+        (json!(0), json!(32))
+    );
+    assert_eq!(again["fit"], first["fit"]);
+    let offline = report(&fixture.run(&["run", "spec.json", "--offline"]));
+    assert_eq!(offline["fit"], second["fit"]);
+    assert_eq!((fixture.server.count(), other.count()), (4, 4));
+
+    // The same name pointed at another address is another service.
+    fixture.configure(&[("local", other.base(), model)]);
+    let moved = report(&run("local"));
+    assert_eq!(moved["asked"], 32);
+    assert_eq!((fixture.server.count(), other.count()), (4, 8));
+}
+
+/// Two steps with different services overlap in one experiment folder: the
+/// later save keeps the earlier one's answers in a round, and answers put
+/// under another set's source file are not taken for that set's.
+#[test]
+fn overlapping_steps_keep_each_services_answers() {
+    use std::sync::{Mutex, mpsc};
+    let fixture = Fixture::new();
+    // The held service holds every reply until the release is dropped.
+    let (arrive, arrived) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (arrive, released) = (Mutex::new(arrive), Mutex::new(released));
+    let held = Loopback::answering(move |question| {
+        let _ = arrive.lock().unwrap().send(());
+        let _ = released.lock().unwrap().recv();
+        let text = question["instructions"].as_str().unwrap();
+        let p = if text.contains("cleared") { 0.8 } else { 0.3 };
+        json!({"type": "noul", "noul": p})
+    })
+    .unwrap();
+    let model = "parcel-model-1";
+    fixture.configure(&[
+        ("local", fixture.server.base(), model),
+        ("held", held.base(), model),
+    ]);
+    let args = |name| ["run", "spec.json", "--backend", name, "--batch", "8"];
+    let late = fixture
+        .prepared(&[&["experiment"][..], &args("held")].concat())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    arrived
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the held request arrives");
+    report(&fixture.run(&args("local")));
+    drop(release);
+    report(&late.wait_with_output().unwrap());
+
+    // Each service's answers are kept, so neither is asked again.
+    let count = (fixture.server.count(), held.count());
+    for name in ["local", "held"] {
+        let again = report(&fixture.run(&args(name)));
+        assert_eq!(again["asked"], 0, "{name}: {again}");
+    }
+    assert_eq!((fixture.server.count(), held.count()), count);
+
+    // The local answers put under the held answers' source file are not the held service's.
+    let work = fixture.path("spec.experiment");
+    std::fs::copy(work.join("rounds/rows-1.jsonl"), work.join("rows.jsonl")).unwrap();
+    let asked = report(&fixture.run(&args("held")));
+    assert_eq!(asked["asked"], 32, "{asked}");
+    assert_eq!(held.count(), count.1 + 4);
+}
+
+/// Two freezes of one held-out part overlap: the one whose answers come
+/// back later loses the claim, and the rule left to deploy is the winner's.
+#[test]
+fn overlapping_freezes_leave_the_winning_reports_rule_to_deploy() {
+    use std::sync::{Mutex, mpsc};
+    let fixture = Fixture::new();
+    // The held service answers differently, and holds its held-out reply
+    // until the release is dropped.
+    let (arrive, arrived) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (arrive, released) = (Mutex::new(arrive), Mutex::new(released));
+    let held = Loopback::answering(move |question| {
+        let text = question["instructions"].as_str().unwrap();
+        if HELD_OUT
+            .clone()
+            .any(|id| text.contains(&format!("Parcel {id}:")))
+        {
+            let _ = arrive.lock().unwrap().send(());
+            let _ = released.lock().unwrap().recv();
+        }
+        let p = if text.contains("cleared") { 0.8 } else { 0.3 };
+        json!({"type": "noul", "noul": p})
+    })
+    .unwrap();
+    fixture.configure(&[
+        ("local", fixture.server.base(), "parcel-model-1"),
+        ("held", held.base(), "parcel-model-2"),
+    ]);
+    let args = |name| ["freeze", "spec.json", "--backend", name, "--batch", "8"];
+    let late = fixture
+        .prepared(&[&["experiment"][..], &args("held")].concat())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    arrived
+        .recv_timeout(std::time::Duration::from_secs(60))
+        .expect("the held-out request arrives");
+    let winner = report(&fixture.run(&args("local")));
+    drop(release);
+    let late = late.wait_with_output().unwrap();
+    assert_spent(&late, "labels.frozen");
+
+    let rule = std::fs::read(fixture.path(winner["rule_file"].as_str().unwrap())).unwrap();
+    let rule: Value = serde_json::from_slice(&rule).unwrap();
+    assert_eq!(rule, winner["fit"]["rule"]);
 }
 
 #[test]

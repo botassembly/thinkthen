@@ -131,91 +131,52 @@ pub const Client = struct {
         self.handle = null;
         self.watch = null;
     }
-    fn one(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        const T = calls.singleType(@TypeOf(record));
-        const item: T = record;
-        var stream = try calls.open(self.handle, self.watch, arena, question, &[_]T{item}, diag);
-        defer stream.deinit();
-        const row = (try stream.nextInto(arena, diag)) orelse return error.Internal;
-        if (row.status == .failed) {
-            if (diag) |target| {
-                target.set(row.failure.?);
-                target.position = row.position;
+    /// The one-record call of `function`, such as `client.decide`.
+    fn One(comptime function: t.Function) type {
+        return struct {
+            fn call(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
+                if (@TypeOf(question).function != function) @compileError(@tagName(function) ++ " requires a " ++ @tagName(function) ++ " question");
+                const T = calls.singleType(@TypeOf(record));
+                const item: T = record;
+                var stream = try calls.open(self.handle, self.watch, arena, question, &[_]T{item}, diag);
+                defer stream.deinit();
+                const row = (try stream.nextInto(arena, diag)) orelse return error.Internal;
+                if (row.status == .failed) {
+                    if (diag) |target| {
+                        target.set(row.failure.?);
+                        target.position = row.position;
+                    }
+                    return error.Failed;
+                }
+                return row;
             }
-            return error.Failed;
-        }
-        return row;
+        };
     }
-    pub fn decide(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .decide) @compileError("decide requires a decide question");
-        return self.one(arena, question, record, diag);
+    /// The many-record call of `function`, such as `client.decideAll`, `filter` or `rank`.
+    fn All(comptime function: t.Function) type {
+        return struct {
+            fn call(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
+                if (@TypeOf(question).function != function) @compileError(@tagName(function) ++ " requires a " ++ @tagName(function) ++ " question");
+                return calls.open(self.handle, self.watch, allocator, question, records, diag);
+            }
+        };
     }
-    pub fn choose(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .choose) @compileError("choose requires a choose question");
-        return self.one(arena, question, record, diag);
-    }
-    pub fn tag(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .tag) @compileError("tag requires a tag question");
-        return self.one(arena, question, record, diag);
-    }
-    pub fn score(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .score) @compileError("score requires a score question");
-        return self.one(arena, question, record, diag);
-    }
-    pub fn find(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .find) @compileError("find requires a find question");
-        return self.one(arena, question, record, diag);
-    }
-    pub fn recognize(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .recognize) @compileError("recognize requires a recognize question");
-        return self.one(arena, question, record, diag);
-    }
-    pub fn relate(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .relate) @compileError("relate requires a relate question");
-        return self.one(arena, question, record, diag);
-    }
-    pub fn annotate(self: *const Client, arena: Allocator, question: anytype, record: anytype, diag: ?*Diagnostic) Error!Row(@TypeOf(question), calls.singleType(@TypeOf(record))) {
-        if (@TypeOf(question).function != .annotate) @compileError("annotate requires a annotate question");
-        return self.one(arena, question, record, diag);
-    }
-    pub fn decideAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .decide) @compileError("decideAll requires a decide question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn chooseAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .choose) @compileError("chooseAll requires a choose question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn tagAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .tag) @compileError("tagAll requires a tag question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn scoreAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .score) @compileError("scoreAll requires a score question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn findAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .find) @compileError("findAll requires a find question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn recognizeAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .recognize) @compileError("recognizeAll requires a recognize question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn relateAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .relate) @compileError("relateAll requires a relate question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn annotateAll(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .annotate) @compileError("annotateAll requires a annotate question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn filter(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .filter) @compileError("filter requires a filter question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
-    pub fn rank(self: *const Client, allocator: Allocator, question: anytype, records: anytype, diag: ?*Diagnostic) Error!calls.Call(@TypeOf(question), calls.RecordType(@TypeOf(records))) {
-        if (@TypeOf(question).function != .rank) @compileError("rank requires a rank question");
-        return calls.open(self.handle, self.watch, allocator, question, records, diag);
-    }
+    pub const decide = One(.decide).call;
+    pub const choose = One(.choose).call;
+    pub const tag = One(.tag).call;
+    pub const score = One(.score).call;
+    pub const find = One(.find).call;
+    pub const recognize = One(.recognize).call;
+    pub const relate = One(.relate).call;
+    pub const annotate = One(.annotate).call;
+    pub const decideAll = All(.decide).call;
+    pub const chooseAll = All(.choose).call;
+    pub const tagAll = All(.tag).call;
+    pub const scoreAll = All(.score).call;
+    pub const findAll = All(.find).call;
+    pub const recognizeAll = All(.recognize).call;
+    pub const relateAll = All(.relate).call;
+    pub const annotateAll = All(.annotate).call;
+    pub const filter = All(.filter).call;
+    pub const rank = All(.rank).call;
 };

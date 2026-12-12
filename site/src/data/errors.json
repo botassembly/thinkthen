@@ -350,7 +350,7 @@
     "local.request-limit": {
       "means": "the client request allowance is exhausted",
       "when": "the next HTTP attempt would exceed `--max-requests` or `THINKTHEN_MAX_REQUESTS`",
-      "cause": "The allowance counts actual HTTP attempts, including retries, split requests and saved function steps. The refused attempt is not sent. Already reserved attempts may finish, and earlier answers may already have been emitted.",
+      "cause": "The allowance counts actual HTTP attempts, including retries, split requests and saved function steps. The refused attempt is not sent. Already reserved attempts may finish, and their answers are kept: a line refused before one of them gets a failed result with this code in its place, then the call ends with this error. Earlier answers may already have been emitted.",
       "fix": "Keep completed output and recovery exports, inspect `--usage`, and select only unfinished work for a later invocation. A plain rerun can pay for completed work again. [The request allowance](/reference/troubleshooting/#local-request-limit) explains its scope.",
       "instead": "An allowance of zero prevents remote sends on a configured client. The code reports incomplete work and does not describe a model answer."
     },
@@ -371,7 +371,7 @@
     "usage.saved-answers": {
       "means": "an offline experiment lacks the saved answers or measured costs it needs",
       "when": "an experiment step runs with `--offline`, or `\"offline\": true`, and a question, record, cost or capability backend has no saved answer yet",
-      "cause": "Offline, an experiment uses only answers and costs saved by earlier online steps and makes no model call. A changed question list, a new record or a routing candidate never run online leaves something to ask.",
+      "cause": "Offline, an experiment uses only answers and costs saved by earlier online steps and makes no model call. A changed question list, a new or edited record, answers saved by another service or without their `-source.json` file, or a routing candidate never run online leaves something to ask. The message names a record it lacks.",
       "fix": "Run the step online once, with a backend and its key. Later offline steps reuse what it saves.",
       "instead": "The experiment tests show it after a question changes; no example on this site reproduces it."
     },

@@ -853,7 +853,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -969,7 +970,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -1062,7 +1064,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -1153,7 +1156,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -1276,7 +1280,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -1369,7 +1374,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -1462,7 +1468,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -2108,7 +2115,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -2214,7 +2222,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -2343,7 +2352,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -2449,7 +2459,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -2553,7 +2564,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -2689,7 +2701,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -2795,7 +2808,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -2901,7 +2915,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -3008,7 +3023,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -3127,7 +3143,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -4149,7 +4166,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -4265,7 +4283,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -4358,7 +4377,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -4449,7 +4469,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -4572,7 +4593,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -4665,7 +4687,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -4758,7 +4781,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -5404,7 +5428,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -5514,7 +5539,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -5647,7 +5673,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -5757,7 +5784,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -5865,7 +5893,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -6005,7 +6034,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -6115,7 +6145,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -6225,7 +6256,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -6336,7 +6368,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -6459,7 +6492,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -8335,7 +8369,7 @@
         },
         "usage": {
           "$ref": "#/$defs/Usage",
-          "description": "The client's requests and tokens."
+          "description": "The step's own requests and tokens: none of another call's on the client."
         }
       },
       "required": [
@@ -11675,7 +11709,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -11787,7 +11822,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -11876,7 +11912,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -11963,7 +12000,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -12082,7 +12120,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -12171,7 +12210,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -12260,7 +12300,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -13668,7 +13709,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -13770,7 +13812,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -13895,7 +13938,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -13997,7 +14041,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -14097,7 +14142,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -14229,7 +14275,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -14331,7 +14378,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -14433,7 +14481,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -14536,7 +14585,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -14637,7 +14687,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -15928,7 +15979,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -16040,7 +16092,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -16129,7 +16182,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -16216,7 +16270,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -16335,7 +16390,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -16424,7 +16480,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -16513,7 +16570,8 @@
                             "record.empty",
                             "backend.transport",
                             "backend.status",
-                            "backend.reply"
+                            "backend.reply",
+                            "local.request-limit"
                           ],
                           "type": "string"
                         },
@@ -18288,7 +18346,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -18390,7 +18449,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -18515,7 +18575,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -18617,7 +18678,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -18717,7 +18779,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -18849,7 +18912,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -18951,7 +19015,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -19053,7 +19118,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -19156,7 +19222,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },
@@ -19257,7 +19324,8 @@
                         "record.empty",
                         "backend.transport",
                         "backend.status",
-                        "backend.reply"
+                        "backend.reply",
+                        "local.request-limit"
                       ],
                       "type": "string"
                     },

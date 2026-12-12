@@ -41,6 +41,9 @@ impl Fixture {
             json!({"type":"noul","noul":if evidence {0.77} else {0.47}})
         })
         .unwrap();
+        self.run_on(&server, args, input)
+    }
+    fn run_on(&self, server: &Loopback, args: &[&str], input: &str) -> Output {
         let mut child = support::command()
             .current_dir(&self.0)
             .args(["run", "--allow-shell"])
@@ -540,4 +543,43 @@ fn saved_function_steps_share_the_request_allowance() {
         .unwrap();
     assert_eq!(summary["usage"]["attempts"], 1);
     assert_eq!(summary["status"], "failed");
+}
+
+#[test]
+fn a_record_refused_by_the_spent_allowance_in_an_earlier_step_ends_the_run_as_that_allowance() {
+    // The first record's request fails with a retried 503 only once the second record's
+    // request has arrived, so the second takes the last of two requests and the first's
+    // retry is refused, before the second's answer: the first step gives a failed row first.
+    let fixture = Fixture::new();
+    fixture.write("steps.json", &json!({"run":[question(),question()]}));
+    let (arrived, arrival) = std::sync::mpsc::channel();
+    let arrival = std::sync::Mutex::new(arrival);
+    let server = Loopback::start(move |request| {
+        let body = request.json().unwrap();
+        if body.to_string().contains("first") {
+            let _ = arrival
+                .lock()
+                .unwrap()
+                .recv_timeout(std::time::Duration::from_secs(60));
+            return loopback::Reply::json(503, &json!({}));
+        }
+        let _ = arrived.send(());
+        let answers: serde_json::Map<String, Value> = body["questions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|key| (key.clone(), json!({"type":"noul","noul":0.9})))
+            .collect();
+        loopback::Reply::json(200, &json!({"answers":answers}))
+    })
+    .unwrap();
+    let output = fixture.run_on(
+        &server,
+        &["steps.json", "--batch", "1", "--max-requests", "2"],
+        "\"first\"\n\"second\"\n",
+    );
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(output.status.code(), Some(5), "{stderr}");
+    assert!(stderr.contains("local.request-limit"), "{stderr}");
+    assert_eq!(server.count(), 2);
 }

@@ -75,6 +75,16 @@ impl Engine {
         self.usage()
     }
 
+    /// This client for one operation's own work, such as an experiment's: its usage and
+    /// settled usage count only the work done through it and its clones, while every request
+    /// still counts on the client, under the client's request limit.
+    pub(crate) fn for_operation(&self) -> Self {
+        Self {
+            account: self.account.for_operation(),
+            ..self.clone()
+        }
+    }
+
     /// Wait for the thread of every call of this client's that was dropped while it still
     /// ran, as [`OperationCall::count_for`](crate::OperationCall::count_for) says. Freeing a
     /// client calls this, so no such thread outlives it.

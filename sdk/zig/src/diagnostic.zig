@@ -31,14 +31,6 @@ pub const Failure = struct {
     message: []const u8,
     /// The backend's HTTP status, when a backend reply failed.
     http_status: ?u16 = null,
-    /// The engine's code.
-    pub fn name(self: Failure) []const u8 {
-        return self.code;
-    }
-    /// Read JSON, for `std.json.parseFromSlice`.
-    pub fn jsonParse(allocator: std.mem.Allocator, source: anytype, options: std.json.ParseOptions) std.json.ParseError(@TypeOf(source.*))!Failure {
-        return jsonParseFromValue(allocator, try std.json.innerParse(std.json.Value, allocator, source, options), options);
-    }
     /// Read a parsed JSON value, for `std.json.parseFromValue`.
     pub fn jsonParseFromValue(allocator: std.mem.Allocator, value: std.json.Value, options: std.json.ParseOptions) std.json.ParseFromValueError!Failure {
         const Wire = struct { code: []const u8, message: []const u8, http_status: ?u16 = null };
@@ -46,19 +38,6 @@ pub const Failure = struct {
         lenient.ignore_unknown_fields = true;
         const wire = try std.json.innerParseFromValue(Wire, allocator, value, lenient);
         return .{ .code = wire.code, .message = wire.message, .http_status = wire.http_status };
-    }
-    /// Write as JSON, for `std.json.Stringify`.
-    pub fn jsonStringify(self: Failure, writer: anytype) !void {
-        try writer.beginObject();
-        try writer.objectField("code");
-        try writer.write(self.code);
-        try writer.objectField("message");
-        try writer.write(self.message);
-        if (self.http_status) |status| {
-            try writer.objectField("http_status");
-            try writer.write(status);
-        }
-        try writer.endObject();
     }
 };
 /// Details of the last error, filled by any call given a pointer to it.
@@ -133,51 +112,28 @@ fn classError(class: []const u8) FailureError {
     inline for (classes) |entry| if (std.mem.eql(u8, class, entry[0])) return entry[1];
     return error.Internal;
 }
-/// The library's error JSON: its code, class, message and HTTP status. Its text lives in the
-/// allocator it was read with.
-const Report = struct {
-    code: []const u8,
-    class: []const u8 = "internal",
-    message: []const u8,
-    http_status: ?u16 = null,
-    pub fn failure(self: Report) Failure {
-        return .{ .code = self.code, .message = self.message, .http_status = self.http_status };
-    }
-    /// Fill diag and return the error of this report's class.
-    pub fn raise(self: Report, diag: ?*Diagnostic) FailureError {
-        if (diag) |d| d.set(self.failure());
-        return classError(self.class);
-    }
-};
-/// Read the library's error JSON from buffer and free the buffer.
-fn read(allocator: std.mem.Allocator, buffer: *c.thinkthen_buffer, diag: ?*Diagnostic) (FailureError || error{OutOfMemory})!Report {
-    defer native.function("thinkthen_buffer_free")(buffer);
-    return std.json.parseFromSliceLeaky(Report, allocator, bytes(buffer.*), .{ .ignore_unknown_fields = true, .allocate = .alloc_always, .parse_numbers = false }) catch |failure|
-        if (failure == error.OutOfMemory) error.OutOfMemory else incompatible(diag);
-}
 /// Fill diag from the library's error JSON in buffer, free it, and return the error of its class.
 pub fn raise(buffer: *c.thinkthen_buffer, diag: ?*Diagnostic) (FailureError || error{OutOfMemory}) {
+    defer native.function("thinkthen_buffer_free")(buffer);
     // Messages fit the diagnostic; a longer report falls back to the heap only for this read.
     var stack: [8192]u8 = undefined;
     var fallback: std.heap.BufferFirstAllocator = .init(&stack, std.heap.page_allocator);
     var arena = std.heap.ArenaAllocator.init(fallback.allocator());
     defer arena.deinit();
-    const report = read(arena.allocator(), buffer, diag) catch |failure| return failure;
-    return report.raise(diag);
+    const Report = struct { code: []const u8, class: []const u8 = "internal", message: []const u8, http_status: ?u16 = null };
+    const report = std.json.parseFromSliceLeaky(Report, arena.allocator(), bytes(buffer.*), .{ .ignore_unknown_fields = true, .allocate = .alloc_always, .parse_numbers = false }) catch |failure|
+        return if (failure == error.OutOfMemory) error.OutOfMemory else incompatible(diag);
+    if (diag) |target| target.set(.{ .code = report.code, .message = report.message, .http_status = report.http_status });
+    return classError(report.class);
 }
 /// Raise the error a layer reports itself, such as a closed client, worded by the library.
 pub fn layer(code: []const u8, diag: ?*Diagnostic) (FailureError || error{OutOfMemory}) {
-    ready(diag) catch |failure| return failure;
-    var request: [160]u8 = undefined;
-    const text = std.fmt.bufPrint(&request, "{{\"code\":\"{s}\",\"language\":\"zig\"}}", .{code}) catch unreachable;
-    var err: c.thinkthen_buffer = .{};
-    _ = native.function("thinkthen_general_error")(text.ptr, text.len, &err);
-    return raise(&err, diag);
+    return layerSite(code, null, null, diag);
 }
 /// Raise a refusal the library also makes, such as a form entry of another function: the
 /// layer names the site, from schemas/layer-sites.json, and the entry's name for a form site,
 /// and the library gives its own code and words.
-pub fn layerSite(code: []const u8, site: []const u8, name: ?[]const u8, diag: ?*Diagnostic) (FailureError || error{OutOfMemory}) {
+pub fn layerSite(code: []const u8, site: ?[]const u8, name: ?[]const u8, diag: ?*Diagnostic) (FailureError || error{OutOfMemory}) {
     ready(diag) catch |failure| return failure;
     var stack: [1024]u8 = undefined;
     var fallback: std.heap.BufferFirstAllocator = .init(&stack, std.heap.page_allocator);

@@ -214,7 +214,13 @@ class General:
         return [row for (row,) in query(self.database, 'SELECT result FROM thinkthen.call(%s)', (json.dumps(request),))]
 
     def general_failure(self, request, code):
-        failure(self.database, 'SELECT result FROM thinkthen.call(%s)', code=code, parameters=(json.dumps(request),))
+        error = failure(self.database, 'SELECT result FROM thinkthen.call(%s)', code=code, parameters=(json.dumps(request),))
+        return error.diag.message_primary
+
+    def form(self, questions):
+        (row,) = query(self.database, "SELECT jsonb_build_array(answer, detail, to_jsonb(source)) "
+                       "FROM thinkthen.annotate('SELECT ''x''::text AS record', questions => %s::jsonb)", (json.dumps(questions),))
+        return row[0]
 
 
 def admission():

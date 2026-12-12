@@ -87,28 +87,14 @@ pub fn Row(comptime Q: type, comptime Record: type) type {
             const saved = std.json.Stringify.valueAlloc(allocator, value, .{}) catch return error.OutOfMemory;
             return read(Q, Record, allocator, value, value, saved, {}) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.UnexpectedToken;
         }
+        /// Rows are equal when the core wrote the same saved row, numbers compared by value and
+        /// the caller's item aside. A typed tag's labels are a set, so their order does not count.
         pub fn eql(self: Self, other: Self) bool {
-            if (self.status != other.status or self.probability != other.probability or self.position != other.position or !equalId(self.id, other.id) or !equalSource(self.source, other.source) or !equalFailure(self.failure, other.failure)) return false;
-            if (!equalOptionalValue(self.identity.object.get("detail"), other.identity.object.get("detail"))) return false;
-            if (self.status != .answered) return true;
-            if (Q.function == .annotate) {
-                if (Q == q.DynamicAnnotate) {
-                    const left = self.payload.answered.entries;
-                    const right = other.payload.answered.entries;
-                    if (left.len != right.len) return false;
-                    for (left, right) |a, b| {
-                        if (!std.mem.eql(u8, a.name, b.name) or std.meta.activeTag(a.value) != std.meta.activeTag(b.value)) return false;
-                        switch (a.value) {
-                            inline else => |child, tag| if (!child.eql(@field(b.value, @tagName(tag)))) return false,
-                        }
-                    }
-                } else inline for (@typeInfo(Q.Questions).@"struct".field_names) |name| {
-                    if (!@field(self.payload.answered, name).eql(@field(other.payload.answered, name))) return false;
-                }
-                return true;
+            if (comptime Q.function == .tag and Q.Choice != []const u8) {
+                if (self.status == .answered and other.status == .answered and !std.meta.eql(self.payload.answered, other.payload.answered)) return false;
+                return equalValue(self.identity, other.identity, "answer");
             }
-            if (Q.function == .tag and Q.Choice != []const u8) return std.meta.eql(self.payload.answered, other.payload.answered);
-            return equalOptionalValue(self.identity.object.get("answer"), other.identity.object.get("answer"));
+            return equalValue(self.identity, other.identity, null);
         }
         /// Print the core's text for the row: its answer, `unsure`, or `failed: ` and the reason.
         pub fn format(self: Self, writer: *std.Io.Writer) std.Io.Writer.Error!void {
@@ -143,7 +129,7 @@ fn read(comptime Q: type, comptime Record: type, arena: A, value: std.json.Value
 }
 fn convert(comptime Q: type, comptime Record: type, arena: A, host: r.Row(Q.function), identity: std.json.Value, saved: []const u8, item: Record) d.Error!Row(Q, Record) {
     const state = host.status();
-    var result: Row(Q, Record) = .{ .status = state, .probability = host.probability(), .failure = if (state == .failed) host.outcome.failed else null, .detail = switch (host.outcome) {
+    var result: Row(Q, Record) = .{ .status = state, .probability = host.outcome.probability(), .failure = if (state == .failed) host.outcome.failed else null, .detail = switch (host.outcome) {
         .answered => |v| v.detail,
         .unsure => |v| v.detail,
         .failed => null,
@@ -240,7 +226,8 @@ fn projectChild(comptime Q: type, comptime Record: type, arena: A, parent: r.Row
     return convert(Q, Record, arena, host, identity, saved, item);
 }
 
-fn equalValue(left: std.json.Value, right: std.json.Value) bool {
+/// Whether two JSON values are equal, numbers by value; `skip` names a top-level member left out.
+fn equalValue(left: std.json.Value, right: std.json.Value, skip: ?[]const u8) bool {
     if (std.meta.activeTag(left) != std.meta.activeTag(right)) return false;
     return switch (left) {
         .null => true,
@@ -258,47 +245,20 @@ fn equalValue(left: std.json.Value, right: std.json.Value) bool {
         },
         .array => |array| blk: {
             if (array.items.len != right.array.items.len) break :blk false;
-            for (array.items, right.array.items) |a, b| if (!equalValue(a, b)) break :blk false;
+            for (array.items, right.array.items) |a, b| if (!equalValue(a, b, null)) break :blk false;
             break :blk true;
         },
         .object => |object| blk: {
-            if (object.count() != right.object.count()) break :blk false;
+            var compared: usize = 0;
             var iterator = object.iterator();
             while (iterator.next()) |entry| {
+                if (skip) |key| if (std.mem.eql(u8, entry.key_ptr.*, key)) continue;
+                compared += 1;
                 const other = right.object.get(entry.key_ptr.*) orelse break :blk false;
-                if (!equalValue(entry.value_ptr.*, other)) break :blk false;
+                if (!equalValue(entry.value_ptr.*, other, null)) break :blk false;
             }
-            break :blk true;
+            const skipped: usize = if (skip) |key| @intFromBool(right.object.contains(key)) else 0;
+            break :blk compared == right.object.count() - skipped;
         },
     };
-}
-
-fn equalText(left: ?[]const u8, right: ?[]const u8) bool {
-    return if (left) |a| if (right) |b| std.mem.eql(u8, a, b) else false else right == null;
-}
-fn equalSource(left: r.Source, right: r.Source) bool {
-    return left.backend == right.backend and std.mem.eql(u8, left.question_identity, right.question_identity) and std.mem.eql(u8, left.model, right.model) and equalText(left.name, right.name);
-}
-fn equalId(left: ?r.RecordId, right: ?r.RecordId) bool {
-    if (left) |a| {
-        const b = right orelse return false;
-        if (std.meta.activeTag(a) != std.meta.activeTag(b)) return false;
-        return switch (a) {
-            .string => |value| std.mem.eql(u8, value, b.string),
-            .signed => |value| value == b.signed,
-            .unsigned => |value| value == b.unsigned,
-        };
-    }
-    return right == null;
-}
-
-fn equalOptionalValue(left: ?std.json.Value, right: ?std.json.Value) bool {
-    return if (left) |a| if (right) |b| equalValue(a, b) else false else right == null;
-}
-fn equalFailure(left: ?d.Failure, right: ?d.Failure) bool {
-    if (left) |a| {
-        const b = right orelse return false;
-        return std.mem.eql(u8, a.name(), b.name()) and std.mem.eql(u8, a.message, b.message) and a.http_status == b.http_status;
-    }
-    return right == null;
 }

@@ -68,8 +68,7 @@ class PlatformRelease(unittest.TestCase):
         def install(arguments, *, env, check):
             calls.append(arguments)
             self.assertTrue(env['PATH'].startswith(str(Path('/pinned/cargo').parent)))
-            if check:
-                raise subprocess.CalledProcessError(23, arguments)
+            self.assertFalse(check)
             return subprocess.CompletedProcess(arguments, 23)
         with patch.object(release_rust, 'prepare'), patch.object(release_windows_r, 'runtime'), \
                 patch.object(release_windows_host, 'prepare_msys2'), \
@@ -77,11 +76,13 @@ class PlatformRelease(unittest.TestCase):
                 patch.object(release_windows_host, 'prepare_swift', side_effect=lambda env, folder: env), \
                 patch.object(subprocess, 'check_output', return_value='/pinned/cargo\n'), \
                 patch.object(subprocess, 'run', side_effect=install):
-            with self.assertRaises(subprocess.CalledProcessError):
+            with self.assertRaisesRegex(SystemExit, 'live install failed'):
                 exec(compile(code, '<workflow-consumers>', 'exec'), {})
-        self.assertEqual(len(calls), 1)
+        # A failed site does not stop Swift's check: both run, then the step fails.
+        self.assertEqual(len(calls), 2)
         self.assertEqual(calls[0][1], 'scripts/release-live-install-check')
-        self.assertEqual(calls[0][2:], [site for site in sites if site != 'homebrew'])
+        self.assertEqual(calls[0][2:], [site for site in sites if site not in ('homebrew', 'swift')])
+        self.assertEqual(calls[1][1:], ['tooling/scripts/release-live-install-check', 'swift', '--source', '.'])
 
     def test_swift_retry_uses_corrected_tooling_and_preserves_tag_guard(self):
         import release_rust, release_windows_r, release_windows_host, release_workflow
@@ -89,8 +90,8 @@ class PlatformRelease(unittest.TestCase):
             'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))'],
             input=(ROOT / '.github/workflows/release-live-install.yml').read_bytes()))
         steps = workflow['jobs']['windows']['steps']
-        tooling = next(step for step in steps if step.get('with', {}).get('path') == 'tooling')
-        self.assertEqual(tooling['if'], "inputs.scope == 'swift'")
+        tooling = next(step for step in steps if step.get('with', {}).get('path') == 'tooling'
+                       and step.get('if') == "inputs.scope == 'swift'")
         self.assertEqual(tooling['with']['ref'], '${{ github.sha }}')
         guard = next(step for step in steps if step.get('name') == 'Check the selected release source')
         code = guard['run'].split("<<'PY'\n", 1)[1].split('\nPY', 1)[0]
@@ -104,14 +105,115 @@ class PlatformRelease(unittest.TestCase):
                 patch.object(release_windows_host, 'prepare_msys2') as gcc, \
                 patch.object(release_windows_host, 'environment', return_value={'PATH': 'swift-tools'}), \
                 patch.object(release_windows_host, 'prepare_swift', side_effect=lambda env, folder: env), \
-                patch.object(subprocess, 'run', side_effect=subprocess.CalledProcessError(17, 'consumer')) as run:
-            with self.assertRaises(subprocess.CalledProcessError):
+                patch.object(subprocess, 'run', side_effect=lambda arguments, **_: subprocess.CompletedProcess(arguments, 17)) as run:
+            with self.assertRaisesRegex(SystemExit, 'live install failed'):
                 exec(compile(code, '<swift-retry>', 'exec'), {})
+            self.assertEqual(run.call_count, 1)
             self.assertEqual(run.call_args.args[0][1:],
                 ['tooling/scripts/release-live-install-check', 'swift', '--source', '.'])
-            self.assertTrue(run.call_args.kwargs['check'])
             for unused in (rust, r, gcc):
                 unused.assert_not_called()
+
+    def test_ordinary_run_checks_swift_from_the_recorded_source_on_the_assembled_tag_tree(self):
+        # Feature: the ordinary Windows run checks Swift. The tag's Swift folder is the staged
+        # package, without Swift's tests, so the consumer comes from a checkout of the source
+        # the release records. Nothing here publishes: the tag tree is assembled locally, and a
+        # stand-in swift builds the consumer instead of fetching the published package.
+        import release_rust, release_windows_r, release_windows_host
+        from release_publish import overlay
+        from release_source import stage
+        workflow = json.loads(subprocess.check_output(['ruby', '-ryaml', '-rjson', '-e',
+            'puts JSON.generate(YAML.safe_load(STDIN.read, aliases: true))'],
+            input=(ROOT / '.github/workflows/release-live-install.yml').read_bytes()))
+        steps = workflow['jobs']['windows']['steps']
+        revision = subprocess.check_output(['git', '-C', str(ROOT), 'rev-parse', 'HEAD'], text=True).strip()
+        with tempfile.TemporaryDirectory(prefix='thinkthen-tag-tree-') as temporary:
+            folder = Path(temporary)
+            def source(destination):
+                archive = folder / 'source.tar'
+                subprocess.run(['git', '-C', str(ROOT), 'archive', '--format=tar', '-o', str(archive), revision], check=True)
+                destination.mkdir()
+                with tarfile.open(archive) as members:
+                    members.extractall(destination, filter='data')
+            # The tag tree as publication assembles it: the source with the staged additions over it.
+            tag = folder / 'tag'
+            source(tag)
+            additions = folder / 'additions'
+            native = folder / 'libthinkthen.so'
+            native.write_bytes(b'engine fixture')
+            with patch('header_contract.check'):
+                stage({'linux-x86_64': native}, additions, {'linux-x86_64': {'LICENSE': b'license'}})
+            (additions / 'release-source.json').write_text(json.dumps({'revision': revision, 'version': version()}) + '\n')
+            overlay(additions, tag)
+            self.assertFalse((tag / 'sdk/swift/tests').exists())
+            self.assertTrue((tag / 'sdk/swift/VERSION').is_file())
+            # The run reads the revision the tag records and checks that source out as tooling.
+            recorded = next(step for step in steps if step.get('id') == 'recorded')
+            self.assertEqual(recorded['if'], "inputs.scope != 'swift'")
+            code = recorded['run'].split("<<'PY'", 1)[1].split('\n', 1)[1].rsplit('\nPY', 1)[0]
+            written = io.StringIO()
+            here = os.getcwd()
+            os.chdir(tag)
+            try:
+                with patch.object(sys, 'stdout', written):
+                    exec(compile(code, '<recorded-source>', 'exec'), {})
+            finally:
+                os.chdir(here)
+            self.assertEqual(written.getvalue(), 'revision=' + revision + '\n')
+            tooling = next(step for step in steps if step.get('with', {}).get('path') == 'tooling'
+                           and step.get('if') == "inputs.scope != 'swift'")
+            self.assertEqual(tooling['with']['ref'], '${{ steps.recorded.outputs.revision }}')
+            source(tag / 'tooling')
+            tools = folder / 'tools'
+            tools.mkdir()
+            binary = folder / 'build' / 'Consumer'
+            consumer = ('#!' + sys.executable + '\nimport json,sys\nfrom pathlib import Path\n'
+                'for case in json.loads(Path(sys.argv[1]).read_text()): print(json.dumps(case["expected"]))\n')
+            swift = tools / 'swift'
+            swift.write_text('#!' + sys.executable + '\n' + textwrap.dedent(f"""
+                import sys
+                from pathlib import Path
+                package=Path(sys.argv[sys.argv.index('--package-path')+1])
+                assert 'exact: "{version()}"' in (package/'Package.swift').read_text()
+                assert (package/'Consumer.swift').read_bytes() == {(ROOT / 'sdk/swift/tests/Consumer.swift').read_bytes()!r}
+                binary=Path({str(binary)!r})
+                if '--show-bin-path' in sys.argv:
+                    print(binary.parent)
+                else:
+                    binary.parent.mkdir(parents=True, exist_ok=True)
+                    binary.write_text({consumer!r})
+                    binary.chmod(0o755)
+                """))
+            swift.chmod(0o755)
+            code = steps[-1]['run'].split("<<'PY'\n", 1)[1].rsplit('\nPY', 1)[0]
+            calls, swift_output = [], []
+            run = subprocess.run
+            def install(arguments, *, env, check):
+                calls.append(arguments)
+                if arguments[1] == 'scripts/release-live-install-check':
+                    # The other sites install from public registries; this test reaches none.
+                    return subprocess.CompletedProcess(arguments, 0)
+                done = run(arguments, env=env, check=check, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+                swift_output.append(done.stdout)
+                return done
+            environment = dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH'])
+            os.chdir(tag)
+            try:
+                with patch.dict(os.environ, LIVE_INSTALL_SCOPE='all'), \
+                        patch.object(release_rust, 'prepare'), patch.object(release_windows_r, 'runtime'), \
+                        patch.object(release_windows_host, 'prepare_msys2'), \
+                        patch.object(release_windows_host, 'environment', return_value=environment), \
+                        patch.object(release_windows_host, 'prepare_swift', side_effect=lambda env, folder: env), \
+                        patch.object(subprocess, 'check_output', return_value='/pinned/cargo\n'), \
+                        patch.object(subprocess, 'run', side_effect=install):
+                    exec(compile(code, '<ordinary-run>', 'exec'), {})
+            finally:
+                os.chdir(here)
+            self.assertEqual([call[1] for call in calls],
+                             ['scripts/release-live-install-check', 'tooling/scripts/release-live-install-check'])
+            self.assertNotIn('swift', calls[0][2:])
+            self.assertIn('live install swift: PASS (published ' + version() + ', stub question)', swift_output[0])
+        print('The ordinary Windows run checks Swift on the assembled tag tree from the recorded source', flush=True)
 
     def test_live_swift_uses_tooling_fixtures_with_published_package(self):
         checker = runpy.run_path(str(ROOT / 'scripts/release-live-install-check'))
@@ -234,19 +336,27 @@ class PlatformRelease(unittest.TestCase):
             self.assertEqual(jobs[name]['needs'], 'validate-ref')
             self.assertNotIn('if', jobs[name])
 
-    def test_publish_dry_run_names_the_tags_and_draft_and_calls_nothing(self):
+    def test_publish_dry_run_refuses_another_tag_names_the_tags_and_draft_and_calls_nothing(self):
+        tag = 'v' + version()
         with tempfile.TemporaryDirectory() as temporary:
             tools = Path(temporary)
             calls = tools / 'calls'
             for name in ('git', 'gh'):
                 (tools / name).write_text(f'#!/bin/sh\necho {name} "$@" >> "{calls}"\nexit 1\n')
                 (tools / name).chmod(0o755)
-            result = subprocess.run([str(ROOT / 'scripts/release-publish'), 'v0.0.0', '0' * 64, '--dry-run'],
-                                    env=dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH']),
-                                    capture_output=True, text=True)
+
+            def publish(selected):
+                return subprocess.run([str(ROOT / 'scripts/release-publish'), selected, '0' * 64, '--dry-run'],
+                                      env=dict(os.environ, PATH=str(tools) + os.pathsep + os.environ['PATH']),
+                                      capture_output=True, text=True)
+            result = publish(tag)
             self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertIn('would push tags v0.0.0 sdk/go/thinkthen/v0.0.0\n', result.stdout)
-            self.assertIn('would publish draft review-v0.0.0 as v0.0.0', result.stdout)
+            self.assertIn(f'would push tags {tag} sdk/go/thinkthen/{tag}\n', result.stdout)
+            self.assertIn(f'would publish draft review-{tag} as {tag}', result.stdout)
+            # A dry run refuses a tag the real publish would refuse.
+            refused = publish('v0.0.0')
+            self.assertNotEqual(refused.returncode, 0)
+            self.assertIn('selected tag differs from the workspace version', refused.stderr)
             self.assertFalse(calls.exists(), calls.read_text() if calls.exists() else '')
 
     def test_rubygems_platform_absence_and_immutable_bytes(self):

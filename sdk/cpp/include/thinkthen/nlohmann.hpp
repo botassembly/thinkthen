@@ -17,33 +17,6 @@ namespace detail {
     try { return owned_json_text{value.dump()}; }
     catch (const nlohmann::json::exception&) { return detail::record_encoding::invalid(); }
 }
-/// Serialize the spa fields using the shared contract.
-inline void to_json(nlohmann::json& j, const span& v) { j = {{"text", v.text}, {"start", v.start}, {"end", v.end}}; }
-/// Serialize the name fields using the shared contract.
-inline void to_json(nlohmann::json& j, const name& v) { j = {{"text", v.text}, {"start", v.start}, {"end", v.end}, {"kind", v.kind}, {"probability", v.probability}}; }
-/// Serialize the endpoint fields using the shared contract.
-inline void to_json(nlohmann::json& j, const endpoint& v) { j = {{"text", v.text}, {"start", v.start}, {"end", v.end}, {"kind", v.kind}}; }
-/// Serialize the relation fields using the shared contract.
-inline void to_json(nlohmann::json& j, const relation& v) {
-    j = {{"source", v.source}, {"target", v.target}, {"relation", v.relation}, {"probability", v.probability}};
-    if (v.either) j["either"] = v.either;
-}
-/// Serialize the label_detail fields using the shared contract.
-inline void to_json(nlohmann::json& j, const label_detail& v) { j = {{"labels", v.labels}}; }
-/// Serialize the level_detail fields using the shared contract.
-inline void to_json(nlohmann::json& j, const level_detail& v) { j = {{"levels", v.levels}}; }
-/// Serialize the boundary_probabilities fields using the shared contract.
-inline void to_json(nlohmann::json& j, const boundary_probabilities& v) {
-    j = {{"BEGIN", v.begin}, {"INSIDE", v.inside}, {"END", v.end}, {"SINGLE", v.single}, {"OUT", v.out}};
-}
-/// Serialize the piece_detail fields using the shared contract.
-inline void to_json(nlohmann::json& j, const piece_detail& v) { j = {{"text", v.text}, {"start", v.start}, {"end", v.end}, {"tags", v.tags}}; }
-/// Serialize the kind_detail fields using the shared contract.
-inline void to_json(nlohmann::json& j, const kind_detail& v) { j = {{"text", v.text}, {"start", v.start}, {"end", v.end}, {"kinds", v.kinds}}; }
-/// Serialize the recognition_detail fields using the shared contract.
-inline void to_json(nlohmann::json& j, const recognition_detail& v) { j = {{"pieces", v.pieces}, {"names", v.names}}; }
-/// Serialize the relation_detail fields using the shared contract.
-inline void to_json(nlohmann::json& j, const relation_detail& v) { j = {{"names", v.names}, {"pairs", v.pairs}}; }
 /// Serialize the error fields using the shared contract.
 inline void to_json(nlohmann::json& j, const error& v) {
     // what() is the code's text, ": ", then the engine message; a code the library cannot name

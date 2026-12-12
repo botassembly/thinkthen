@@ -214,7 +214,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "sqlite": "The public SQL tag function accepts a scalar threshold and refuses a band before question admission; native type refusal runs separately."
             }),
             Some("annotation-rejects-rank") => json!({
-                "cpp": "The public annotation_question variant excludes rank at compile time; an actual static_assert refusal witness runs separately.",
+                "cpp": "The public annotation_entry refuses a rank question at compile time; an actual static_assert refusal witness runs separately.",
                 "go": "The public AnnotationQuestion interface excludes Rank at compile time; TestAnnotationTypesRejectIneligibleQuestions checks the compiler refusal.",
                 "java": "The public AnnotationQuestions.Builder.put accepts only AnnotationQuestion, which excludes rank at compile time. Java exposes no raw annotation parser; the public type rejection is checked separately.",
                 "zig": "The public AnnotationQuestion union has no rank member; the invalid_annotation consumer checks the compiler refusal."

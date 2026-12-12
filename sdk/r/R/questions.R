@@ -62,78 +62,53 @@ print.tt_question <- function(x, ...) { cat("<", class(x)[[1]], ">\n", sep = "")
 #' @rdname tt_decide_question
 #' @export
 tt_decide_question <- function(question, ..., threshold = NULL, yes_means = NULL, no_means = NULL, field = NULL) {
-  dots <- .tt_dots(...)
-  .tt_admit_question("decide", question, .tt_options(threshold = threshold, yes_means = yes_means, no_means = no_means, field = field, .dots = dots))
+  .tt_admit_question("decide", question, .tt_options(threshold = threshold, yes_means = yes_means, no_means = no_means, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_choose_question <- function(question, choices, ..., descriptions = NULL, threshold = NULL, field = NULL) {
-  dots <- .tt_dots(...)
   if (missing(choices)) choices <- NULL
-  .tt_admit_question("choose", question, .tt_options(choices = choices, descriptions = descriptions, threshold = threshold, field = field, .dots = dots))
+  .tt_admit_question("choose", question, .tt_options(choices = choices, descriptions = descriptions, threshold = threshold, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_tag_question <- function(question, labels, ..., descriptions = NULL, threshold = NULL, field = NULL) {
-  dots <- .tt_dots(...)
   if (missing(labels)) labels <- NULL
-  .tt_admit_question("tag", question, .tt_options(labels = labels, descriptions = descriptions, threshold = threshold, field = field, .dots = dots))
+  .tt_admit_question("tag", question, .tt_options(labels = labels, descriptions = descriptions, threshold = threshold, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_score_question <- function(question, levels, ..., descriptions = NULL, field = NULL) {
-  dots <- .tt_dots(...)
   if (missing(levels)) levels <- NULL
-  .tt_admit_question("score", question, .tt_options(levels = levels, descriptions = descriptions, field = field, .dots = dots))
+  .tt_admit_question("score", question, .tt_options(levels = levels, descriptions = descriptions, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_filter_question <- function(question, ..., threshold = NULL, yes_means = NULL, no_means = NULL, field = NULL) {
-  dots <- .tt_dots(...)
-  .tt_admit_question("filter", question, .tt_options(threshold = threshold, yes_means = yes_means, no_means = no_means, field = field, .dots = dots))
+  .tt_admit_question("filter", question, .tt_options(threshold = threshold, yes_means = yes_means, no_means = no_means, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_rank_question <- function(question, levels, ..., descriptions = NULL, top = NULL, field = NULL) {
-  dots <- .tt_dots(...)
   if (missing(levels)) levels <- NULL
-  .tt_admit_question("rank", question, .tt_options(levels = levels, descriptions = descriptions, top = top, field = field, .dots = dots))
+  .tt_admit_question("rank", question, .tt_options(levels = levels, descriptions = descriptions, top = top, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_find_question <- function(question, ..., threshold = NULL, field = NULL) {
-  dots <- .tt_dots(...)
-  .tt_admit_question("find", question, .tt_options(threshold = threshold, field = field, .dots = dots))
+  .tt_admit_question("find", question, .tt_options(threshold = threshold, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_recognize_question <- function(kinds, ..., threshold = NULL, field = NULL) {
-  dots <- .tt_dots(...)
   if (missing(kinds)) kinds <- NULL
-  .tt_admit_question("recognize", kinds, .tt_options(threshold = threshold, field = field, .dots = dots))
+  .tt_admit_question("recognize", kinds, .tt_options(threshold = threshold, field = field, .dots = .tt_dots(...)))
 }
-#' Admit an immutable question and its domain through the shared engine.
-#'
 #' @rdname tt_decide_question
 #' @export
 tt_relate_question <- function(rules, ..., threshold = NULL, field = NULL) {
-  dots <- .tt_dots(...)
   if (missing(rules)) rules <- NULL
-  .tt_admit_question("relate", rules, .tt_options(threshold = threshold, field = field, .dots = dots))
+  .tt_admit_question("relate", rules, .tt_options(threshold = threshold, field = field, .dots = .tt_dots(...)))
 }
 
 #' Admit one typed relation rule for a single rule or list of rules.
@@ -141,18 +116,13 @@ tt_relate_question <- function(rules, ..., threshold = NULL, field = NULL) {
 #' @rdname tt_rule
 #' @export
 tt_rule <- function(source, target, relation, ..., reads = NULL, either = FALSE) {
-  dots <- .tt_dots(...)
-  rule <- .tt_options(source = source, target = target, relation = relation, reads = reads, either = either, .dots = dots)
+  rule <- .tt_options(source = source, target = target, relation = relation, reads = reads, either = either, .dots = .tt_dots(...))
   definition <- list(`function` = "relate", rules = list(rule))
   json <- .tt_admit(list(operation = "question", question = definition))
   admitted <- jsonlite::fromJSON(json, simplifyVector = FALSE)$rules[[1]]
   fields <- lapply(admitted, function(value) if (is.null(value)) NA_character_ else value)
   vctrs::new_rcrd(fields, class = "tt_rule")
 }
-format.tt_rule <- function(x, ...) vctrs::field(x, "relation")
-vec_ptype_abbr.tt_rule <- function(x, ...) "tt_rule"
-vec_ptype2.tt_rule.tt_rule <- function(x, y, ...) vctrs::vec_slice(x, integer())
-vec_cast.tt_rule.tt_rule <- function(x, to, ...) x
 
 .tt_rule_values <- function(rules) {
   if (inherits(rules, "tt_rule")) rules <- list(rules)

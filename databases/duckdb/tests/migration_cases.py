@@ -177,8 +177,10 @@ def run_cases(factory, loopback):
 def call_cases(factory):
     """Feature: the general table function runs a request and refuses one a database may not run.
 
-    A host gives general(request), the parsed JSON of each result row, and
-    general_failure(request, code), which expects the statement to fail with code.
+    A host gives general(request), the parsed JSON of each result row;
+    general_failure(request, code), which expects the statement to fail with code and
+    gives its message; and form(questions), the answer, detail and source columns of a
+    typed annotate call, as JSON.
     """
     with factory() as host:
         host.configure({'backend': 'stub'})
@@ -188,7 +190,24 @@ def call_cases(factory):
         assert {'ask', 'describe'} <= names, names
         host.general_failure({'operation': 'experiment', 'action': 'run', 'spec': 'refund.json'}, 'usage.not-allowed')
         host.general_failure({'question': {'function': 'decide', 'question': 'Ready?'}}, 'usage.question')
-    print(f'{factory.surface} general call: describe answers, experiment refused', flush=True)
+        # Feature: SQL runs no fitted route. Describe leaves route out, and a two-service
+        # route fails with an error that sends the caller to an SDK or the command line.
+        assert 'route' not in names, names
+        rule = {'version': 1, 'question': {'function': 'decide', 'question': 'Urgent?'},
+                'candidates': [{'backend': 'stub', 'model': 'stub'}, {'backend': 'openai', 'model': 'strong'}],
+                'policy': 'cascade', 'low': 0.2, 'high': 0.8}
+        message = host.general_failure({'operation': 'route', 'rule': rule, 'records': ['Order 7']}, 'usage.not-allowed')
+        assert 'fitted routing is not supported in SQL' in message and 'SDK' in message, message
+        # Feature: a form returns exactly the questions it asks, even one named like a
+        # field of a source, and the row's source still has its name, null here. Labels
+        # named like a relation's fields keep exactly their own keys too.
+        relation_labels = {'source', 'target', 'relation'}
+        answer, detail, source = host.form({'question_identity': {'function': 'decide', 'question': 'Ready?'},
+                                            'kinds': {'function': 'tag', 'question': 'Which?', 'labels': sorted(relation_labels)}})
+        assert answer.keys() == detail.keys() == {'question_identity', 'kinds'}, (answer, detail)
+        assert detail['kinds']['detail']['labels'].keys() == relation_labels, detail
+        assert 'name' in source and source['name'] is None, source
+    print(f'{factory.surface} general call: describe answers, experiment and route refused; a form keeps its keys', flush=True)
 
 
 def forbidden_settings(host):

@@ -44,10 +44,9 @@ impl Routing {
     /// limit and the usage account; each candidate is a configured backend.
     ///
     /// # Errors
-    /// As [`RouteRule::route`], and `usage.not-allowed`, before any request,
-    /// for a rule that names a backend the client may not ask.
+    /// As [`RouteRule::route`]. A client kept to its own backend runs no route,
+    /// so it is refused before it opens (`Allowed::other_backends`).
     pub(crate) fn run(self, engine: &Engine, cancel: &Cancel) -> Result<Vec<Routed>, Error> {
-        reachable(engine, self.rule.backends())?;
         let settings = Settings::default().batch(engine.batch_setting());
         self.rule.route(
             &|name| candidate(engine, &settings, name, cancel),
@@ -181,18 +180,6 @@ impl RouteRule {
             return Err(invalid("incompatible routing rule"));
         }
         Ok(rule)
-    }
-
-    /// Every backend the rule may ask.
-    fn backends(&self) -> impl Iterator<Item = &str> {
-        let form = match &self.policy {
-            Policy::Tree { backend, .. } => Some(backend.as_str()),
-            Policy::Cascade { .. } => None,
-        };
-        self.candidates
-            .iter()
-            .map(|candidate| candidate.backend.as_str())
-            .chain(form)
     }
 
     /// Pick a backend for each record and ask it the rule's question, with

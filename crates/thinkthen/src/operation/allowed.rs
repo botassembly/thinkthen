@@ -1,13 +1,13 @@
 //! What a client's general calls may do, checked once before an operation acts.
 use super::{Admitted, Kind, OPERATIONS, Operation, OperationCall, Reach};
-use crate::core::diagnostic;
+use crate::core::{Hint, diagnostic};
 use crate::{Code, Engine, Error, Language, OffsetUnit};
 use std::num::NonZeroUsize;
 
 /// What one client's calls may do: which operations they may run, whether a
 /// request may ask to start a program, whether a call may ask backends other
-/// than the one the client was opened with, and how many bytes a request may
-/// hold.
+/// than the one the client was opened with, and so whether it may run a fitted
+/// route, and how many bytes a request may hold.
 ///
 /// The default allows everything, as a program's own client should.
 /// [`Allowed::serving`] is the limit for a host that runs other people's
@@ -56,7 +56,8 @@ impl Default for Allowed {
 impl Allowed {
     /// What a host that runs other people's requests allows: only the
     /// operations that read no file a request names, write no file and start
-    /// no program, and only the backend the client was opened with.
+    /// no program, and only the backend the client was opened with, so no
+    /// fitted route.
     #[must_use]
     pub fn serving() -> Self {
         Self {
@@ -115,7 +116,8 @@ impl Allowed {
 
     /// Whether a call may ask configured backends other than the client's
     /// own. A client that forbids it reads no other backend's settings or key,
-    /// and refuses a route to any other backend before sending a request.
+    /// and runs no `route`, since every fitted route asks two or more backends:
+    /// `describe` leaves it out, and a route request is refused before it is read.
     #[must_use]
     pub const fn other_backends(mut self, allowed: bool) -> Self {
         self.other_backends = allowed;
@@ -171,6 +173,11 @@ impl Allowed {
     }
 
     pub(super) fn runs(&self, operation: &Operation) -> bool {
+        self.lists(operation)
+            && (self.other_backends || !operation.reach.contains(&Reach::Backends))
+    }
+
+    fn lists(&self, operation: &Operation) -> bool {
         self.operations
             .as_ref()
             .is_none_or(|names| names.contains(&operation.name))
@@ -209,6 +216,10 @@ impl Allowed {
     pub(super) fn admit(&self, operation: &Operation) -> Result<(), Error> {
         if self.runs(operation) {
             return Ok(());
+        }
+        if self.lists(operation) {
+            // Listed, so refused because it asks other backends, as only a route does.
+            return Err(Error::hinted(Code::UsageNotAllowed, Hint::Route, None));
         }
         Err(not_allowed(diagnostic::requirement(
             "operation",

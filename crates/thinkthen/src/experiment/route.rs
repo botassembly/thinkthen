@@ -64,7 +64,7 @@ struct Mix {
     shares: BTreeMap<String, f64>,
 }
 
-#[derive(Default, Deserialize, Serialize)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize)]
 struct Spent {
     dollars: f64,
     records: usize,
@@ -95,6 +95,9 @@ pub(super) fn run(
         reused: 0,
         failed: 0,
         questions: BTreeSet::new(),
+        whole: true,
+        answered: 0,
+        stopped: None,
     };
     let mut total_cost = engine.map(|_| 0.0);
     let labels = gold(step)?;
@@ -135,7 +138,8 @@ pub(super) fn run(
             .map(|(template, engine)| routing::candidate(engine, template, name, cancel))
             .transpose()?;
         let stem = format!("candidate-{name}");
-        let saved = Saved::read(
+        let cost_file = step.work.join(format!("{stem}-cost.json"));
+        let mut saved = Saved::read(
             &step.work,
             &stem,
             &route.question,
@@ -144,6 +148,9 @@ pub(super) fn run(
         )?;
         let manifest = spec.manifest(&route.question, saved.backend, saved.model.clone())?;
         let model = saved.model.clone();
+        let cost_key = saved.cost_key(&manifest)?;
+        let what = format!("backend {name}");
+        measure(&cost_file, cost_key.as_deref(), &mut saved, engine, &what)?;
         let before = candidate.as_ref().map(Engine::usage);
         let answers = saved.complete(
             spec.records(),
@@ -153,15 +160,17 @@ pub(super) fn run(
             cancel,
         )?;
         let after = candidate.as_ref().map(Engine::settled_usage);
-        let dollars = (answers.asked > 0)
+        // A step cut short records what its answered records cost before it
+        // returns its error, so the next step asks only the rest.
+        let per_record = (answers.asked > 0)
             .then(|| measured(price, before, after, name))
-            .transpose()?
-            .map(|dollars| total(&mut total_cost, dollars));
-        let per_record = spent(
-            &step.work.join(format!("{stem}-cost.json")),
-            dollars,
-            answers.asked,
-        )?;
+            .transpose()
+            .and_then(|dollars| {
+                let dollars = dollars.map(|dollars| total(&mut total_cost, dollars));
+                spent(&cost_file, cost_key.as_deref(), dollars, &answers)
+            });
+        let answers = answers.finished()?;
+        let per_record = per_record?;
         let mut right = BTreeMap::new();
         for row in &answers.rows {
             let Some(key) = row.id().map(id_key).transpose()? else {
@@ -191,11 +200,15 @@ pub(super) fn run(
     let mut overhead = 0.0;
     let policy_form = match &route.policy {
         Policy::Tree { form, depth } => {
-            let saved = Saved::read(&step.work, "capabilities", form, spec.records(), engine)?;
+            let mut saved = Saved::read(&step.work, "capabilities", form, spec.records(), engine)?;
             let manifest = spec.manifest(form, saved.backend, saved.model.clone())?;
             let model = saved.model.clone();
-            // The rule pays for its capability questions on every record, so
-            // their cost is part of what it is compared at.
+            let cost_key = saved.cost_key(&manifest)?;
+            // The rule pays for its whole capability form on every record, so
+            // that cost is part of what it is compared at.
+            let cost_file = step.work.join("capabilities-cost.json");
+            let what = "the capability questions";
+            measure(&cost_file, cost_key.as_deref(), &mut saved, engine, what)?;
             let price = engine
                 .map(|engine| {
                     engine.backend_price().ok_or_else(|| {
@@ -207,7 +220,7 @@ pub(super) fn run(
                 .transpose()?;
             let before = engine.map(Engine::usage);
             let answers = saved.complete(spec.records(), &manifest, &needed, engine, cancel)?;
-            let dollars = price
+            let cost = price
                 .filter(|_| answers.asked > 0)
                 .map(|price| {
                     measured(
@@ -217,13 +230,13 @@ pub(super) fn run(
                         "capabilities",
                     )
                 })
-                .transpose()?
-                .map(|dollars| total(&mut total_cost, dollars));
-            overhead = spent(
-                &step.work.join("capabilities-cost.json"),
-                dollars,
-                answers.asked,
-            )?;
+                .transpose()
+                .and_then(|dollars| {
+                    let dollars = dollars.map(|dollars| total(&mut total_cost, dollars));
+                    spent(&cost_file, cost_key.as_deref(), dollars, &answers)
+                });
+            let answers = answers.finished()?;
+            overhead = cost?;
             for row in &answers.rows {
                 if let Some(key) = row.id().map(id_key).transpose()? {
                     values.insert(key, routing::probabilities(row));
@@ -298,10 +311,7 @@ pub(super) fn run(
     if !step.scores(&report) {
         return Ok(report);
     }
-    if step.stage == Stage::Freeze {
-        report.rule_file = Some(step.save_rule(&rule)?);
-    }
-    step.claim()?;
+    report.rule_file = step.claim(step.stage_rule(&rule)?)?;
     let fit = score(
         &rule,
         training.len(),
@@ -369,8 +379,8 @@ fn gold(step: &Step) -> Result<BTreeMap<String, bool>, Error> {
 }
 
 /// Which candidates the agent says answered each record correctly. Every name
-/// must be a candidate and every record the step fits or scores must have a
-/// line, since either slip would count as a wrong answer.
+/// must be a candidate and every record the step fits or scores must have
+/// exactly one line, since any slip would count as a wrong answer.
 fn supplied(
     path: &Path,
     candidates: &[String],
@@ -398,7 +408,17 @@ fn supplied(
                 )),
             ));
         }
-        lines.insert(id_key(&line.id)?, line.correct);
+        // Two lines for one record, such as two grading files joined, would
+        // let their order decide the rule.
+        let key = id_key(&line.id)?;
+        if lines.insert(key.clone(), line.correct).is_some() {
+            return Err(super::in_file(
+                path,
+                &invalid(&format!(
+                    "the correctness file has a second line for record {key}"
+                )),
+            ));
+        }
     }
     let scored = match step.stage {
         Stage::Run => &step.parts.check,
@@ -422,18 +442,63 @@ fn supplied(
     Ok(lines)
 }
 
-/// Dollars per record measured on this candidate's runs, kept across steps.
-fn spent(path: &Path, dollars: Option<f64>, records: usize) -> Result<f64, Error> {
-    let mut total = match read(path) {
-        Ok(text) => serde_json::from_str::<Spent>(&text)
-            .map_err(|_| invalid("a saved candidate cost is not valid"))?,
-        Err(_) if !path.exists() => Spent::default(),
-        Err(error) => return Err(error),
-    };
-    if let Some(dollars) = dollars {
+/// Routing costs measured so far, by key.
+fn costs(path: &Path) -> Result<BTreeMap<String, Spent>, Error> {
+    match read(path) {
+        Ok(text) => {
+            serde_json::from_str(&text).map_err(|_| invalid("a saved candidate cost is not valid"))
+        }
+        Err(_) if !path.exists() => Ok(BTreeMap::new()),
+        Err(error) => Err(error),
+    }
+}
+
+/// A cost is measured only on steps that ask every question for the records
+/// they ask. Until `key` has one, an online step asks the whole question or
+/// form again, reusing no saved answer, and an offline step is refused.
+fn measure(
+    path: &Path,
+    key: Option<&str>,
+    saved: &mut Saved,
+    engine: Option<&Engine>,
+    what: &str,
+) -> Result<(), Error> {
+    let costs = costs(path)?;
+    if key
+        .and_then(|key| costs.get(key))
+        .is_some_and(|spent| spent.records > 0)
+    {
+        return Ok(());
+    }
+    if engine.is_none() {
+        return Err(super::online(&format!(
+            "the cost of {what} has not been measured for this question and service; run the experiment online once to ask it whole"
+        )));
+    }
+    saved.forget();
+    Ok(())
+}
+
+/// Dollars per record measured on this candidate's runs, kept across steps
+/// under `key`, the service, model and question whose answers are in use, so
+/// a candidate moved to another service is not averaged with the first.
+/// `dollars` are recorded only from a step that asked every question of the
+/// records it asked, over the records answered in full, so a partly asked
+/// form never counts and a step cut short still leaves its cost.
+fn spent(
+    path: &Path,
+    key: Option<&str>,
+    dollars: Option<f64>,
+    answers: &Answers,
+) -> Result<f64, Error> {
+    let mut totals = costs(path)?;
+    let mut total = key.and_then(|key| totals.remove(key)).unwrap_or_default();
+    let dollars = dollars.filter(|_| answers.whole && answers.answered > 0);
+    if let (Some(key), Some(dollars)) = (key, dollars) {
         total.dollars += dollars;
-        total.records += records;
-        super::store::replace_json(path, &total)?;
+        total.records += answers.answered;
+        totals.insert(key.to_owned(), total);
+        super::store::replace_json(path, &totals)?;
     }
     if total.records == 0 {
         return Err(super::online(

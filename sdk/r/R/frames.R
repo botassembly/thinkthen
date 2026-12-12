@@ -82,51 +82,28 @@ tt_bind <- function(data, rows, prefix) {
   errors
 }
 
-# The admitted question map is already ordered by engine UTF-8 name order.
+# One line per record whose row, or, in an answered form, whose first entry in the admitted
+# question map's engine UTF-8 name order, has this status; each line reads that row or entry.
 .tt_missing_table <- function(rows, status) {
   verb <- .tt_result(rows)
   children <- attr(rows, ".thinkthen_children", exact = TRUE)
-  size <- nrow(rows)
-  count <- 0L
-  owners <- integer(size)
-  questions <- character(size)
-  functions <- character(size)
-  probabilities <- double(size)
-  codes <- character(size)
-  messages <- character(size)
-  http <- integer(size)
-  for (i in order(rows$position)) {
-    prefix <- ""
-    child <- NA_character_
-    function_name <- verb
-    if (!isTRUE(rows$status[i] == status)) {
-      if (verb != "annotate" || !isTRUE(rows$status[i] == "answered")) next
-      candidates <- names(children)[vapply(names(children), function(name) {
-        isTRUE(rows[[paste0(name, "_status")]][i] == status)
-      }, logical(1))]
-      if (!length(candidates)) next
-      child <- candidates[[1]]
-      prefix <- paste0(child, "_")
-      function_name <- children[[child]][["function"]]
+  picked <- Filter(Negate(is.null), lapply(order(rows$position), function(i) {
+    if (isTRUE(rows$status[i] == status)) return(list(owner = i, question = NA_character_, verb = verb, prefix = ""))
+    if (verb != "annotate" || !isTRUE(rows$status[i] == "answered")) return(NULL)
+    for (name in names(children)) if (isTRUE(rows[[paste0(name, "_status")]][i] == status)) {
+      return(list(owner = i, question = name, verb = children[[name]][["function"]], prefix = paste0(name, "_")))
     }
-    field <- function(name) rows[[paste0(prefix, name)]][i]
-    count <- count + 1L
-    owners[count] <- i
-    questions[count] <- child
-    functions[count] <- function_name
-    probabilities[count] <- field("probability")
-    codes[count] <- field("error_code")
-    messages[count] <- field("error_message")
-    http[count] <- field("error_http_status")
-  }
-  selected <- seq_len(count)
-  owners <- owners[selected]
+    NULL
+  }))
+  owners <- vapply(picked, `[[`, integer(1), "owner")
+  field <- function(name, type) vapply(picked, function(p) rows[[paste0(p$prefix, name)]][p$owner], type)
   result <- tibble::tibble(
     position = rows$position[owners], id = rows$id[owners],
-    `function` = functions[selected], question = questions[selected],
+    `function` = vapply(picked, `[[`, character(1), "verb"), question = vapply(picked, `[[`, character(1), "question"),
     status = factor(rep(status, length(owners)), levels = .tt_statuses),
-    probability = probabilities[selected], source = rows$source[owners],
-    error_code = codes[selected], error_message = messages[selected], error_http_status = http[selected])
+    probability = field("probability", double(1)), source = rows$source[owners],
+    error_code = field("error_code", character(1)), error_message = field("error_message", character(1)),
+    error_http_status = field("error_http_status", integer(1)))
   result$item <- .tt_subset(rows$item, owners)
   result
 }

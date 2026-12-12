@@ -11,11 +11,20 @@ from bash_guide_examples import cases as shared_cases
 IMPORTS = 'import dev.thinkthen.*;\nimport java.util.*;\nimport java.nio.file.*;\n'
 MESSAGES = 'List<String> messages = List.of("Please refund my order.", "Where is my parcel?", "I was charged twice for one invoice.");\n'
 FAILURE = 'failed: backend.status: the backend answered status 503: {"error":"unavailable"}'
-# The JVMs share the job's cores, which jvm-gate gives as PYTHON_CPU_COUNT: a pool runs at most
-# that many JVMs at once, each on one core, and a JVM that runs alone takes them all. The count is
-# read here, since os.cpu_count() reads it only from Python 3.13 and the build machines run older.
-_count = os.environ.get('PYTHON_CPU_COUNT', '')
-CORES = int(_count) if _count.isdigit() and int(_count) > 0 else os.cpu_count() or 1
+# The JVMs share the job's cores: a pool runs at most that many JVMs at once, each on one core,
+# and a JVM that runs alone takes them all. The count is PYTHON_CPU_COUNT, the share jvm-gate or
+# kotlin-dispatch-check gives, else Relay's RELAY_JOB_CORES, else the machine's. It is read here,
+# since os.cpu_count() reads PYTHON_CPU_COUNT only from Python 3.13 and the build machines run older.
+def _cores():
+    for name in ('PYTHON_CPU_COUNT', 'RELAY_JOB_CORES'):
+        try:
+            return max(1, int(float(os.environ[name])))
+        except (KeyError, ValueError):
+            pass
+    return os.cpu_count() or 1
+
+
+CORES = _cores()
 ONE_CORE = '-XX:ActiveProcessorCount=1'
 ALL_CORES = '-XX:ActiveProcessorCount=' + str(CORES)
 

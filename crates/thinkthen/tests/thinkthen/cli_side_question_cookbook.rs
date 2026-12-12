@@ -321,6 +321,30 @@ fn the_side_question_page_shows_what_its_saved_answers_replay() {
     }
 }
 
+/// A saved answer is reused only about the statement text it was asked
+/// about: an edited development statement keeps its ID but not its answers,
+/// so the offline replay names it rather than score its old answer.
+#[test]
+fn an_edited_statement_is_not_answered_from_its_old_text() {
+    let replay = Replay::new();
+    replay.labels();
+    std::fs::copy(replay.path("round-1.json"), replay.path("civic.json")).unwrap();
+    let statements = std::fs::read_to_string(replay.path("statements.jsonl")).unwrap();
+    let (first, rest) = statements.split_once('\n').unwrap();
+    let mut edited: Value = serde_json::from_str(first).unwrap();
+    assert_eq!(edited["id"], 21, "a development statement: {edited}");
+    edited["text"] = "The weather was mild on the day the samples were shipped.".into();
+    std::fs::write(replay.path("statements.jsonl"), format!("{edited}\n{rest}")).unwrap();
+    let refused = replay.command(&["experiment", "run", "civic.json", "--offline"]);
+    assert_eq!(refused.status.code(), Some(2), "{refused:?}");
+    assert_eq!(support::reported(&refused), "usage.saved-answers");
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        stderr.contains("for 1 records, such as record 21"),
+        "{stderr}"
+    );
+}
+
 #[test]
 fn the_general_call_runs_the_cookbook_experiment_to_the_same_report() {
     let replay = Replay::new();

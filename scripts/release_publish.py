@@ -3,6 +3,7 @@ import argparse
 import base64
 import json
 from pathlib import Path
+import shutil
 import subprocess
 import tarfile
 import tempfile
@@ -33,9 +34,16 @@ def release_info(repository, tag):
             'draft': data['isDraft'], 'target_commitish': data['targetCommitish']}
 
 
+def overlay(additions, checkout):
+    """Lay the staged additions over a source checkout, as the tag tree has them: each staged
+    package folder replaces the source's own, so the tag's Swift folder has no tests."""
+    for name in ('sdk/go/thinkthen', 'sdk/swift'):
+        if (additions / name).is_dir() and (checkout / name).is_dir():
+            shutil.rmtree(checkout / name)
+    shutil.copytree(additions, checkout, dirs_exist_ok=True)
+
+
 def publish(tag, digest, remote, repository):
-    if tag != 'v' + version():
-        raise ValueError('selected tag differs from the workspace version')
     with tempfile.TemporaryDirectory(prefix='thinkthen-publish-') as temporary:
         scratch = Path(temporary)
         assets = scratch / 'assets'
@@ -84,11 +92,7 @@ def publish(tag, digest, remote, repository):
         git('merge-base', '--is-ancestor', revision, 'origin/main')
         git('checkout', '--quiet', '--detach', revision)
         # Copy only approved additions. Tar extraction never touches the Git directory.
-        import shutil
-        for name in ('sdk/go/thinkthen', 'sdk/swift'):
-            if (additions / name).is_dir() and (checkout / name).is_dir():
-                shutil.rmtree(checkout / name)
-        shutil.copytree(additions, checkout, dirs_exist_ok=True)
+        overlay(additions, checkout)
         git('add', '--force', '.')
         expected_tree = git('write-tree')
         tags = source_tags(tag)
@@ -133,6 +137,8 @@ def main():
     parser.add_argument('--remote', help='Git remote for the release repository')
     parser.add_argument('--dry-run', action='store_true', help='Print the tags and draft, and push or publish nothing')
     args = parser.parse_args()
+    if args.tag != 'v' + version():
+        raise ValueError('selected tag differs from the workspace version')
     if args.dry_run:
         print('would push tags ' + ' '.join(source_tags(args.tag)))
         print(f'would publish draft review-{args.tag} as {args.tag} in {args.repository} '

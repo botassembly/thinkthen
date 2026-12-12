@@ -319,16 +319,17 @@ def test_closing_a_call_whose_audit_still_runs_lets_other_threads_run() -> None:
 LABEL_IDENTITY = "412d339ee3dcd74240cb3957a0c0813c09048b3387624d020454c8035678cb2c"
 
 
-def test_an_interrupt_stops_a_held_open_experiment_promptly(tmp_path: Path) -> None:
+def parcel_experiment(folder: Path, evaluation: object) -> Path:
+    """Forty labelled parcels, two questions and eight held out, scored by `evaluation`."""
     main = "Is the parcel ready to ship?"
-    (tmp_path / "records.jsonl").write_text(
+    (folder / "records.jsonl").write_text(
         "".join(
             json.dumps({"id": case, "text": f"Parcel {case}"}) + "\n"
             for case in range(1, 41)
         )
     )
     # The labels key the main question's meaning, as the review sheet writes it.
-    (tmp_path / "labels.jsonl").write_text(
+    (folder / "labels.jsonl").write_text(
         "".join(
             json.dumps(
                 {
@@ -341,8 +342,7 @@ def test_an_interrupt_stops_a_held_open_experiment_promptly(tmp_path: Path) -> N
             for case in range(1, 41)
         )
     )
-    started = tmp_path / "started"
-    spec = tmp_path / "spec.json"
+    spec = folder / "spec.json"
     spec.write_text(
         json.dumps(
             {
@@ -355,16 +355,49 @@ def test_an_interrupt_stops_a_held_open_experiment_promptly(tmp_path: Path) -> N
                 "records": "records.jsonl",
                 "labels": "labels.jsonl",
                 "split": {"held_out": list(range(33, 41))},
-                "eval": {
-                    "program": [
-                        "sh",
-                        "-c",
-                        f"cat >/dev/null; : > '{started}'; sleep 600",
-                    ],
-                    "timeout_ms": 20000,
-                },
+                "eval": evaluation,
             }
         )
+    )
+    return spec
+
+
+def test_an_online_experiment_returns_its_report_and_its_client_closes(
+    tmp_path: Path,
+) -> None:
+    request = {
+        "operation": "experiment",
+        "action": "run",
+        "spec": str(parcel_experiment(tmp_path, "audit")),
+    }
+    outcome: list[object] = []
+
+    def run() -> None:
+        try:
+            with tt.Client(backend="stub") as selected:
+                outcome.extend(selected.call(request))
+        except Exception as error:  # noqa: BLE001 - the test thread reports it
+            outcome.append(error)
+
+    worker = threading.Thread(target=run, daemon=True)
+    worker.start()
+    # The experiment waits only for its own requests, so it and the close both return.
+    worker.join(60)
+    assert not worker.is_alive(), "the experiment or the client's close did not return"
+    [report] = outcome
+    assert isinstance(report, dict), report
+    assert report["kind"] == "thinkthen.experiment/1"
+    assert (report["asked"], report["reused"]) == (32, 0)
+
+
+def test_an_interrupt_stops_a_held_open_experiment_promptly(tmp_path: Path) -> None:
+    started = tmp_path / "started"
+    spec = parcel_experiment(
+        tmp_path,
+        {
+            "program": ["sh", "-c", f"cat >/dev/null; : > '{started}'; sleep 600"],
+            "timeout_ms": 20000,
+        },
     )
     request = {
         "operation": "experiment",

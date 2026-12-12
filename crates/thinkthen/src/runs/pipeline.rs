@@ -248,7 +248,13 @@ fn function(
                 rows += 1;
                 if let Some(error) = failed {
                     if !final_step {
-                        state.fail(RunCompletion::RecordFailure(error.clone()));
+                        // A record a spent request allowance refused ends the run as that
+                        // allowance's error, as the step's call would after its rows.
+                        state.fail(if error.code().is_record() {
+                            RunCompletion::RecordFailure(error.clone())
+                        } else {
+                            RunCompletion::Failure(error.clone())
+                        });
                         return;
                     }
                     if let Ok(mut first) = state.record_failure.lock()

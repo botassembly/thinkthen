@@ -140,13 +140,8 @@ struct record_encoding {
 using record = std::variant<text, json_text, missing_record, owned_text, owned_json_text>;
 /// Convert ordinary UTF-8 text without keeping another copy at the host boundary.
 [[nodiscard]] inline record to_record(std::string_view value) { return text{value}; }
-/// Pass an explicit text, JSON or missing encoding through unchanged.
+/// Pass an explicit text, JSON or missing encoding, or a record holding one, through unchanged.
 [[nodiscard]] inline record to_record(const record& value) { return value; }
-[[nodiscard]] inline record to_record(text value) { return value; }
-[[nodiscard]] inline record to_record(json_text value) { return value; }
-[[nodiscard]] inline record to_record(missing_record value) { return value; }
-[[nodiscard]] inline record to_record(const owned_text& value) { return value; }
-[[nodiscard]] inline record to_record(const owned_json_text& value) { return value; }
 /// A pull source; return nullopt to end input.
 using record_source = std::function<std::optional<record>()>;
 /// A move-only result, optionally retaining the caller's record type.
@@ -245,8 +240,6 @@ template<class Q> typename result_traits<Q>::detail detail_value(const thinkthen
         collection<thinkthen_relation>(thinkthen_row_detail_pairs, row, relation_value)};
     else return {};
 }
-}
-namespace detail {
 using record_id = std::variant<std::monostate, std::string, std::int64_t, std::uint64_t>;
 struct row_metadata {
     std::uint64_t position;
@@ -267,27 +260,6 @@ inline row_metadata metadata(const thinkthen_row& native) {
     return {native.position, std::move(id), {copy(origin.question_identity), static_cast<thinkthen::backend>(origin.backend),
         copy(origin.model), name.data ? std::optional<std::string>{copy(name)} : std::nullopt}};
 }
-template<class Q> void expect_function(const thinkthen_row* value) {
-    if (value->function == static_cast<thinkthen_function>(Q::kind)) return;
-    // Let the native reader supply its existing usage.function diagnostic.
-    if constexpr (Q::kind == function::decide) (void)get<bool>(thinkthen_row_answer_bool, value);
-    else if constexpr (Q::kind == function::choose) (void)get<std::int32_t>(thinkthen_row_answer_choice, value);
-    else if constexpr (Q::kind == function::score) (void)get<double>(thinkthen_row_answer_score, value);
-    else if constexpr (Q::kind == function::rank) (void)get<std::uint64_t>(thinkthen_row_answer_rank, value);
-    else if constexpr (Q::kind == function::find) (void)get<thinkthen_span>(thinkthen_row_answer_span, value);
-    else if constexpr (Q::kind == function::tag) invoke(thinkthen_row_answer_tags, value, static_cast<bool*>(nullptr), std::size_t{});
-    else if constexpr (Q::kind == function::recognize) {
-        const thinkthen_name* names{}; std::size_t count{};
-        invoke(thinkthen_row_answer_names, value, &names, &count);
-    } else if constexpr (Q::kind == function::relate) {
-        const thinkthen_relation* values{}; std::size_t count{};
-        invoke(thinkthen_row_answer_relations, value, &values, &count);
-    } else {
-        native_row child;
-        invoke(thinkthen_row_answer_entry, value, "", std::size_t{}, &child.value);
-    }
-    incompatible();
-}
 template<class Q> struct row_storage {
     std::shared_ptr<native_row> native;
     row_metadata meta;
@@ -296,7 +268,8 @@ template<class Q> struct row_storage {
     std::optional<failed> failure;
     row_storage(native_row value, std::optional<row_metadata> parent)
         : native(std::make_shared<native_row>(std::move(value))) {
-        expect_function<Q>(&native->value);
+        // Only a library of another version gives a call's row another function.
+        if (native->value.function != static_cast<thinkthen_function>(Q::kind)) incompatible();
         meta = parent ? std::move(*parent) : metadata(native->value);
         if (native->value.status == THINKTHEN_STATUS_ANSWERED) {
             if constexpr (Q::kind == function::annotate) answer.emplace(native, meta);
@@ -362,11 +335,7 @@ public:
     [[nodiscard]] const U& item() const noexcept { return *item_; }
     [[nodiscard]] static constexpr thinkthen::function function() noexcept { return Q::kind; }
     /// Save the native canonical row; string indexes are always character positions here.
-    [[nodiscard]] std::string to_json() const {
-        auto value = detail::get<thinkthen_buffer>(thinkthen_row_to_json, native_handle());
-        std::unique_ptr<thinkthen_buffer, decltype(&thinkthen_buffer_free)> owner(&value, thinkthen_buffer_free);
-        return detail::copy({reinterpret_cast<const char*>(value.data), value.len});
-    }
+    [[nodiscard]] std::string to_json() const { return detail::take(detail::get<thinkthen_buffer>(thinkthen_row_to_json, native_handle())); }
     [[nodiscard]] const thinkthen_row* native_handle() const noexcept { return &value_->native->value; }
 };
 struct annotations::implementation {
@@ -390,6 +359,8 @@ const row<Q>& annotations::get(std::string_view name) const {
     if (found == values_->cache.end()) {
         detail::native_row child;
         detail::invoke(thinkthen_row_answer_entry, &values_->parent->value, name.data(), name.size(), &child.value);
+        // Q's own reader refuses an entry of another function, in the library's words.
+        if (child.value.function != static_cast<thinkthen_function>(Q::kind)) (void)detail::answer<Q>(&child.value);
         auto entry = std::make_unique<implementation::entry<Q>>(row<Q>(std::move(child), values_->metadata));
         found = values_->cache.emplace(std::move(key), std::move(entry)).first;
     }

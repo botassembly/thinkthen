@@ -189,7 +189,7 @@ impl ClientHandle {
     /// A client a database opened for its users' statements: its general calls speak SQL and
     /// count text positions in characters, as its question calls do, and run within
     /// [`thinkthen::Allowed::serving`], so they touch no file, start no program and ask only
-    /// this backend.
+    /// this backend, so they run no fitted route.
     pub(crate) fn sql(engine: Engine) -> Self {
         Self(
             engine,

@@ -108,9 +108,17 @@ fn freeing_a_busy_audit_returns_at_once_and_its_client_waits_for_the_audit_to_en
     // busy build machine can take tens of milliseconds to run the woken reader.
     assert!(woken < Duration::from_millis(500), "{woken:?}");
     assert!(freed < Duration::from_millis(50), "{freed:?}");
-    assert_eq!(usage(client)["active_calls"], 1);
+    // The audit may end at any moment, and its thread outlives its count, so the threads are
+    // read first: the count can then fall below them, but never rise above.
     #[cfg(target_os = "linux")]
-    assert_eq!(operation_threads(), 1);
+    let threads = operation_threads();
+    let active = usage(client)["active_calls"].as_u64().unwrap();
+    #[cfg(target_os = "linux")]
+    assert!(
+        active <= threads as u64 && threads <= 1,
+        "{active} {threads}"
+    );
+    assert!(active <= 1, "{active}");
     // SAFETY: every use of the client has returned.
     unsafe { thinkthen_client_free(client) };
     // Freeing the client waited for the audit's thread to end.
