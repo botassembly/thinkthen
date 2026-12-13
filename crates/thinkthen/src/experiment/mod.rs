@@ -317,23 +317,31 @@ impl Step {
 
     /// Claim the held-out part just before its answers are scored, after
     /// every check that needs none of them, so a failed scoring or a
-    /// concurrent freeze cannot take a second look. A claim that cannot be
-    /// recorded everywhere is withdrawn, leaving the part unspent. Only the
-    /// freeze that wins the claim publishes its staged rule, and the path it
-    /// is published at is returned.
+    /// concurrent freeze cannot take a second look. Only the freeze that wins
+    /// the claim publishes its staged rule, and the path it is published at
+    /// is returned. Claiming and publishing are one step: if a claim cannot
+    /// be recorded everywhere or the rule cannot be put in place, this
+    /// freeze's own claims are withdrawn, leaving the part unspent.
     pub(crate) fn claim(&self, rule: Option<Staged>) -> Result<Option<PathBuf>, Error> {
         if self.stage != Stage::Freeze {
             return Ok(None);
         }
-        for (made, lock) in self.frozen.iter().enumerate() {
-            if let Err(error) = claim_one(lock) {
-                for earlier in self.frozen.iter().take(made) {
-                    let _ = std::fs::remove_file(earlier);
-                }
-                return Err(error);
+        let mut made = Vec::new();
+        let placed = self
+            .frozen
+            .iter()
+            .try_for_each(|lock| {
+                claim_one(lock)?;
+                made.push(lock);
+                Ok::<_, Error>(())
+            })
+            .and_then(|()| rule.map(Staged::publish).transpose());
+        if placed.is_err() {
+            for lock in made {
+                let _ = std::fs::remove_file(lock);
             }
         }
-        rule.map(Staged::publish).transpose()
+        placed
     }
 
     /// At freeze, write the rule beside the experiment before the claim, so a

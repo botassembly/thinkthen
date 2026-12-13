@@ -430,6 +430,13 @@ impl Saved {
         )))
     }
 
+    /// The configured name of the service whose answers are reused: the
+    /// engine's, or offline the one that gave the latest verified answers,
+    /// so a name never travels apart from its model, answers and cost.
+    pub(super) fn service_name(&self) -> Option<&str> {
+        self.service.as_ref().map(|service| service.name.as_str())
+    }
+
     /// The key a routing cost is kept under: the service and model whose
     /// answers are reused, and the question, or `None` before any is saved.
     pub(super) fn cost_key(&self, manifest: &Manifest) -> Result<Option<String>, Error> {

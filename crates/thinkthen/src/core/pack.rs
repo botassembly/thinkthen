@@ -7,6 +7,7 @@ use std::sync::Arc;
 use serde_json::value::RawValue;
 use sha2::{Digest, Sha256};
 
+use crate::core::Code;
 use crate::core::adapter::{Adapter, Reply, State};
 use crate::core::ask::{Ask, AskAnswer};
 use crate::core::error::{Error, ErrorKind};
@@ -396,19 +397,6 @@ impl<F: Function> Chunk<F> {
             .request_limit(self.limits)
     }
 
-    /// This request's records, to fail if a spent request allowance refuses it.
-    pub(crate) fn unasked(&self) -> Unasked {
-        Unasked(
-            self.entries
-                .iter()
-                .map(|(id, record, entry, _)| {
-                    let own = entry.as_ref().err().or_else(|| record.as_ref().err());
-                    (id.clone(), own.cloned())
-                })
-                .collect(),
-        )
-    }
-
     /// Bounded wire requests for this round, retaining their original answer slots.
     /// Questions that share requests come first; each text sent once has its own.
     #[must_use]
@@ -527,6 +515,15 @@ impl<F: Function> Chunk<F> {
                         }
                     })
                 }));
+                // A record any ask of which a spent request allowance refused is unfinished,
+                // however much else of it was answered: it fails whole, never in part.
+                if let Some(refusal) = history
+                    .iter()
+                    .filter_map(|ask| ask.as_ref().err())
+                    .find(|error| error.code() == Code::LocalRequestLimit)
+                {
+                    return Err(refusal.clone());
+                }
                 let record = record.as_ref().map_err(Clone::clone)?;
                 F::followup_record(
                     FunctionAnswers::new(&self.question, record, &history),
@@ -548,23 +545,6 @@ impl<F: Function> Chunk<F> {
                 } else {
                     NextRound::Pending(chunk)
                 }
-            })
-            .collect()
-    }
-}
-
-/// The records of a request a spent request allowance may refuse.
-#[derive(Debug)]
-pub(crate) struct Unasked(Vec<(Id, Option<Error>)>);
-
-impl Unasked {
-    /// A failed row for each record: its own failure, or else `refusal`.
-    pub(crate) fn rows(self, refusal: &Error) -> Vec<Row> {
-        self.0
-            .into_iter()
-            .map(|(id, own)| {
-                let error = own.unwrap_or_else(|| refusal.clone());
-                Row::new(id, Outcome::Failed { error })
             })
             .collect()
     }

@@ -209,6 +209,11 @@ pub(super) fn run(
             let cost_file = step.work.join("capabilities-cost.json");
             let what = "the capability questions";
             measure(&cost_file, cost_key.as_deref(), &mut saved, engine, what)?;
+            // The rule names the service and model whose answers it is fitted
+            // on, both from the one saved set its answers and cost come from.
+            let name = saved.service_name().map(str::to_owned).ok_or_else(|| {
+                super::online("the capability backend is unknown; run online once")
+            })?;
             let price = engine
                 .map(|engine| {
                     engine.backend_price().ok_or_else(|| {
@@ -243,13 +248,6 @@ pub(super) fn run(
                 }
             }
             add(&mut totals, answers);
-            let name = engine
-                .map(|engine| engine.backend().name().to_owned())
-                .or_else(|| backend_name(&step.work))
-                .ok_or_else(|| {
-                    super::online("the capability backend is unknown; run online once")
-                })?;
-            remember(&step.work, &name)?;
             Some((form.clone(), name, model, *depth))
         }
         Policy::Cascade => None,
@@ -506,14 +504,6 @@ fn spent(
         ));
     }
     Ok(total.dollars / total.records as f64)
-}
-
-fn remember(work: &Path, name: &str) -> Result<(), Error> {
-    super::store::replace_json(&work.join("capabilities-backend.json"), &name)
-}
-
-fn backend_name(work: &Path) -> Option<String> {
-    serde_json::from_str(&read(&work.join("capabilities-backend.json")).ok()?).ok()
 }
 
 /// The cheapest candidate within `tolerance` of the best accuracy on `cases`.

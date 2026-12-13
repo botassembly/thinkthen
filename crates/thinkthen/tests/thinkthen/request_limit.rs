@@ -144,11 +144,78 @@ fn exhaustion_after_the_last_answer_is_one_terminal_error_not_failed_rows_or_suc
     assert_eq!(engine.settled_usage().attempts, 1);
 }
 
+/// What a caller sees of each row, position, status and failure code, or the call's error.
+type Seen = Result<(u64, thinkthen::Status, Option<Code>), Code>;
+fn seen<T>(row: Result<thinkthen::Row<Decide, T>, Error>) -> Seen {
+    row.map(|row| (row.position(), row.status(), row.error().map(Error::code)))
+        .map_err(|error| error.code())
+}
+/// Runs `body` on its own thread and waits a minute for it, so a build that waits for the
+/// caller's input to close fails the test instead of hanging it.
+fn with_input_open<T: Send + 'static>(body: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, result) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = done.send(body());
+    });
+    result
+        .recv_timeout(Duration::from_secs(60))
+        .expect("the call ends while its input is still open")
+}
+
+#[test]
+fn an_open_stream_gets_the_refusal_without_closing_its_input() {
+    use thinkthen::Status::Answered;
+    for (limit, expected) in [
+        (0, vec![Err(Code::LocalRequestLimit)]),
+        (
+            1,
+            vec![Ok((1, Answered, None)), Err(Code::LocalRequestLimit)],
+        ),
+    ] {
+        let server = Loopback::noul(0.9).unwrap();
+        let engine = settings(server.base(), limit)
+            .batch("2".parse().unwrap())
+            .engine(|_| None)
+            .unwrap();
+        let call = engine.open(&Decide::new("Relevant?").unwrap()).unwrap();
+        let sender = call.sender();
+        let mut rows = call.rows();
+        let client = engine.clone();
+        let (rows, ended, attempts, input_refused) = with_input_open(move || {
+            // The caller sends the next record only after the last one's result, so its
+            // input stays open throughout, and a batch of two is never full.
+            let mut seen_rows = Vec::new();
+            for text in ["first", "second"] {
+                if sender.send(Record::text(text)).is_err() {
+                    break;
+                }
+                let Some(row) = rows.next().map(seen) else {
+                    break;
+                };
+                let failed = row.is_err();
+                seen_rows.push(row);
+                if failed {
+                    break;
+                }
+            }
+            let ended = rows.next().is_none();
+            // Every thread of the call has ended, with the sender still held.
+            let attempts = client.settled_usage().attempts;
+            let input_refused = sender.send(Record::text("third")).is_err();
+            drop(sender);
+            (seen_rows, ended, attempts, input_refused)
+        });
+        assert_eq!(rows, expected, "allowance {limit}");
+        assert!(ended && input_refused, "allowance {limit}");
+        assert_eq!((attempts, server.count() as u64), (limit, limit));
+    }
+}
+
 #[test]
 fn exhaustion_before_a_later_answer_fails_each_refused_record_and_keeps_the_answer() {
     // The first record's request fails with a retried 503 only once the second record's
     // request has arrived, so the second takes the last of two requests and the first's
-    // retry is refused, out of input order.
+    // retry is refused, out of input order, while the second's answer is in flight.
     let (arrived, arrival) = mpsc::channel();
     let arrival = Mutex::new(arrival);
     let server = Loopback::start(move |request| {
@@ -169,32 +236,24 @@ fn exhaustion_before_a_later_answer_fails_each_refused_record_and_keeps_the_answ
         .retry(Retry::new(1, Duration::ZERO, Duration::from_secs(5)).unwrap())
         .engine(|_| None)
         .unwrap();
-    let rows: Vec<_> = engine
-        .rows(
-            &Decide::new("Relevant?").unwrap(),
-            vec![Record::text("first"), Record::text("second")],
-        )
-        .unwrap()
-        .collect();
+    let call = engine.open(&Decide::new("Relevant?").unwrap()).unwrap();
+    let sender = call.sender();
+    let rows = call.rows();
+    let rows: Vec<_> = with_input_open(move || {
+        sender.send(Record::text("first")).unwrap();
+        sender.send(Record::text("second")).unwrap();
+        let rows: Vec<Seen> = rows.map(seen).collect();
+        drop(sender);
+        rows
+    });
     // The refused record fails in its place, the paid answer is kept, then the call ends.
-    assert_eq!(rows.len(), 3, "{rows:?}");
-    let refused = serde_json::to_value(rows[0].as_ref().unwrap()).unwrap();
     assert_eq!(
-        (
-            &refused["position"],
-            &refused["status"],
-            &refused["error"]["code"]
-        ),
-        (&json!(1), &json!("failed"), &json!("local.request-limit"))
-    );
-    let kept = serde_json::to_value(rows[1].as_ref().unwrap()).unwrap();
-    assert_eq!(
-        (&kept["position"], &kept["status"]),
-        (&json!(2), &json!("answered"))
-    );
-    assert_eq!(
-        rows[2].as_ref().unwrap_err().code(),
-        Code::LocalRequestLimit
+        rows,
+        vec![
+            Ok((1, thinkthen::Status::Failed, Some(Code::LocalRequestLimit))),
+            Ok((2, thinkthen::Status::Answered, None)),
+            Err(Code::LocalRequestLimit),
+        ]
     );
     assert_eq!(server.count(), 2);
     assert_eq!(engine.settled_usage().attempts, 2);
@@ -231,13 +290,13 @@ fn status_retries_spend_the_same_allowance() {
 }
 
 #[test]
-fn request_splitting_cannot_bypass_the_allowance() {
+fn a_split_request_keeps_the_records_its_answered_half_finished() {
     let server = Loopback::start(|request| {
         if request.json().unwrap()["questions"]
             .as_object()
             .unwrap()
             .len()
-            > 2
+            > 4
         {
             Reply::json(413, &json!({}))
         } else {
@@ -245,12 +304,86 @@ fn request_splitting_cannot_bypass_the_allowance() {
         }
     })
     .unwrap();
+    // Three records ask three questions each, nine in one request. It is too large; its
+    // first half, the first record's three questions and the second's first, is answered,
+    // and the allowance refuses the second half without sending it. The second record was
+    // answered only in part, so it is unfinished, as the third is.
     let engine = settings(server.base(), 2).engine(|_| None).unwrap();
+    let form = serde_json::from_value::<thinkthen::Annotate>(json!({"questions": {
+        "ready": {"function": "decide", "question": "Ready?"},
+        "paid": {"function": "decide", "question": "Paid?"},
+        "sent": {"function": "decide", "question": "Sent?"},
+    }}))
+    .unwrap();
+    let rows: Vec<_> = engine
+        .rows(&form, ["one", "two", "three"].map(Record::text))
+        .unwrap()
+        .map(|row| {
+            row.map(|row| (row.position(), row.status(), row.error().map(Error::code)))
+                .map_err(|error| error.code())
+        })
+        .collect();
     assert_eq!(
-        run(&engine, &["one", "two", "three", "four"])
-            .unwrap_err()
-            .code(),
-        Code::LocalRequestLimit
+        rows,
+        vec![
+            Ok((1, thinkthen::Status::Answered, None)),
+            Err(Code::LocalRequestLimit),
+        ]
+    );
+    assert_eq!(server.count(), 2);
+    assert_eq!(engine.settled_usage().attempts, 2);
+}
+
+#[test]
+fn a_refused_later_round_keeps_the_records_an_earlier_round_finished() {
+    // "Ada joined Acme" needs three rounds: names, their kinds, then the pair. "Quiet
+    // day" names no one, so its first round finishes it. The allowance of two refuses
+    // the first record's last round.
+    let server = Loopback::answering(|question| {
+        let words = question["instructions"].as_str().unwrap();
+        if question["criteria"].get("BEGIN").is_some() {
+            let named = words.contains("[[Ada]]") || words.contains("[[Acme]]");
+            let (single, out) = if named { (1.0, 0.0) } else { (0.0, 1.0) };
+            json!({"type":"choice","probabilities":{"BEGIN":0.0,"INSIDE":0.0,"END":0.0,"SINGLE":single,"OUT":out}})
+        } else if let Some(kinds) = question["criteria"].as_object() {
+            let wanted = if words.contains("[[Acme]]") {
+                "company"
+            } else {
+                "person"
+            };
+            let probabilities: serde_json::Map<String, Value> = kinds
+                .keys()
+                .map(|kind| (kind.clone(), json!(if kind == wanted { 1.0 } else { 0.0 })))
+                .collect();
+            json!({"type":"choice","probabilities":probabilities})
+        } else {
+            json!({"type":"noul","noul":0.9})
+        }
+    })
+    .unwrap();
+    let engine = settings(server.base(), 2).engine(|_| None).unwrap();
+    let question = thinkthen::Relate::new(vec![
+        thinkthen::RelationRule::new("person", "company", "works_for").unwrap(),
+    ])
+    .unwrap();
+    let rows: Vec<_> = engine
+        .rows(
+            &question,
+            ["Ada joined Acme", "Quiet day"].map(Record::text),
+        )
+        .unwrap()
+        .map(|row| {
+            row.map(|row| (row.position(), row.status(), row.error().map(Error::code)))
+                .map_err(|error| error.code())
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        vec![
+            Ok((1, thinkthen::Status::Failed, Some(Code::LocalRequestLimit))),
+            Ok((2, thinkthen::Status::Answered, None)),
+            Err(Code::LocalRequestLimit),
+        ]
     );
     assert_eq!(server.count(), 2);
     assert_eq!(engine.settled_usage().attempts, 2);

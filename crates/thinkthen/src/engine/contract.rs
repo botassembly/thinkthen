@@ -21,15 +21,14 @@ impl<T> RecordEvent<T> {
 enum Event {
     Queued,
     Answered(usize, Result<Vec<Row>, Error>),
-    /// A request a spent request allowance refused, with a failed row for each of its records.
-    Refused(usize, Vec<Row>, Error),
     Producer(Result<(), Error>),
 }
-/// A row on its way to the sink, or the failed row of a record a spent request allowance
-/// refused, which the sink gives only before a later record's row.
-enum Item {
-    Row(Result<Row, Error>),
-    Refused(Row),
+/// The refusal of a row whose record a spent request allowance left unfinished.
+fn refusal(row: &Row) -> Option<&Error> {
+    match row.outcome() {
+        Outcome::Failed { error } if error.code() == Code::LocalRequestLimit => Some(error),
+        _ => None,
+    }
 }
 fn fault() -> Error {
     Error::from_contract(Code::InternalBug, "the call worker failed")
@@ -121,16 +120,15 @@ impl Engine {
     ) {
         // After a whole-call failure no worker sends a request, but each keeps
         // taking work, so a producer waiting on a full queue always ends. The
-        // collector alone cancels, after the failure has reached the sink.
+        // collector alone cancels, after the failure has reached the sink. A spent
+        // request allowance is asked anyway: it refuses each request without sending it,
+        // and its records fail as any refused record does.
         while let Some((place, chunk)) = next_job(inbox) {
-            let unasked = chunk.unasked();
-            let rows = if let Some(error) = stopped.get() {
-                // A request not sent because the allowance is spent is refused by it too.
-                if error.code() == Code::LocalRequestLimit {
-                    Err(error.clone())
-                } else {
-                    Ok(Vec::new())
-                }
+            let rows = if stopped
+                .get()
+                .is_some_and(|error| error.code() != Code::LocalRequestLimit)
+            {
+                Ok(Vec::new())
             } else {
                 std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                     self.answer(
@@ -146,18 +144,16 @@ impl Engine {
                 .map_err(|_| fault())
                 .and_then(std::convert::identity)
             };
-            let event = match rows {
-                Err(error) if error.code() == Code::LocalRequestLimit => {
-                    let _ = stopped.set(error.clone());
-                    Event::Refused(place, unasked.rows(&error), error)
-                }
-                Err(error) => {
-                    let _ = stopped.set(error.clone());
-                    Event::Answered(place, Err(error))
-                }
-                rows => Event::Answered(place, rows),
+            // A refused record, like any other failure of the whole call, stops the producer
+            // reading input.
+            let failure = match &rows {
+                Ok(rows) => rows.iter().find_map(refusal),
+                Err(error) => Some(error),
             };
-            if events.send(event).is_err() {
+            if let Some(error) = failure {
+                let _ = stopped.set(error.clone());
+            }
+            if events.send(Event::Answered(place, rows)).is_err() {
                 break;
             }
         }
@@ -232,88 +228,88 @@ impl Engine {
         sink: &mut impl FnMut(Result<Row, Error>),
         failure: &mut Option<Error>,
     ) {
-        let mut emitted = false;
-        // The failed rows of records a spent request allowance refused, held until a later
-        // record's row shows they come before an answer the caller paid for.
-        let mut refused = Vec::new();
-        // The spent allowance, reported after the rows of every request sent.
-        let mut limited = None;
-        let mut window = Window {
-            rows: VecDeque::new(),
-            first: 0,
-            sink: |item: Item| {
-                let row = match item {
-                    Item::Refused(row) => {
-                        refused.push(row);
-                        return;
-                    }
-                    Item::Row(Ok(row)) => match row.outcome() {
-                        Outcome::Failed { error } if !error.code().is_record() => {
-                            Err(error.clone())
-                        }
-                        _ => Ok(row),
-                    },
-                    Item::Row(Err(error)) => Err(error),
-                };
-                match row {
-                    Ok(row) if !emitted => {
-                        for held in refused.drain(..) {
-                            sink(Ok(held));
-                        }
-                        sink(Ok(row));
-                    }
-                    Ok(_) => {}
-                    Err(error) => {
-                        if !emitted {
-                            emitted = true;
-                            sink(Err(error));
-                        }
-                        self.cancel.cancel();
-                    }
-                }
-            },
+        let mut window = Window::default();
+        let mut caller = Caller {
+            sink,
+            failure,
+            cancel: &self.cancel,
+            refused: Vec::new(),
+            limited: None,
         };
         for event in output {
-            let (place, items) = match event {
+            let (place, rows) = match event {
                 Event::Queued => {
                     window.rows.push_back(None);
                     continue;
                 }
-                Event::Answered(place, Ok(rows)) => (
-                    place,
-                    rows.into_iter().map(|row| Item::Row(Ok(row))).collect(),
-                ),
-                // A spent request allowance stops no request already sent: a later one may
-                // have taken the last of it first, and its answer is paid for. Each record
-                // refused before a later record's row fails in its place, so every position
-                // has its row, and the allowance is reported after the rows of every request.
-                Event::Refused(place, rows, error) => {
-                    failure.get_or_insert_with(|| error.clone());
-                    limited.get_or_insert(error);
-                    (place, rows.into_iter().map(Item::Refused).collect())
-                }
+                Event::Answered(place, Ok(rows)) => (place, rows),
                 // Any other failure of the whole call, such as a refused key, is reported at
                 // once and cancels what is in flight, its retries included.
                 Event::Answered(place, Err(error)) => {
-                    failure.get_or_insert_with(|| error.clone());
-                    (window.sink)(Item::Row(Err(error)));
+                    caller.fail(error);
                     (place, Vec::new())
                 }
                 Event::Producer(Err(error)) => {
-                    failure.get_or_insert_with(|| error.clone());
-                    (window.sink)(Item::Row(Err(error)));
+                    caller.fail(error);
                     continue;
                 }
                 Event::Producer(Ok(())) => continue,
             };
-            let before = window.first;
-            window.fill(place, items);
-            for _ in before..window.first {
+            let (rows, handed) = window.fill(place, rows);
+            for _ in 0..handed {
                 let _ = permit.send(());
             }
+            rows.into_iter().for_each(|row| caller.row(row));
+            // No request sent after the allowance is spent can be answered, so once every
+            // request sent before has its rows, the call's rows are final: the refusal ends
+            // it then, without waiting for the input owner's next record.
+            if window.rows.is_empty()
+                && let Some(error) = caller.limited.take()
+            {
+                caller.fail(error);
+            }
         }
-        if let Some(error) = limited {
-            (window.sink)(Item::Row(Err(error)));
+    }
+}
+/// What the caller is given of a call: its rows in input order, then at most one error.
+struct Caller<'a, S> {
+    sink: &'a mut S,
+    /// The error the caller was given, once it was.
+    failure: &'a mut Option<Error>,
+    cancel: &'a Cancel,
+    /// Failed rows of records a spent request allowance left unfinished, held until a later
+    /// record's row shows they come before a row the caller is given.
+    refused: Vec<Row>,
+    /// The spent allowance, once a row shows it.
+    limited: Option<Error>,
+}
+impl<S: FnMut(Result<Row, Error>)> Caller<'_, S> {
+    fn row(&mut self, row: Row) {
+        if self.failure.is_some() {
+            return;
         }
+        if let Some(error) = refusal(&row) {
+            self.limited.get_or_insert_with(|| error.clone());
+            self.refused.push(row);
+            return;
+        }
+        if let Outcome::Failed { error } = row.outcome()
+            && !error.code().is_record()
+        {
+            self.fail(error.clone());
+            return;
+        }
+        for held in self.refused.drain(..) {
+            (self.sink)(Ok(held));
+        }
+        (self.sink)(Ok(row));
+    }
+    /// End the call with `error`, unless it has already ended, and cancel what is left.
+    fn fail(&mut self, error: Error) {
+        if self.failure.is_none() {
+            (self.sink)(Err(error.clone()));
+            *self.failure = Some(error);
+        }
+        self.cancel.cancel();
     }
 }

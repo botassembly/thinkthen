@@ -265,13 +265,10 @@ impl Engine {
             &self.cancel,
             &self.account,
         );
+        // A spent request allowance refuses only this request, as its failed reply: the
+        // batch's records already answered keep their answers.
         match reply {
-            Err(refused)
-                if matches!(
-                    refused.error.code(),
-                    crate::Code::LocalAccounting | crate::Code::LocalRequestLimit
-                ) =>
-            {
+            Err(refused) if refused.error.code() == crate::Code::LocalAccounting => {
                 Err(refused.error)
             }
             Err(refused) if matches!(refused.error.http_status(), Some(401 | 403)) => {
@@ -313,30 +310,34 @@ fn next_job<F: Function>(inbox: &Mutex<Receiver<(usize, Chunk<F>)>>) -> Option<(
         .ok()
 }
 
-/// Requests sent and not yet handed on, in input order, and the sink they go to.
-struct Window<F, T = Row> {
-    rows: VecDeque<Option<Vec<T>>>,
+/// Requests sent and not yet handed on, in input order.
+#[derive(Default)]
+struct Window {
+    rows: VecDeque<Option<Vec<Row>>>,
     first: usize,
-    sink: F,
 }
 
-impl<T, F: FnMut(T)> Window<F, T> {
-    /// Hold the rows of request `place`, then hand on every finished request at the front.
+impl Window {
+    /// Hold the rows of request `place`, then take the rows of every finished request at
+    /// the front, in input order, and how many requests they were.
     #[expect(
         clippy::expect_used,
         reason = "a request is queued before its answer; a panic here ends the call as a fault"
     )]
-    fn fill(&mut self, place: usize, rows: Vec<T>) {
+    fn fill(&mut self, place: usize, rows: Vec<Row>) -> (Vec<Row>, usize) {
         let slot = self
             .rows
             .get_mut(place - self.first)
             .expect("an answered request is in the window");
         *slot = Some(rows);
+        let mut ready = Vec::new();
+        let before = self.first;
         while let Some(rows) = self.rows.front_mut().and_then(Option::take) {
             self.rows.pop_front();
             self.first += 1;
-            rows.into_iter().for_each(&mut self.sink);
+            ready.extend(rows);
         }
+        (ready, self.first - before)
     }
 }
 

@@ -509,6 +509,109 @@ fn a_changed_capability_form_is_asked_and_costed_whole() {
     );
 }
 
+fn tree() -> Value {
+    json!({
+        "question": {"function": "decide", "question": QUESTION},
+        "candidates": ["cheap", "strong"],
+        "capabilities": {"express": {"function": "decide", "question": CAPABILITY}},
+    })
+}
+
+/// Offline, a tree replays the capability answers saved last as one whole:
+/// its rule names the service that gave them with that service's model, cost
+/// and routes. Running the first service again reuses its answers without
+/// saving them over the second's, so offline replays the second's, in either
+/// order and whether or not the two services' models share a name.
+#[test]
+fn offline_a_tree_names_the_service_and_model_whose_capability_answers_it_replays() {
+    for (order, shared) in [
+        (["cheap", "strong"], false),
+        (["cheap", "strong"], true),
+        (["strong", "cheap"], false),
+        (["strong", "cheap"], true),
+    ] {
+        let fixture = Fixture::new();
+        if shared {
+            let path = fixture.path("home/.config/thinkthen/config.json");
+            let mut config: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            for name in ["cheap", "strong"] {
+                config["backends"][name]["model"] = json!("shared-1");
+            }
+            std::fs::write(path, config.to_string()).unwrap();
+        }
+        fixture.spec("tree.json", tree());
+        let fit = |args: &[&str]| {
+            let run = ["experiment", "run", "tree.json", "--batch", "8"];
+            json_output(&fixture.command(&[&run[..], args].concat()))[0]["fit"].clone()
+        };
+        let online = order.map(|name| fit(&["--backend", name]));
+        let case = format!("{order:?}, shared model {shared}");
+        assert_ne!(online[0]["routes"], online[1]["routes"], "{case}");
+        let before = fixture.counts();
+        assert_eq!(fit(&["--backend", order[0]]), online[0], "{case}");
+        let offline = fit(&["--offline"]);
+        assert_eq!(fixture.counts(), before, "{case}: nothing is asked again");
+        let model = if shared {
+            "shared-1".to_owned()
+        } else {
+            format!("{}-1", order[1])
+        };
+        let rule = &offline["rule_definition"];
+        assert_eq!(
+            (&rule["backend"], &rule["model"]),
+            (&json!(order[1]), &json!(model)),
+            "{case}"
+        );
+        assert_eq!(offline, online[1], "{case}");
+    }
+}
+
+/// A routed freeze whose rule's place is taken by a folder withdraws its
+/// claims before scoring, so once the folder is gone exactly one retry scores
+/// the held-out part, from the answers already paid for.
+#[test]
+fn a_routed_freeze_whose_rule_cannot_be_placed_can_be_retried_once() {
+    let args = [
+        "experiment",
+        "freeze",
+        "tree.json",
+        "--backend",
+        "cheap",
+        "--batch",
+        "8",
+    ];
+    // The rule's name depends only on the labels and the held-out records.
+    let named = Fixture::new();
+    named.spec("tree.json", tree());
+    let rule = json_output(&named.command(&args))[0]["rule_file"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap();
+    let fixture = Fixture::new();
+    fixture.spec("tree.json", tree());
+    let blocked = fixture
+        .path("tree.experiment")
+        .join(rule.file_name().unwrap());
+    std::fs::create_dir_all(&blocked).unwrap();
+    let failed = fixture.command(&args);
+    assert_eq!(failed.status.code(), Some(5), "{failed:?}");
+    let paid = fixture.counts();
+
+    std::fs::remove_dir(&blocked).unwrap();
+    let scored = json_output(&fixture.command(&args));
+    assert_eq!(fixture.counts(), paid, "the retry reuses the answers");
+    let fit = &scored[0]["fit"];
+    assert_eq!(fit["scored_cases"], 8);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&blocked).unwrap()).unwrap();
+    assert_eq!(saved, fit["rule_definition"]);
+    let again = fixture.command(&args);
+    assert_eq!(
+        support::reported(&again),
+        "usage.held-out-spent",
+        "{again:?}"
+    );
+}
+
 /// A routing step cut short by its request limit keeps the answers and the
 /// cost of what it asked, so later steps ask only the rest: the run finishes
 /// over several steps, asks each record once, and reaches the costs a run

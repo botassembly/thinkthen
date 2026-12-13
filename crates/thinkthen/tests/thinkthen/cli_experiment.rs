@@ -619,6 +619,43 @@ fn a_freeze_that_fails_before_scoring_leaves_the_held_out_part_unspent() {
     assert_eq!(scored["eval"], json!({"ok": 1}));
 }
 
+/// The rule's place is taken by a folder, so the freeze cannot put its rule
+/// there: it withdraws its claims before scoring, and once the folder is gone
+/// exactly one retry scores the part, from the answers already paid for.
+#[test]
+fn a_freeze_whose_rule_cannot_be_placed_leaves_the_held_out_part_unspent() {
+    let args = ["freeze", "spec.json", "--backend", "local", "--batch", "8"];
+    // The rule's name depends only on the labels and the held-out records.
+    let named = Fixture::new();
+    let rule = report(&named.run(&args))["rule_file"]
+        .as_str()
+        .map(PathBuf::from)
+        .unwrap();
+    let fixture = Fixture::new();
+    let blocked = fixture
+        .path("spec.experiment")
+        .join(rule.file_name().unwrap());
+    std::fs::create_dir_all(&blocked).unwrap();
+    let failed = fixture.run(&args);
+    assert_eq!(failed.status.code(), Some(5), "{failed:?}");
+    let stderr = String::from_utf8_lossy(&failed.stderr);
+    assert!(
+        stderr.contains(blocked.file_name().unwrap().to_str().unwrap()),
+        "{stderr}"
+    );
+    let claims = std::fs::read_dir(fixture.path("labels.frozen")).map_or(0, Iterator::count);
+    assert_eq!(claims, 0, "the failed freeze's claims are withdrawn");
+    let paid = fixture.server.count();
+
+    std::fs::remove_dir(&blocked).unwrap();
+    let scored = report(&fixture.run(&args));
+    assert_eq!(fixture.server.count(), paid, "the retry reuses the answers");
+    assert_eq!(scored["fit"]["scored_cases"], 8);
+    let saved: Value = serde_json::from_slice(&std::fs::read(&blocked).unwrap()).unwrap();
+    assert_eq!(saved, scored["fit"]["rule"]);
+    assert_spent(&fixture.run(&args), "labels.frozen");
+}
+
 #[cfg(unix)]
 #[test]
 fn an_eval_program_that_never_exits_is_stopped_at_its_time_limit() {
@@ -808,6 +845,52 @@ fn a_revised_list_asks_only_the_changed_question_and_keeps_earlier_rounds() {
     );
     assert_eq!(back["fit"], run["fit"]);
     assert_eq!(fixture.server.count(), 8);
+}
+
+#[test]
+fn steps_cut_short_inside_a_batch_keep_each_finished_record_and_move_on() {
+    let fixture = Fixture::new();
+    let extra = [("one", "Can it ship?"), ("two", "Is the order express?")];
+    fixture.spec("spec.json", &json!("audit"), &extra);
+    // A long text goes once, as the state of its own record's request, so a batch of
+    // eight records needs eight requests.
+    let path = fixture.path("records.jsonl");
+    let long = format!("{}Parcel ", "Ship it now. ".repeat(200));
+    let records = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, records.replace("Parcel ", &long)).unwrap();
+    let args = [
+        "run",
+        "spec.json",
+        "--backend",
+        "local",
+        "--batch",
+        "8",
+        "--max-requests",
+        "1",
+    ];
+    for step in 1..=2 {
+        let output = fixture.run(&args);
+        assert_eq!(output.status.code(), Some(5), "{output:?}");
+        assert_eq!(support::reported(&output), "local.request-limit");
+        assert_eq!(fixture.server.count(), step);
+        // The step's one paid request finished a record, which is saved, so the next
+        // step asks another.
+        let saved = std::fs::read_to_string(fixture.path("spec.experiment/rows.jsonl")).unwrap();
+        let answered = saved
+            .lines()
+            .filter(|line| serde_json::from_str::<Value>(line).unwrap()["status"] == "answered")
+            .count();
+        assert_eq!(answered, step, "{saved}");
+    }
+    let requests = fixture.server.requests();
+    assert_eq!(
+        requests[0].json().unwrap()["questions"]
+            .as_object()
+            .unwrap()
+            .len(),
+        5
+    );
+    assert_ne!(requests[0].json().unwrap(), requests[1].json().unwrap());
 }
 
 #[test]
