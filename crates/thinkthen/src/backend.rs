@@ -181,6 +181,7 @@ fn limits(adapter: Option<Adapter>) -> crate::Limits {
         options: NonZeroUsize::new(255),
         // Measured on Jev 1.14 for ticket 0875; see `sdlc/planning/jev-ledger.md`.
         request_tokens: (adapter == Some(Adapter::SystemOne)).then_some(260),
+        max_asks_per_record: None,
     }
 }
 
@@ -452,6 +453,65 @@ impl Backend {
             .as_ref()
             .map_or(Adapter::SystemOne, |remote| remote.adapter)
     }
+
+    /// Stable, non-secret identity of this backend route: wire adapter path,
+    /// SHA-256 digest of the normalized base URL, and resolved model.
+    pub(crate) fn service_identity(&self) -> crate::results::ServiceIdentity {
+        match &self.remote {
+            Some(remote) => service_identity_for(Some((remote.adapter, &remote.base)), &self.model),
+            None => service_identity_for(None, &self.model),
+        }
+    }
+}
+
+/// Stable service identity for a built-in backend name and model, used for
+/// older saved runs that omit `service_identity`.
+pub(crate) fn default_service_identity(
+    backend: crate::BackendName,
+    model: &str,
+) -> crate::results::ServiceIdentity {
+    let table = BackendTable::default();
+    let remote = table
+        .built_in(backend.as_str())
+        .map(|(adapter, base, _, _)| (adapter, base));
+    service_identity_for(remote, model)
+}
+
+fn service_identity_for(
+    remote: Option<(Adapter, &str)>,
+    model: &str,
+) -> crate::results::ServiceIdentity {
+    use sha2::{Digest, Sha256};
+    let (adapter_path, normalized) = match remote {
+        Some((adapter, base)) => {
+            let path = match adapter {
+                Adapter::SystemOne => "/v1/systemone",
+                Adapter::OpenAi => "/v1/decisions",
+            };
+            (path.to_owned(), normalize_base_url(base))
+        }
+        None => ("stub".to_owned(), "stub".to_owned()),
+    };
+    let address_digest = format!("sha256:{:x}", Sha256::digest(normalized.as_bytes()));
+    crate::results::ServiceIdentity {
+        adapter_path,
+        address_digest,
+        model: model.to_owned(),
+    }
+}
+
+fn normalize_base_url(base: &str) -> String {
+    let Ok(uri) = base.trim().parse::<ureq::http::Uri>() else {
+        return base.trim().trim_end_matches('/').to_owned();
+    };
+    let scheme = uri.scheme_str().unwrap_or("").to_ascii_lowercase();
+    let host = uri.host().unwrap_or("").to_ascii_lowercase();
+    let port = match (scheme.as_str(), uri.port_u16()) {
+        ("https", Some(443)) | ("http", Some(80)) | (_, None) => String::new(),
+        (_, Some(port)) => format!(":{port}"),
+    };
+    let path = uri.path().trim_end_matches('/');
+    format!("{scheme}://{host}{port}{path}")
 }
 
 /// Refuse unencrypted remote connections before credentials can be sent, and

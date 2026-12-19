@@ -97,7 +97,7 @@ stage_limit() {
         rust-tests) echo 540 ;;
         rust-long-tests) echo 300 ;;
         # Compiles the shared library when the Rust set did not run; not yet measured.
-        native-build|fixture-engine) echo 600 ;;
+        native-build|fixture-engine|swift-floor-native|swift-floor-fixtures) echo 600 ;;
         # The first compiles of an empty build folder: on the Mac under Relay's runner the
         # schema check passed its 120 seconds and clippy took 114 (ticket 0953).
         contract-schema-check|rust-clippy) echo 360 ;;
@@ -281,18 +281,40 @@ if [ "$native" = 1 ]; then
     if wants jvm; then stage jvm-gate scripts/jvm-gate; fi
     if wants csharp; then stage csharp-gate scripts/csharp-gate --source; fi
     if wants ruby; then stage ruby-gate env THINKTHEN_RUBY_SOURCE_NATIVE=1 scripts/ruby-gate; fi
-    host_rid=$(python3 scripts/native_platform.py rid)
-    mkdir -p "$source_scratch/assets/$host_rid"
-    cp "$THINKTHEN_NATIVE_LIBRARY" "$source_scratch/assets/$host_rid/"
-    # Linux builds Swift in the prepared Swift image; macOS uses the host toolchain.
-    swift_runner=
-    if [ "$(uname -s)" = Linux ]; then
-        swift_runner="scripts/linux-binding-gate --abi-binding swift --scratch $source_scratch --"
-    fi
+    # Linux builds Swift in the prepared Swift image (Ubuntu 22.04, glibc 2.35), which
+    # cannot load host binaries built against newer glibc; macOS uses the host toolchain.
     if wants swift; then
-        stage swift-gate $swift_runner \
-            env THINKTHEN_SWIFT_NATIVE_ASSETS="$source_scratch/assets" THINKTHEN_LOOPBACK="$THINKTHEN_LOOPBACK" \
-            THINKTHEN_NATIVE_FIXTURES="$THINKTHEN_NATIVE_FIXTURES" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" scripts/swift-gate
+        host_rid=$(python3 scripts/native_platform.py rid)
+        swift_runner=
+        swift_assets="$source_scratch/assets"
+        swift_loopback="$THINKTHEN_LOOPBACK"
+        swift_fixtures="$THINKTHEN_NATIVE_FIXTURES"
+        mkdir -p "$swift_assets/$host_rid"
+        if [ "$(uname -s)" = Linux ]; then
+            swift_runner="scripts/linux-binding-gate --abi-binding swift --scratch $source_scratch --"
+            floor_target=$(python3 -c 'import sys; sys.path.insert(0, "scripts"); from build_targets import floor_target; print(floor_target("."))')
+            stage swift-floor-native scripts/runtime-floor-build cargo build --offline --locked -p thinkthen-ffi -p loopback --lib --bin loopback
+            case " $failed " in
+                *" swift-floor-native "*) ;;
+                *)
+                    cp "$floor_target/debug/libthinkthen_ffi.so" "$swift_assets/$host_rid/"
+                    swift_loopback="$floor_target/debug/loopback"
+                    swift_fixtures="$source_scratch/swift-abi"
+                    stage swift-floor-fixtures env TMPDIR="$source_scratch" scripts/runtime-floor-build \
+                        scripts/native-fixtures --engine "$swift_assets/$host_rid/libthinkthen_ffi.so" --output "$swift_fixtures"
+                    ;;
+            esac
+        else
+            cp "$THINKTHEN_NATIVE_LIBRARY" "$swift_assets/$host_rid/"
+        fi
+        case " $failed " in
+            *" swift-floor-native "*|*" swift-floor-fixtures "*) ;;
+            *)
+                stage swift-gate $swift_runner \
+                    env THINKTHEN_SWIFT_NATIVE_ASSETS="$swift_assets" THINKTHEN_LOOPBACK="$swift_loopback" \
+                    THINKTHEN_NATIVE_FIXTURES="$swift_fixtures" CARGO_BUILD_JOBS="${CARGO_BUILD_JOBS:-2}" scripts/swift-gate
+                ;;
+        esac
     fi
     if wants r; then stage r-gate scripts/runtime-floor-build scripts/r-gate --source; fi
     if wants typescript; then stage typescript-gate scripts/typescript-gate; fi

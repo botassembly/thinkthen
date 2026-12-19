@@ -562,11 +562,11 @@ SET thinkthen.attempt_timeout = '30s';
 
 A setting lasts for the session and never changes a statement that is already running. `max_retries` goes from 0 to 3. The two times take PostgreSQL's units, as `'30s'` or `'2min'`, and a bare number is milliseconds. `ALTER ROLE ... SET` and `ALTER DATABASE ... SET` give a role or a database its own defaults, `SHOW thinkthen.batch` reads a setting, and `RESET` returns it to its default.
 
-SQL can't set a key or a service address. Both come only from the environment of the database process, so no query can read a key or send your records somewhere else. The `openai` service reads `OPENAI_API_KEY` from the same place.
+SQL can't set a key, a service address, or a request limit. They come only from the environment of the database process, so no query can read a key or send your records somewhere else. The `openai` service reads `OPENAI_API_KEY` from the same place. Set `THINKTHEN_SQL_MAX_REQUESTS` to an unsigned integer in the server environment to cap backend send attempts per SQL statement invocation; each statement starts with a fresh counter, and hitting the limit fails the statement with `local.request-limit` and returns zero rows.
 
 ### Who may call the functions
 
-`CREATE EXTENSION` takes the eleven functions away from `PUBLIC`, so at first only an administrator can call them. An administrator grants a role the schema, each function it calls and the tables its queries read:
+`CREATE EXTENSION` takes every function and overload away from `PUBLIC` (including `thinkthen.run` and the dynamic `thinkthen.choose` overload), so at first only an administrator can call them. An administrator grants a role the schema, each function it calls and the tables its queries read:
 
 ```sql
 CREATE ROLE app LOGIN;
@@ -578,7 +578,19 @@ ALTER ROLE app SET thinkthen.allowed_backends = 'systemone:*';
 
 The query you give a function runs as the role that calls it, so it can read only what that role can read.
 
+Because `thinkthen.choose` has both a static `choices text[]` overload and a dynamic `choices_field` / `choices_column` overload, PostgreSQL requires explicit argument types when granting execute on `thinkthen.choose` individually: `GRANT EXECUTE ON FUNCTION thinkthen.choose(text, text, text[], float8, text, jsonb, text, jsonb, name, name) TO app;` for static choices and `GRANT EXECUTE ON FUNCTION thinkthen.choose(text, text, text, text, float8, text, boolean, name, text, jsonb, name, name) TO app;` for dynamic choices. Grant `thinkthen.run` explicitly with `GRANT EXECUTE ON FUNCTION thinkthen.run(text, text, jsonb, name, name, text, bigint, boolean) TO app;`.
+
 `thinkthen.allowed_backends` says which services and models a session may choose. It lists `backend:model` pairs separated by commas, such as `'systemone:*,openai:*'`, where `*` allows any model. Only an administrator can set it. Without it, a session may use only the default service with its default model. That is `systemone`, unless the configuration file named in `THINKTHEN_SQL_CONFIG` names another, and the same holds for a service chosen through `THINKTHEN_BACKEND`. That file can also give the service's address and the name of the variable that holds its key. A session that chooses anything else gets a `usage.sql-selection` error at its next call.
+
+`thinkthen.routines_dir` is a superuser-only setting naming the absolute path to an operator-managed routines directory holding a mandatory `thinkthen.lock.json` (falling back to `THINKTHEN_SQL_ROUTINES` in the server environment when unset). The directory and files must not be world-writable and must be owned by root or the database server user. Only one operator routines directory is configured per PostgreSQL session or process setting.
+
+## Routines and dynamic choices
+
+`thinkthen.run(source_sql, routine_id [, params])` runs a lock-verified Tier 1 declarative routine under invoker security and `thinkthen.allowed_backends`, returning `("position" bigint, id jsonb, status thinkthen.status, answer jsonb, probability double precision, detail jsonb, rule jsonb, source thinkthen.source, error_code thinkthen.error_code, error_message text)`. Every row carries `source` (`(source).routine_id`, `(source).routine_hash`, `(source).model`, and `((source).service_identity).address_digest`), so incremental SQL queries can store and invalidate on exact routine, service, and model provenance without hardcoding digests. Multi-step Tier 1 routines run sequentially on the engine's kept threads with no ad-hoc threads. `thinkthen.call` always refuses `"operation": "routine"` — only `thinkthen.run` (with its own separate `GRANT EXECUTE`) runs routines. Upgrading an existing `0.3.0` installation uses `ALTER EXTENSION thinkthen UPDATE TO '0.3.1';`.
+
+`thinkthen.choose` has a dynamic overload (without `choices text[]`) accepting either `choices_field => '/candidates'` (with `field => '/text'`) or native columns via `record_column => 'note', choices_column => 'candidates'` (`text[]`, `jsonb`, `json`, or `text`), plus optional `none_of_the_above`.
+
+Nested `thinkthen.*` calls inside `source_sql` are refused with `usage.not-allowed`, while sibling `JOIN`s of separate `thinkthen.*` calls work as usual. Per-query token and dollar usage reporting is not returned in PostgreSQL table outputs in this release; track per-query usage through the command line or language SDKs until Gateway `0.4`.
 
 ## Cancel
 

@@ -46,22 +46,26 @@ static int bind_parameters(Cursor *cursor) {
 
 int source_open(Cursor *cursor) {
     Table *table = (Table *)cursor->base.pVtab;
-    static const char *const names[] = {"record_column", "id_column", "format"};
-    for (int argument = ARG_RECORD; argument <= ARG_FORMAT; ++argument) {
+    Connection *connection = table->registration->connection;
+    static const int checked_args[] = {ARG_RECORD, ARG_ID, ARG_CHOICES_COLUMN, ARG_FORMAT};
+    for (size_t i = 0; i < sizeof(checked_args) / sizeof(checked_args[0]); ++i) {
+        int argument = checked_args[i];
         sqlite3_value *value = cursor->arguments[argument];
         if (value == NULL) continue;
         const unsigned char *text = sqlite3_value_text(value);
         if (text == NULL) return cursor_error(cursor, SQLITE_NOMEM, "out of memory");
         if (memchr(text, '\0', (size_t)sqlite3_value_bytes(value)) != NULL)
-            return usage_error(cursor, "%s must not contain a zero byte", names[argument - ARG_RECORD]);
+            return usage_error(cursor, "%s must not contain a zero byte", argument_names[argument]);
     }
-    const char *sql = (const char *)sqlite3_value_text(cursor->arguments[0]);
-    int length = sqlite3_value_bytes(cursor->arguments[0]);
+    const char *sql = (const char *)sqlite3_value_text(cursor->arguments[ARG_SOURCE]);
+    int length = sqlite3_value_bytes(cursor->arguments[ARG_SOURCE]);
     if (sql == NULL) return cursor_error(cursor, SQLITE_NOMEM, "out of memory");
     if (memchr(sql, '\0', (size_t)length) != NULL)
         return usage_error(cursor, "source_sql must not contain a zero byte");
     const char *tail = NULL;
+    ++connection->source_depth;
     int result = sqlite3_prepare_v3(table->db, sql, length, 0, &cursor->source, &tail);
+    --connection->source_depth;
     if (result != SQLITE_OK) return native_failure(cursor, result);
     if (cursor->source == NULL)
         return usage_error(cursor, "source_sql must contain one SELECT statement");
@@ -70,7 +74,9 @@ int source_open(Cursor *cursor) {
     while (remaining > 0) {
         sqlite3_stmt *extra = NULL;
         const char *next = NULL;
+        ++connection->source_depth;
         result = sqlite3_prepare_v3(table->db, tail, remaining, 0, &extra, &next);
+        --connection->source_depth;
         if (result != SQLITE_OK) return native_failure(cursor, result);
         if (extra != NULL) {
             sqlite3_finalize(extra);
@@ -84,44 +90,55 @@ int source_open(Cursor *cursor) {
         return usage_error(cursor, "source_sql must be read-only, such as a SELECT");
     const char *record=cursor->arguments[ARG_RECORD] ? (const char*)sqlite3_value_text(cursor->arguments[ARG_RECORD]) : "record";
     const char *id=cursor->arguments[ARG_ID] ? (const char*)sqlite3_value_text(cursor->arguments[ARG_ID]) : "id";
-    cursor->record_column=-1;cursor->id_column=-1;
+    const char *choices_col=cursor->arguments[ARG_CHOICES_COLUMN] ? (const char*)sqlite3_value_text(cursor->arguments[ARG_CHOICES_COLUMN]) : NULL;
+    cursor->record_column=-1;cursor->id_column=-1;cursor->choices_column=-1;
     for(int n=0;n<sqlite3_column_count(cursor->source);n++) {
         const char *name=sqlite3_column_name(cursor->source,n);
         if(sqlite3_stricmp(name,record)==0)cursor->record_column=n;
         if(sqlite3_stricmp(name,id)==0)cursor->id_column=n;
+        if(choices_col && sqlite3_stricmp(name,choices_col)==0)cursor->choices_column=n;
     }
     if(cursor->record_column<0)
         return usage_error(cursor,cursor->arguments[ARG_RECORD] ? "record_column '%s' names no column of source_sql"
             : "source_sql has no column named %s; name one with record_column",record);
     if(cursor->arguments[ARG_ID] && cursor->id_column<0)
         return usage_error(cursor,"id_column '%s' names no column of source_sql",id);
-    cursor->json=cursor->arguments[ARG_FIELD]!=NULL;
+    if(choices_col) {
+        if(cursor->choices_column<0)
+            return usage_error(cursor,"choices_column '%s' names no column of source_sql",choices_col);
+        if(cursor->arguments[ARG_CHOICES] || cursor->arguments[ARG_CHOICES_FIELD] || cursor->arguments[ARG_FIELD])
+            return usage_error(cursor,"choices_column cannot be combined with choices, choices_field, or field");
+    }
+    cursor->json=cursor->arguments[ARG_FIELD]!=NULL || cursor->arguments[ARG_CHOICES_FIELD]!=NULL || choices_col!=NULL;
     if(cursor->arguments[ARG_FORMAT]) {
         const char *format=(const char*)sqlite3_value_text(cursor->arguments[ARG_FORMAT]);
         if(!strcmp(format,"json"))cursor->json=1;
         else if(strcmp(format,"text"))
             return usage_error(cursor,"format must be 'text' or 'json', not '%s'",format);
         else if(cursor->json)
-            return usage_error(cursor,"format 'text' cannot be combined with field, which reads JSON records");
+            return usage_error(cursor,"format 'text' cannot be combined with field, choices_field, or choices_column");
     }
     return bind_parameters(cursor);
 }
 
 int source_chunk(Cursor *cursor) {
     Table *table = (Table *)cursor->base.pVtab;
+    Connection *connection = table->registration->connection;
     thinkthen_sql_input records[TT_SOURCE_CHUNK_RECORDS] = {{0}};
     sqlite3_value *values[TT_SOURCE_CHUNK_RECORDS] = {0};
     size_t count = 0;
     int result = SQLITE_OK;
     int ended = 0;
     char *message = NULL;
+    ++connection->source_depth;
     while (count < TT_SOURCE_CHUNK_RECORDS) {
         if (sqlite3_is_interrupted(table->db)) { result = SQLITE_INTERRUPT; break; }
         result = sqlite3_step(cursor->source);
         if (result == SQLITE_DONE) { ended = 1; result = SQLITE_OK; break; }
         if (result != SQLITE_ROW) break;
         sqlite3_value *id = cursor->id_column<0 ? NULL : sqlite3_column_value(cursor->source,cursor->id_column);
-        result = replay_save_input(cursor,id,sqlite3_column_value(cursor->source,cursor->record_column));
+        sqlite3_value *rec_val = sqlite3_column_value(cursor->source,cursor->record_column);
+        result = replay_save_input(cursor,id,rec_val);
         if (result != SQLITE_OK) break;
         int type = sqlite3_column_type(cursor->source, cursor->record_column);
         if (type != SQLITE_TEXT) {
@@ -129,9 +146,27 @@ int source_chunk(Cursor *cursor) {
             result = SQLITE_OK;
             continue;
         }
-        values[count] = sqlite3_value_dup(sqlite3_column_value(cursor->source, cursor->record_column));
-        if (values[count] == NULL) { result = SQLITE_NOMEM; break; }
-        records[count].kind = cursor->json ? THINKTHEN_RECORD_JSON : THINKTHEN_RECORD_TEXT;
+        if (cursor->choices_column >= 0) {
+            sqlite3_reset(cursor->pack_json);
+            sqlite3_clear_bindings(cursor->pack_json);
+            result = sqlite3_bind_value(cursor->pack_json, 1, rec_val);
+            if (result == SQLITE_OK)
+                result = sqlite3_bind_value(cursor->pack_json, 2, sqlite3_column_value(cursor->source, cursor->choices_column));
+            if (result == SQLITE_OK) {
+                int step = sqlite3_step(cursor->pack_json);
+                if (step != SQLITE_ROW) { result = step == SQLITE_OK || step == SQLITE_DONE ? SQLITE_ERROR : step; break; }
+                values[count] = sqlite3_value_dup(sqlite3_column_value(cursor->pack_json, 0));
+            }
+            if (result != SQLITE_OK) break;
+            if (values[count] == NULL) { result = SQLITE_NOMEM; break; }
+            records[count].kind = THINKTHEN_RECORD_JSON;
+        } else {
+            int row_json = cursor->json ||
+                (table->registration->is_run && !cursor->arguments[ARG_FORMAT] && sqlite3_value_subtype(rec_val) == JSON_SUBTYPE);
+            values[count] = sqlite3_value_dup(rec_val);
+            if (values[count] == NULL) { result = SQLITE_NOMEM; break; }
+            records[count].kind = row_json ? THINKTHEN_RECORD_JSON : THINKTHEN_RECORD_TEXT;
+        }
         const unsigned char *text = sqlite3_value_text(values[count]);
         int length = sqlite3_value_bytes(values[count]);
         if (text == NULL) { result = SQLITE_NOMEM; break; }
@@ -140,6 +175,7 @@ int source_chunk(Cursor *cursor) {
         ++count;
         result = SQLITE_OK;
     }
+    --connection->source_depth;
     /* Preserve SQLite's diagnostic before freeing or finalizing anything. */
     if (result != SQLITE_OK && message == NULL)
         message = sqlite3_mprintf("%s",

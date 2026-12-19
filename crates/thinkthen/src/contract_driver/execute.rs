@@ -1,14 +1,28 @@
 //! One driver maps admitted questions onto the existing bounded worker engine.
+use crate::contract_request::ExecutionOptions;
 use crate::core::{
     self,
     records::{Record, RecordId},
     results::{self, AnyRow, Outcome, Row, Source},
 };
-use crate::engine::RecordEvent;
+use crate::engine::{DistinctRecord, RecordEvent};
 use crate::{Engine, Error, OffsetUnit, Question, questions};
 use std::collections::{BTreeMap, VecDeque};
-use std::num::NonZeroU64;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::{Arc, Mutex, PoisonError};
+
+fn effective_max_asks(
+    engine: &Engine,
+    question: &Question,
+    requested: Option<NonZeroUsize>,
+) -> Option<NonZeroUsize> {
+    if engine.governed {
+        let governed = core::governed_max_asks(question);
+        Some(requested.map_or(governed, |limit| limit.min(governed)))
+    } else {
+        requested
+    }
+}
 
 pub(super) fn drive(
     engine: &Engine,
@@ -16,10 +30,17 @@ pub(super) fn drive(
     name: Option<&str>,
     records: impl Iterator<Item = RecordEvent<Record>> + Send + 'static,
     offsets: OffsetUnit,
+    options: ExecutionOptions,
     mut sink: impl FnMut(Result<AnyRow, Error>),
 ) -> Result<(), Error> {
     let source = source(engine, question, name)?;
-    let context = Context { question, offsets };
+    let max_asks_per_record = effective_max_asks(engine, question, options.max_asks_per_record);
+    let context = Context {
+        question,
+        offsets,
+        distinct: options.distinct,
+        max_asks_per_record,
+    };
     macro_rules! emit {
         ($variant:ident,$q:ident) => {
             ordinary(
@@ -87,7 +108,16 @@ pub(super) fn drive(
                 &mut sink,
             )
         }
-        Question::Rank(q) => rank(engine, q, question, records, offsets, &source, &mut sink),
+        Question::Rank(q) => rank(
+            engine,
+            q,
+            question,
+            records,
+            offsets,
+            max_asks_per_record,
+            &source,
+            &mut sink,
+        ),
     }
 }
 // A stub answer depends on question content and already selected field.
@@ -105,6 +135,9 @@ pub(crate) fn source(
         question_identity: identity(question, name)?,
         backend: engine.backend().backend_name(),
         model: engine.backend().model().to_owned(),
+        service_identity: Some(engine.backend().service_identity()),
+        routine_id: None,
+        routine_hash: None,
     })
 }
 
@@ -127,6 +160,8 @@ struct Evaluated {
 struct Context<'a> {
     question: &'a Question,
     offsets: OffsetUnit,
+    distinct: Option<crate::Distinct>,
+    max_asks_per_record: Option<NonZeroUsize>,
 }
 fn ordinary<F: core::Function>(
     engine: &Engine,
@@ -136,9 +171,19 @@ fn ordinary<F: core::Function>(
     mut convert: impl FnMut(Evaluated) -> Result<Option<AnyRow>, Error>,
     sink: &mut impl FnMut(Result<AnyRow, Error>),
 ) -> Result<(), Error> {
-    let Context { question, offsets } = *context;
+    let Context {
+        question,
+        offsets,
+        distinct,
+        max_asks_per_record,
+    } = *context;
     // A kept thread reads the records, so what it needs of the question is owned.
-    let metadata = Arc::new(Mutex::new(VecDeque::new()));
+    let metadata = Arc::new(Mutex::new(VecDeque::<(
+        NonZeroU64,
+        Option<RecordId>,
+        core::Record,
+        Option<Record>,
+    )>::new()));
     let read = metadata.clone();
     let pointer = if matches!(question, Question::Annotate(_)) {
         &core::record::ROOT_POINTER
@@ -146,83 +191,125 @@ fn ordinary<F: core::Function>(
         question.field_pointer()
     }
     .clone();
+    let retain_root = question.retains_root();
     let image_admission = question
         .check_image()
         .and_then(|()| engine.backend().check_image());
     let mut ordinal = 0_u64;
     let mut failure = None;
-    let records = records.map(move |event| {
-        event.map(|record| {
-            ordinal = ordinal.saturating_add(1);
-            let prepared = match (&image_admission, record.image_evidence()) {
-                (Err(error), Some(_)) => core::Record::failed(error.clone()),
-                _ => record.prepare(&pointer),
-            };
-            read.lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .push_back((
-                    NonZeroU64::new(ordinal).unwrap_or(NonZeroU64::MIN),
-                    record.id().cloned(),
-                    prepared.clone(),
-                    Some(record),
-                ));
-            prepared
-        })
-    });
-    let result = engine.call_parallel(
-        execution,
-        records,
-        |row| {
-            let row = match row {
-                Ok(row) => row,
-                Err(error) => {
-                    failure.get_or_insert_with(|| error.clone());
-                    sink(Err(error));
-                    return;
-                }
-            };
-            let Some((position, id, record, original)) = metadata
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .pop_front()
-            else {
-                failure = Some(results::mismatch());
+    let on_row = |row: Result<core::Row, Error>| {
+        let row = match row {
+            Ok(row) => row,
+            Err(error) => {
+                failure.get_or_insert_with(|| error.clone());
+                sink(Err(error));
                 return;
-            };
-            let outcome = row.outcome().clone();
-            match convert(Evaluated {
-                position,
-                id,
-                outcome,
-                original,
-            }) {
-                Ok(Some(mut row)) => {
-                    if let Question::Annotate(q) = question {
-                        results::offsets::project_form(
-                            &mut row,
-                            |name| {
-                                let entry = q.questions().get(name)?;
-                                record
-                                    .field_at(entry.field_override().unwrap_or(q.field_pointer()))
-                                    .ok()
-                            },
-                            offsets,
-                        );
-                    } else if let Ok(text) = &record.field {
-                        results::offsets::project(&mut row, text, offsets);
-                    }
-                    sink(Ok(row));
-                }
-                Ok(None) => {}
-                Err(error) => {
-                    failure = Some(error.clone());
-                    sink(Err(error));
-                    engine.cancel.cancel();
-                }
             }
-        },
-        stub_identity(question)?,
-    );
+        };
+        let Some((position, id, record, original)) = metadata
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .pop_front()
+        else {
+            failure = Some(results::mismatch());
+            return;
+        };
+        let outcome = row.outcome().clone();
+        match convert(Evaluated {
+            position,
+            id,
+            outcome,
+            original,
+        }) {
+            Ok(Some(mut row)) => {
+                if let Question::Annotate(q) = question {
+                    results::offsets::project_form(
+                        &mut row,
+                        |name| {
+                            let entry = q.questions().get(name)?;
+                            record
+                                .field_at(entry.field_override().unwrap_or(q.field_pointer()))
+                                .ok()
+                        },
+                        offsets,
+                    );
+                } else if let Ok(text) = &record.field {
+                    results::offsets::project(&mut row, text, offsets);
+                }
+                sink(Ok(row));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                failure = Some(error.clone());
+                sink(Err(error));
+                engine.cancel.cancel();
+            }
+        }
+    };
+    let result = if let Some(mode) = distinct {
+        let owned_question = question.clone();
+        let records = records.map(move |event| {
+            event.map(|record| {
+                ordinal = ordinal.saturating_add(1);
+                let prepared = match (&image_admission, record.image_evidence()) {
+                    (Err(error), Some(_)) => core::Record::failed(error.clone()),
+                    _ if retain_root => record.prepare_with_root(&pointer),
+                    _ => record.prepare(&pointer),
+                };
+                let key = core::distinct_key(&owned_question, &prepared);
+                let retained_bytes = core::input_record_bytes(&record)
+                    .saturating_add(core::record_bytes(&prepared).saturating_mul(2));
+                read.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_back((
+                        NonZeroU64::new(ordinal).unwrap_or(NonZeroU64::MIN),
+                        record.id().cloned(),
+                        prepared.clone(),
+                        Some(record),
+                    ));
+                DistinctRecord {
+                    record: prepared,
+                    key,
+                    retained_bytes,
+                }
+            })
+        });
+        engine.call_parallel_distinct(
+            execution,
+            records,
+            on_row,
+            stub_identity(question)?,
+            max_asks_per_record,
+            mode,
+        )
+    } else {
+        let records = records.map(move |event| {
+            event.map(|record| {
+                ordinal = ordinal.saturating_add(1);
+                let prepared = match (&image_admission, record.image_evidence()) {
+                    (Err(error), Some(_)) => core::Record::failed(error.clone()),
+                    _ if retain_root => record.prepare_with_root(&pointer),
+                    _ => record.prepare(&pointer),
+                };
+                read.lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push_back((
+                        NonZeroU64::new(ordinal).unwrap_or(NonZeroU64::MIN),
+                        record.id().cloned(),
+                        prepared.clone(),
+                        Some(record),
+                    ));
+                prepared
+            })
+        });
+        engine.call_parallel(
+            execution,
+            records,
+            on_row,
+            stub_identity(question)?,
+            max_asks_per_record,
+        )
+    };
     failure.map_or(result, Err)
 }
 fn annotation(
@@ -263,12 +350,17 @@ fn annotation(
             .map(|value| AnyRow::Annotate(value.with_original(row.original)))
     }
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "internal rank driver forwards call options without extra allocation"
+)]
 fn rank(
     engine: &Engine,
     q: &questions::Rank,
     question: &Question,
     records: impl Iterator<Item = RecordEvent<Record>> + Send + 'static,
     offsets: OffsetUnit,
+    max_asks_per_record: Option<NonZeroUsize>,
     source: &Source,
     sink: &mut impl FnMut(Result<AnyRow, Error>),
 ) -> Result<(), Error> {
@@ -278,7 +370,12 @@ fn rank(
         engine,
         Arc::new(q.inner.clone()),
         records,
-        &Context { question, offsets },
+        &Context {
+            question,
+            offsets,
+            distinct: None,
+            max_asks_per_record,
+        },
         |row| {
             if let core::Outcome::Answered {
                 answer: core::Answer::Number(metric),

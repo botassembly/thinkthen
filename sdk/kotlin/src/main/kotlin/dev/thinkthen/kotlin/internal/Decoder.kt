@@ -20,7 +20,7 @@ internal class Decoder<A, D>(private val answer: (JsonElement) -> A, private val
     fun <T> read(fields: JsonObject, position: Long, item: T, inheritedId: RecordId? = null, inheritedSource: Source? = null): Row<A, T> {
         val function = FunctionName.entries.single { it.name.equals(fields.text("function"), true) }
         val id = fields["id"]?.let(RecordIdSerializer::read) ?: inheritedId
-        val source = fields["source"]?.takeUnless { it == JsonNull }?.let { fixedJson.decodeFromJsonElement(Source.serializer(), it) } ?: inheritedSource
+        val source = fields["source"]?.takeUnless { it == JsonNull }?.let { rowJson.decodeFromJsonElement(Source.serializer(), it) } ?: inheritedSource
         val encodeResultDetail: (Detail) -> JsonElement = { encodeDetail(it as D) }
         val rawDetail = fields["detail"]?.takeUnless { it == JsonNull }
         val resultDetail = rawDetail?.let(detail) as Detail?

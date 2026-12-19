@@ -7,6 +7,7 @@ from dataclasses import dataclass, field, fields, is_dataclass
 from enum import Enum
 from reprlib import repr as short_repr
 from typing import (
+    TYPE_CHECKING,
     Any,
     Generic,
     Literal,
@@ -25,6 +26,8 @@ Record: TypeAlias = (
 )
 JSONValue = Record
 Strings: TypeAlias = list[str] | tuple[str, ...]
+Distinct: TypeAlias = Literal["exact", "window"] | int
+NoneOfTheAbove: TypeAlias = str | Mapping[str, str]
 _Label = TypeVar("_Label", bound=str | Enum, default=str)
 _Label_co = TypeVar("_Label_co", bound=str | Enum, default=str, covariant=True)
 ChoiceInput: TypeAlias = list[_Label] | tuple[_Label, ...] | TypeForm[_Label]
@@ -220,11 +223,80 @@ class RowError:
 
 
 @dataclass(frozen=True, slots=True)
+class ServiceIdentity:
+    adapter_path: str
+    address_digest: str
+    model: str
+
+
+@dataclass(frozen=True, slots=True)
+class RuleMetadata:
+    main: float | None
+    sides: Mapping[str, float]
+    combined_probability: float | None
+    triggered_hard_stops: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, init=False, eq=False)
 class Source:
     question_identity: str
     backend: Backend
     model: str
     name: str | None = None
+
+    if TYPE_CHECKING:
+        _service_identity: ServiceIdentity | None = None
+        _routine_id: str | None = None
+        _routine_hash: str | None = None
+
+    def __init__(
+        self,
+        question_identity: str,
+        backend: Backend,
+        model: str,
+        name: str | None = None,
+        service_identity: ServiceIdentity | None = None,
+        routine_id: str | None = None,
+        routine_hash: str | None = None,
+    ) -> None:
+        object.__setattr__(self, "question_identity", question_identity)
+        object.__setattr__(self, "backend", backend)
+        object.__setattr__(self, "model", model)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "_service_identity", service_identity)
+        object.__setattr__(self, "_routine_id", routine_id)
+        object.__setattr__(self, "_routine_hash", routine_hash)
+
+    @property
+    def service_identity(self) -> ServiceIdentity | None:
+        return self._service_identity
+
+    @property
+    def routine_id(self) -> str | None:
+        return self._routine_id
+
+    @property
+    def routine_hash(self) -> str | None:
+        return self._routine_hash
+
+    def _key(self) -> tuple[object, ...]:
+        return (
+            self.question_identity,
+            self.backend,
+            self.model,
+            self.name,
+            self.service_identity,
+            self.routine_id,
+            self.routine_hash,
+        )
+
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, Source):
+            return NotImplemented
+        return self._key() == other._key()
+
+    def __hash__(self) -> int:
+        return hash(self._key())
 
 
 @dataclass(frozen=True, slots=True)
@@ -381,6 +453,7 @@ class _Result(Generic[A_co]):
                 "id",
                 "source",
                 "detail",
+                "rule",
             )
         )
 
@@ -410,6 +483,8 @@ class _Result(Generic[A_co]):
 def _freeze(value: object) -> object:
     if isinstance(value, _Result):
         return value._value()
+    if isinstance(value, Source):
+        return tuple(_freeze(item) for item in value._key())
     if isinstance(value, Mapping):
         return frozenset((key, _freeze(item)) for key, item in value.items())
     if isinstance(value, (tuple, list)):
@@ -424,6 +499,7 @@ class _Row(_Result[A_co]):
     position: int
     id: str | int | None
     source: Source
+    rule: RuleMetadata | None = field(kw_only=True, default=None)
     item: Any = field(kw_only=True, default=None)
 
     def __enter__(self) -> NoReturn:
@@ -595,6 +671,7 @@ __all__ = [
     "DecideOutcome",
     "DecideRow",
     "Descriptions",
+    "Distinct",
     "Failed",
     "FilterOutcome",
     "FilterRow",
@@ -608,6 +685,7 @@ __all__ = [
     "LevelDetail",
     "Name",
     "NoAnswer",
+    "NoneOfTheAbove",
     "Outcome",
     "PieceDetail",
     "RankRow",
@@ -623,8 +701,10 @@ __all__ = [
     "RelationRule",
     "RetryPolicy",
     "RowError",
+    "RuleMetadata",
     "ScoreOutcome",
     "ScoreRow",
+    "ServiceIdentity",
     "SetupError",
     "Source",
     "Span",

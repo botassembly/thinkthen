@@ -489,6 +489,16 @@ printf '%s\n' '{"id":"a1","text":"Please refund my order."}' |
 
 `thinkthen run TOOLBOX NAME FILE` runs one named entry over a file, with the same output and exit codes as the function it names. The same file loads as a toolbox in every ThinkThen library.
 
+## Routines and packs
+
+A routine is a pure declarative Tier 1 JSON definition with an explicit input disclosure contract. Installed packs never run shell commands, never redirect during download, and never override your backend address or credentials. Single-field steps bind one pointer with `"field"`, while multi-field steps list multiple pointers in step-level `"fields"` (on `"step"` or a `"steps"` entry, never inside `"question"`).
+
+Install the official 18-routine standard pack offline with `thinkthen routine add std` (extracted from the SHA-256-verified archive bundled inside the `thinkthen` binary with zero network calls; includes the four clinical data quality routines `dq/hedge-stored-definite`, `dq/unit-scale-mismatch`, `dq/diagnosis-specificity`, and gated two-step `dq/negated-stored-present`, backed by synthetic `evals/` runnable via `scripts/eval-pack.py`). To fetch a newer release or a custom pack over HTTPS, pass an explicit pinned archive with `thinkthen routine add <alias> <https-url> --sha256 <digest>`, or install from a local folder or zip with `thinkthen routine add <alias> ./local-pack`. Each installed pack is verified in memory, written into `$XDG_DATA_HOME/thinkthen/packs` (`~/.local/share/thinkthen/packs` on Linux, safe from cache cleaners) with per-file SHA-256 digests in `thinkthen.lock.json`, and approved only in your user-owned `~/.config/thinkthen/trust.json`. Project `.thinkthen/packs.json` files may list only requested pack references and revisions, never backend URLs, credentials, prices, or self-approved lockfiles.
+
+Run an installed routine by canonical `<pack>:<path>` identifier with `--text`, `--check`, `--distinct`, `--distinct-window`, `--max-requests`, `--max-asks-per-record`, `--timeout`, `--json`, and `--usage`: for example, `thinkthen run std:dq/phi-leak --text '...' --check` exits 0 for yes, 1 for no, 3 for not sure, and 6 when a record fails. Routines also read CSV, TSV, and Excel tables with `--column`, `--into`, `--details`, and `--in-place`, support `--dry-run` to preview item counts, distinct counts, worst-case asks, and a rough high cost estimate without sending any backend request, and support `--save-run <path>` on single-step routines so `thinkthen audit` and `thinkthen diff` can grade and compare routine outputs directly against labeled answers. Unqualified names such as `dq/phi-leak` run only when exactly one trusted source matches and fail closed with structured JSON listing every candidate when ambiguous; alias paths such as `std/dq/phi-leak` are refused.
+
+Discover installed routines with `thinkthen routine list [--tag <tag>] [--json]` and inspect their schema, disclosed fields, and content digest with `thinkthen routine describe <id> [--json]`. To author a new routine locally, run `thinkthen routine init <id> [--prompt-file <path>]`, verify it with `thinkthen routine verify <path-or-pack>`, run explicit local drafts directly (`thinkthen run ./dq/my-check.json sample.jsonl`) without regenerating a lockfile between edits, and lock a folder for sharing with `thinkthen routine lock <dir>`.
+
 ## Settings
 
 The command reads `THINKTHEN_API_KEY` and `THINKTHEN_BACKEND` from the environment. To choose settings yourself, add options to any call.
@@ -499,7 +509,7 @@ thinkthen decide 'Does the customer request a refund?' \
   --model '...' --batch 16
 ```
 
-The options are `--backend`, `--url`, `--model` and `--batch`. Each also has an environment variable, such as `THINKTHEN_MODEL`, and an option on the command line wins. The key is read only from the environment. Keep it out of your scripts.
+The options are `--backend`, `--url`, `--model`, `--batch` and `--timeout`. Each also has an environment variable, such as `THINKTHEN_MODEL` and `THINKTHEN_TIMEOUT`, and an option on the command line wins. `--timeout` sets the per-attempt time limit in seconds (default 120); timed-out attempts are not retried, so a timed-out request is sent once and fails cleanly rather than risking duplicate billing. The key is read only from the environment. Keep it out of your scripts.
 
 ## Usage
 

@@ -1,8 +1,10 @@
 //! What a client's general calls may do, checked once before an operation acts.
 use super::{Admitted, Kind, OPERATIONS, Operation, OperationCall, Reach};
 use crate::core::{Hint, diagnostic};
+use crate::routine::{RoutineAction, RoutineRegistry};
 use crate::{Code, Engine, Error, Language, OffsetUnit};
 use std::num::NonZeroUsize;
+use std::sync::Arc;
 
 /// What one client's calls may do: which operations they may run, whether a
 /// request may ask to start a program, whether a call may ask backends other
@@ -34,7 +36,14 @@ pub struct Allowed {
     /// ones a later version adds.
     operations: Option<Vec<&'static str>>,
     shell: bool,
+    routines: bool,
+    routine_registry: Option<Arc<RoutineRegistry>>,
     other_backends: bool,
+    allow_model_mismatch: bool,
+    /// Apply governed per-record ask caps by default and refuse attempts to raise them.
+    governed_ask_caps: bool,
+    /// Maximum distinct keys retained for stateless deduplication.
+    distinct_limits: crate::core::DistinctLimits,
     /// The most bytes a request may hold.
     request_bytes: usize,
 }
@@ -46,8 +55,13 @@ impl Default for Allowed {
     fn default() -> Self {
         Self {
             operations: None,
-            shell: true,
+            shell: false,
+            routines: false,
+            routine_registry: None,
             other_backends: true,
+            allow_model_mismatch: true,
+            governed_ask_caps: false,
+            distinct_limits: crate::core::DistinctLimits::default(),
             request_bytes: REQUEST_BYTES,
         }
     }
@@ -56,8 +70,8 @@ impl Default for Allowed {
 impl Allowed {
     /// What a host that runs other people's requests allows: only the
     /// operations that read no file a request names, write no file and start
-    /// no program, and only the backend the client was opened with, so no
-    /// fitted route.
+    /// no program, only the backend the client was opened with, no routines
+    /// until explicitly enabled, and no rule service/model mismatch overrides.
     #[must_use]
     pub fn serving() -> Self {
         Self {
@@ -72,7 +86,12 @@ impl Allowed {
                     .collect(),
             ),
             shell: false,
+            routines: false,
+            routine_registry: None,
             other_backends: false,
+            allow_model_mismatch: false,
+            governed_ask_caps: true,
+            distinct_limits: crate::core::DistinctLimits::default(),
             request_bytes: REQUEST_BYTES,
         }
     }
@@ -107,11 +126,31 @@ impl Allowed {
     }
 
     /// Whether a request may set `allow_shell` to start an experiment's eval
-    /// program. A client that forbids it refuses such a request outright.
+    /// program. Defaults to `false`; requires affirmative host consent.
     #[must_use]
     pub const fn shell(mut self, allowed: bool) -> Self {
         self.shell = allowed;
         self
+    }
+
+    /// Whether calls may run `"operation": "routine"`. Defaults to `false`
+    /// (including in [`Allowed::serving`]); requires explicit host opt-in.
+    #[must_use]
+    pub const fn routines(mut self, allowed: bool) -> Self {
+        self.routines = allowed;
+        self
+    }
+
+    /// Attach an admitted [`RoutineRegistry`] for `"operation": "routine"` calls.
+    /// Does not turn on the [`Allowed::routines`] capability by itself.
+    #[must_use]
+    pub fn routine_registry(mut self, registry: Arc<RoutineRegistry>) -> Self {
+        self.routine_registry = Some(registry);
+        self
+    }
+
+    pub(super) fn registry(&self) -> Option<&Arc<RoutineRegistry>> {
+        self.routine_registry.as_ref()
     }
 
     /// Whether a call may ask configured backends other than the client's
@@ -124,11 +163,33 @@ impl Allowed {
         self
     }
 
+    /// Whether a request may set `allow_model_mismatch` to run a fitted rule on a
+    /// different service or model than it was fitted for. Governed serving hosts forbid it.
+    #[must_use]
+    pub const fn allow_model_mismatch(mut self, allowed: bool) -> Self {
+        self.allow_model_mismatch = allowed;
+        self
+    }
+
     /// Lower or raise the most bytes a request may hold, 64 MiB unless set.
     /// A larger request is refused with `usage.question` before it is read.
     #[must_use]
     pub const fn max_request_bytes(mut self, bytes: NonZeroUsize) -> Self {
         self.request_bytes = bytes.get();
+        self
+    }
+
+    /// Set the maximum distinct keys retained by stateless deduplication (`100_000` by default).
+    #[must_use]
+    pub const fn max_distinct_keys(mut self, keys: NonZeroUsize) -> Self {
+        self.distinct_limits.max_keys = keys;
+        self
+    }
+
+    /// Set the maximum live retained bytes for stateless deduplication (`128 MiB` by default).
+    #[must_use]
+    pub const fn max_distinct_bytes(mut self, bytes: NonZeroUsize) -> Self {
+        self.distinct_limits.max_bytes = bytes;
         self
     }
 
@@ -175,6 +236,7 @@ impl Allowed {
     pub(super) fn runs(&self, operation: &Operation) -> bool {
         self.lists(operation)
             && (self.other_backends || !operation.reach.contains(&Reach::Backends))
+            && (self.routines || !operation.reach.contains(&Reach::Routines))
     }
 
     fn lists(&self, operation: &Operation) -> bool {
@@ -217,7 +279,17 @@ impl Allowed {
         if self.runs(operation) {
             return Ok(());
         }
-        if self.lists(operation) {
+        if self.lists(operation) && operation.reach.contains(&Reach::Routines) && !self.routines {
+            return Err(not_allowed(diagnostic::requirement(
+                "operation",
+                "routines capability enabled on this client",
+                operation.name,
+            )));
+        }
+        if self.lists(operation)
+            && operation.reach.contains(&Reach::Backends)
+            && !self.other_backends
+        {
             // Listed, so refused because it asks other backends, as only a route does.
             return Err(Error::hinted(Code::UsageNotAllowed, Hint::Route, None));
         }
@@ -241,17 +313,96 @@ impl Allowed {
                     "true",
                 )))
             }
+            Kind::Ask(request, _) if self.governed_ask_caps => {
+                let default_cap = crate::core::governed_max_asks(request.question());
+                if let Some(requested) = request.max_asks_per_record()
+                    && requested > default_cap
+                {
+                    return Err(not_allowed(diagnostic::requirement(
+                        "max_asks_per_record",
+                        &format!("at most {} in governed mode", default_cap.get()),
+                        &requested.get().to_string(),
+                    )));
+                }
+                Ok(())
+            }
+            Kind::Rule(_, records)
+                if records.allow_model_mismatch && !self.allow_model_mismatch =>
+            {
+                Err(not_allowed(diagnostic::requirement(
+                    "allow_model_mismatch",
+                    "false, as this host forbids rule service or model mismatch overrides",
+                    "true",
+                )))
+            }
+            Kind::Rule(_, records) if self.governed_ask_caps => {
+                let default_cap = crate::core::limits::GOVERNED_MAX_ASKS_PER_RECORD;
+                if let Some(requested) = records.max_asks_per_record
+                    && requested.get() > default_cap
+                {
+                    return Err(not_allowed(diagnostic::requirement(
+                        "max_asks_per_record",
+                        &format!("at most {default_cap} in governed mode"),
+                        &requested.get().to_string(),
+                    )));
+                }
+                Ok(())
+            }
+            Kind::Routine(action) => match action.as_ref() {
+                RoutineAction::List { .. } => Ok(()),
+                RoutineAction::Describe { id } => {
+                    let _ = crate::core::routine::validate_routine_id(id)?;
+                    if let Some(registry) = self.registry() {
+                        let _ = registry.get(id)?;
+                    } else {
+                        return Err(Error::from_contract(
+                            Code::UsageName,
+                            diagnostic::requirement(
+                                "id",
+                                "a registered routine identifier",
+                                &format!("unknown routine `{id}`"),
+                            ),
+                        ));
+                    }
+                    Ok(())
+                }
+                RoutineAction::Run {
+                    id,
+                    distinct,
+                    max_asks_per_record,
+                    ..
+                } => {
+                    let _ = crate::core::routine::validate_routine_id(id)?;
+                    let Some(registry) = self.registry() else {
+                        return Err(Error::from_contract(
+                            Code::UsageName,
+                            diagnostic::requirement(
+                                "id",
+                                "a registered routine identifier",
+                                &format!("unknown routine `{id}`"),
+                            ),
+                        ));
+                    };
+                    let routine = registry.get(id)?;
+                    let _ = routine.validate_run_controls(*distinct, *max_asks_per_record)?;
+                    Ok(())
+                }
+            },
             _ => Ok(()),
         }
     }
 
-    /// The client's engine, kept to its own backend when other backends are refused.
-    pub(super) fn engine(&self, engine: Engine) -> Engine {
-        if self.other_backends {
-            engine
-        } else {
-            engine.own_backend_only()
+    /// The client's engine, kept to its own backend when other backends are refused,
+    /// carrying governed ask caps and distinct limits.
+    pub(super) fn engine(&self, mut engine: Engine) -> Engine {
+        if !self.other_backends {
+            engine = engine.own_backend_only();
         }
+        if self.governed_ask_caps {
+            engine.governed = true;
+        }
+        engine.distinct_limits = self.distinct_limits;
+        engine
     }
 
     pub(super) fn names(&self) -> Vec<&'static str> {

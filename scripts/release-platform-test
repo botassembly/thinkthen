@@ -14,6 +14,7 @@ import tempfile
 import textwrap
 import unittest
 import urllib.error
+import zipfile
 from unittest.mock import patch
 from types import SimpleNamespace
 
@@ -752,6 +753,202 @@ class PlatformRelease(unittest.TestCase):
         self.assertEqual(steps['no-release-artifact']['if'],
                          "always() && steps.admit-release.outcome != 'success'")
         self.assertIn('skipped', steps['no-release-artifact']['run'])
+
+    def test_words_checks_text_inside_tracked_zips(self):
+        with tempfile.TemporaryDirectory(prefix='thinkthen-words-zip-') as temporary:
+            repo = Path(temporary) / 'repo'
+            (repo / 'scripts').mkdir(parents=True)
+            shutil.copy2(ROOT / 'scripts/words', repo / 'scripts/words')
+            git = lambda *args: subprocess.run(
+                ['git', '-C', str(repo), '-c', 'user.name=test', '-c', 'user.email=test@example.invalid', *args],
+                check=True, capture_output=True, text=True)
+            git('init', '-q')
+            git('add', 'scripts/words')
+
+            def run_words(*extra):
+                return subprocess.run([sys.executable, str(repo / 'scripts/words'), *extra],
+                                      cwd=repo, capture_output=True, text=True, timeout=60)
+
+            pack = repo / 'pack.zip'
+            with zipfile.ZipFile(pack, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('dq/clean.json', '{"description": "safe public text"}\n')
+                archive.writestr('assets/icon.bin', b'\x89PNG\r\n\x1a\n\x00\x00binary')
+            git('add', 'pack.zip')
+            clean = run_words()
+            self.assertEqual(clean.returncode, 0, clean.stderr)
+
+            banned = 'leg' + 'acy'
+            with zipfile.ZipFile(pack, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('dq/phi-leak.json', f'line one\nmentions {banned} history\n')
+            planted = run_words()
+            self.assertNotEqual(planted.returncode, 0, 'words accepted banned word inside tracked zip')
+            self.assertIn('pack.zip', planted.stderr)
+            self.assertIn('dq/phi-leak.json', planted.stderr)
+
+            pattern = Path(temporary) / 'private-pattern'
+            pattern.write_text(r'\bsynthetic_codename_alpha\b' + '\n', encoding='utf-8')
+            with zipfile.ZipFile(pack, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('dq/phi-leak.json', 'line one\nmentions synthetic_codename_alpha here\n')
+            self.assertEqual(run_words().returncode, 0)
+            private_hit = run_words(str(pattern))
+            self.assertNotEqual(private_hit.returncode, 0, 'words accepted private name inside tracked zip')
+            self.assertIn('pack.zip', private_hit.stderr)
+            self.assertIn('dq/phi-leak.json', private_hit.stderr)
+
+            pack.write_bytes(b'PK\x03\x04\x00corrupt-zip-bytes')
+            corrupt = run_words()
+            self.assertNotEqual(corrupt.returncode, 0, 'words accepted corrupt tracked zip')
+            self.assertIn('pack.zip', corrupt.stderr)
+
+            with zipfile.ZipFile(pack, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('dq/clean.json', 'ok\n')
+            bomb = repo / 'bomb.zip'
+            with zipfile.ZipFile(bomb, 'w', compression=zipfile.ZIP_DEFLATED) as archive:
+                archive.writestr('huge.txt', b'a' * (9 * 1024 * 1024))
+            git('add', 'bomb.zip')
+            oversized = run_words()
+            self.assertNotEqual(oversized.returncode, 0, 'words accepted oversized zip member')
+            self.assertIn('bomb.zip', oversized.stderr)
+            self.assertIn('huge.txt', oversized.stderr)
+            self.assertFalse((repo / 'huge.txt').exists())
+
+        current = subprocess.run([sys.executable, str(ROOT / 'scripts/words')],
+                                 cwd=ROOT, capture_output=True, text=True, timeout=60)
+        self.assertEqual(current.returncode, 0, current.stderr)
+
+    def test_windows_cli_routine_case_installs_runs_and_reinstalls(self):
+        cli = runpy.run_path(str(ROOT / 'scripts/windows-cli-check'))
+        cases = {name: case for name, case, _caller in cli['CASES']}
+        self.assertIn('routine', cases)
+        routine_case = cases['routine']
+        real_binary = os.environ.get('THINKTHEN_TEST_CLI')
+        with tempfile.TemporaryDirectory(prefix='thinkthen-win-cli-routine-') as temporary:
+            folder = Path(temporary) / 'routine'
+            folder.mkdir()
+            if real_binary:
+                routine_case(Path(real_binary).resolve(strict=True), folder, dict(os.environ))
+                return
+            log_path = Path(temporary) / 'calls.jsonl'
+            standin = Path(temporary) / 'thinkthen'
+            standin.write_text('#!' + sys.executable + '\n' + textwrap.dedent(f'''
+                import json, os, stat, sys, urllib.request
+                from pathlib import Path
+                args = sys.argv[1:]
+                with open({str(log_path)!r}, 'a', encoding='utf-8') as log:
+                    log.write(json.dumps(args) + '\\n')
+                profile = Path(os.environ['USERPROFILE'])
+                data = Path(os.environ['LOCALAPPDATA']) if os.name == 'nt' else profile / '.local/share'
+                pack = data / 'thinkthen/packs/std'
+                trust = profile / '.config/thinkthen/trust.json'
+                routines = ['std:dq/phi-leak', *[f'std:dq/item-{{i}}' for i in range(17)]]
+                receipt = {{
+                    'alias': 'std',
+                    'origin': 'embedded:std-0.3.1',
+                    'archive_sha256': 'sha256:' + 'a' * 64,
+                    'lockfile_sha256': 'sha256:' + 'b' * 64,
+                    'routines': routines,
+                }}
+                if args[:3] == ['routine', 'add', 'std']:
+                    if pack.exists():
+                        for cur, dirs, files in os.walk(pack):
+                            os.chmod(cur, 0o700)
+                            for d in dirs: os.chmod(Path(cur) / d, 0o700)
+                            for f in files: os.chmod(Path(cur) / f, 0o600)
+                    (pack / 'dq').mkdir(parents=True, exist_ok=True)
+                    (pack / 'dq/phi-leak.json').write_text('{{"name":"dq/phi-leak"}}', encoding='utf-8')
+                    (pack / 'thinkthen.lock.json').write_text('{{"schema_version":1}}', encoding='utf-8')
+                    trust.parent.mkdir(parents=True, exist_ok=True)
+                    trust.write_text('{{"schema_version":1}}', encoding='utf-8')
+                    os.chmod(pack / 'dq/phi-leak.json', 0o400)
+                    os.chmod(pack / 'dq', 0o500)
+                    print(json.dumps(receipt))
+                elif args[:3] == ['routine', 'verify', 'std']:
+                    print(json.dumps({{'target': 'std', 'verified': len(routines), 'routines': []}}))
+                elif args[:2] == ['run', 'std:dq/phi-leak']:
+                    url = args[args.index('--url') + 1]
+                    assert os.environ.get('THINKTHEN_API_KEY')
+                    if '--text' in args:
+                        records = [{{'id': None, 'text': args[args.index('--text') + 1]}}]
+                    else:
+                        records = [json.loads(line) for line in sys.stdin.read().splitlines() if line.strip()]
+                    for idx, rec in enumerate(records, 1):
+                        payload = json.dumps({{'questions': {{'q0': {{'instructions': 'The text is "' + rec['text'] + '".'}}}}}}).encode()
+                        req = urllib.request.Request(url, data=payload, headers={{'Content-Type': 'application/json'}})
+                        with urllib.request.urlopen(req) as resp:
+                            prob = json.loads(resp.read())['answers']['q0']['noul']
+                        row = {{
+                            'position': idx,
+                            'status': 'answered',
+                            'answer': prob >= 0.8,
+                            'probability': prob,
+                            'source': {{'routine_id': 'std:dq/phi-leak', 'routine_hash': 'sha256:' + 'c' * 64}},
+                        }}
+                        if rec.get('id') is not None:
+                            row['id'] = rec['id']
+                        print(json.dumps(row))
+                else:
+                    sys.exit('unexpected arguments: ' + repr(args))
+            '''), encoding='utf-8')
+            standin.chmod(0o755)
+            routine_case(standin, folder, dict(os.environ))
+            calls = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines()]
+            adds = [call for call in calls if call[:3] == ['routine', 'add', 'std']]
+            runs = [call for call in calls if call[:2] == ['run', 'std:dq/phi-leak']]
+            self.assertEqual(len(adds), 2, calls)
+            self.assertGreaterEqual(len(runs), 2, calls)
+
+    def test_sqlite_release_check_runs_thinkthen_run_routine(self):
+        real_extension = os.environ.get('THINKTHEN_TEST_SQLITE_EXTENSION')
+        real_sqlite = os.environ.get('THINKTHEN_TEST_SQLITE_BIN')
+        if real_extension and real_sqlite:
+            result = subprocess.run(
+                [sys.executable, str(ROOT / 'scripts/release/sql.py'), 'sqlite',
+                 real_sqlite, real_extension, str(ROOT / 'construction/stub.json')],
+                capture_output=True, text=True, timeout=120)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertIn('stub cases pass', result.stdout)
+            self.assertIn('thinkthen_run routine check passes', result.stdout)
+            return
+        sql_module = runpy.run_path(str(ROOT / 'scripts/release/sql.py'))
+        self.assertIn('sqlite_routine_check', sql_module)
+        with tempfile.TemporaryDirectory(prefix='thinkthen-sql-routine-') as temporary:
+            log_path = Path(temporary) / 'sqlite-calls.jsonl'
+            standin = Path(temporary) / 'sqlite3'
+            standin.write_text('#!' + sys.executable + '\n' + textwrap.dedent(f'''
+                import hashlib, json, os, sys
+                from pathlib import Path
+                sql = sys.stdin.read()
+                routines_dir = os.environ.get('THINKTHEN_SQL_ROUTINES')
+                assert routines_dir, 'missing THINKTHEN_SQL_ROUTINES'
+                root = Path(routines_dir)
+                assert root.is_absolute(), routines_dir
+                with open({str(log_path)!r}, 'a', encoding='utf-8') as log:
+                    log.write(json.dumps({{'dir': routines_dir, 'symlink': root.is_symlink(), 'sql': sql}}) + '\\n')
+                if root.is_symlink():
+                    print('Error: usage.not-allowed: operator routines directory must be a real directory', file=sys.stderr)
+                    sys.exit(1)
+                lock = json.loads((root / 'thinkthen.lock.json').read_text(encoding='utf-8'))
+                entry = lock['routines']['dq/phi-leak']
+                body = (root / entry['path']).read_bytes()
+                actual = 'sha256:' + hashlib.sha256(body).hexdigest()
+                if actual != entry['sha256']:
+                    print('Error: usage.not-allowed: routine failed lockfile SHA-256 verification', file=sys.stderr)
+                    sys.exit(1)
+                if 'thinkthen_decide' in sql and 'thinkthen_run' in sql:
+                    rows = [
+                        {{'id': idx, 'answer_type': 'integer', 'run_answer': idx % 2, 'decide_answer': idx % 2, 'status': 'answered',
+                          'source': json.dumps({{'routine_id': 'std:dq/phi-leak', 'routine_hash': actual}})}}
+                        for idx in range(1, 7)
+                    ]
+                    print(json.dumps(rows))
+                else:
+                    sys.exit('unexpected SQL: ' + sql)
+            '''), encoding='utf-8')
+            standin.chmod(0o755)
+            sql_module['sqlite_routine_check'](str(standin), '/fake/thinkthen_sqlite.so')
+            calls = [json.loads(line) for line in log_path.read_text(encoding='utf-8').splitlines()]
+            self.assertGreaterEqual(len(calls), 3, calls)
+            self.assertTrue(any(call['symlink'] for call in calls), calls)
 
 
 if __name__ == '__main__':

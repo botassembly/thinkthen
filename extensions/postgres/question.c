@@ -7,7 +7,8 @@
 
 /* The question arguments, as the library's question builder names them. */
 static const char *const question_arguments[] = {"question", "choices", "labels", "levels", "kinds", "rules",
-    "questions", "threshold", "low", "high", "top", "field", "yes_means", "no_means", "descriptions"};
+    "questions", "threshold", "low", "high", "top", "field", "yes_means", "no_means", "descriptions",
+    "choices_field", "none_of_the_above", "unit"};
 
 static int argument(FunctionCallInfo fcinfo, const char *name, Oid *type)
 {
@@ -57,9 +58,9 @@ static thinkthen_sql_cell cell(FunctionCallInfo fcinfo, int index, Oid type)
 }
 
 /* The library builds the question from the SQL arguments, by name, and refuses a bad one. */
-void tt_question(TtOwner *owner, FunctionCallInfo fcinfo)
+void tt_question(TtOwner *owner, FunctionCallInfo fcinfo, bool has_choices_column)
 {
-    thinkthen_sql_argument arguments[lengthof(question_arguments)];
+    thinkthen_sql_argument arguments[lengthof(question_arguments) + 2];
     size_t count = 0;
     size_t name;
     int index;
@@ -74,11 +75,24 @@ void tt_question(TtOwner *owner, FunctionCallInfo fcinfo)
             if (required) null_argument(owner, key);
             continue;
         }
+        if (has_choices_column && (!strcmp(key, "choices_field") || !strcmp(key, "field")))
+            tt_raise(THINKTHEN_CODE_USAGE_ARGUMENT,
+                "choices_column cannot be combined with choices_field or field");
         if (type == TEXTARRAYOID && array_contains_nulls(PG_GETARG_ARRAYTYPE_P(index)))
             null_argument(owner, key);
         arguments[count].name.data = key;
         arguments[count].name.len = strlen(key);
         arguments[count].value = cell(fcinfo, index, type);
+        count++;
+    }
+    if (has_choices_column) {
+        arguments[count].name.data = "field";
+        arguments[count].name.len = 5;
+        arguments[count].value = (thinkthen_sql_cell){.kind = THINKTHEN_SQL_TEXT, .text = {"/text", 5}};
+        count++;
+        arguments[count].name.data = "choices_field";
+        arguments[count].name.len = 13;
+        arguments[count].value = (thinkthen_sql_cell){.kind = THINKTHEN_SQL_TEXT, .text = {"/candidates", 11}};
         count++;
     }
     TT_BRIDGE(code = thinkthen_sql_question_from_arguments(owner->function, arguments, count, &owner->question, &owner->error));

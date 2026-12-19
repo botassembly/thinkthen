@@ -53,7 +53,7 @@ def normalize(row, backend, model):
         assert source["backend"] == backend, source
         assert source["model"] == model, source
         assert len(source["question_identity"]) == 64, source
-        remaining = {key: value for key, value in source.items() if key not in ("backend", "model", "question_identity")}
+        remaining = {key: value for key, value in source.items() if key not in ("backend", "model", "question_identity", "service_identity")}
         if remaining:
             row["source"] = remaining
     if "error" in row:

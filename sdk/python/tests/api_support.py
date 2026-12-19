@@ -29,7 +29,7 @@ def isolated_environment(
             "THINKTHEN_GATE_STRICT",
         }:
             monkeypatch.delenv(name)
-    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME"):
+    for name in ("HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
         destination = tmp_path / name.lower()
         destination.mkdir()
         monkeypatch.setenv(name, str(destination))

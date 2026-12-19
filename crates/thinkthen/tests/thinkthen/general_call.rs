@@ -927,9 +927,11 @@ fn admit_of_an_experiment_touches_no_file() {
     let request = serde_json::json!({"operation": "admit", "request": {"operation": "experiment",
         "action": "run", "spec": spec, "allow_shell": true}})
     .to_string();
-    let checked = admitted(&thinkthen::Allowed::default(), &request).unwrap();
+    let checked = admitted(&thinkthen::Allowed::default().shell(true), &request).unwrap();
     assert_eq!(checked, serde_json::json!({"operation": "experiment"}));
     assert!(!folder.exists(), "admit touched {}", folder.display());
+    let default_refused = admitted(&thinkthen::Allowed::default(), &request).unwrap_err();
+    assert_eq!(default_refused.code(), Code::UsageNotAllowed);
     let shell = admitted(&thinkthen::Allowed::default().shell(false), &request).unwrap_err();
     assert_eq!(shell.code(), Code::UsageNotAllowed);
     let serving = admitted(&thinkthen::Allowed::serving(), &request).unwrap_err();

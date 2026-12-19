@@ -180,16 +180,18 @@ fn wording_settings(question: &Question) -> Result<Settings<'_>, Error> {
             question.inner.threshold,
             BTreeSet::new(),
         ),
-        Question::Choose(question) => (
-            &question.inner.text,
-            question.inner.threshold,
-            question
-                .inner
-                .options
-                .iter()
-                .map(|option| option.label())
-                .collect(),
-        ),
+        Question::Choose(question) => {
+            let Some(options) = question.inner.static_options() else {
+                return Err(invalid(
+                    "wording comparison does not support choose with choices_field",
+                ));
+            };
+            (
+                &question.inner.text,
+                question.inner.threshold,
+                options.iter().map(|option| option.label()).collect(),
+            )
+        }
         _ => {
             return Err(invalid(
                 "wording comparison supports decide, filter and choose",

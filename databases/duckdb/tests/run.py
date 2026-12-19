@@ -1,4 +1,5 @@
 """Exercise the installed DuckDB SQL host with the canonical ABI."""
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -228,6 +229,10 @@ with Host() as host:
     assert columns['status'] == 'thinkthen_status' and columns['error_code'] == 'thinkthen_error_code'
     assert columns['detail'].startswith('STRUCT(') and columns['source'].startswith('STRUCT(')
     host.query("PREPARE reusable AS SELECT * FROM thinkthen_decide((SELECT 'evidence' AS record), $1)")
+    # Governed SQL ask cap (32 by default) refuses a 40-label tag pre-send with record.too-large.
+    labels_40 = ','.join(f"'l{i}'" for i in range(40))
+    capped = query(f"SELECT status, error_code FROM thinkthen_tag((SELECT 'evidence' AS record), 'Labels?', labels := [{labels_40}])")
+    assert len(capped) == 1 and capped[0]['status'] == 'failed' and capped[0]['error_code'] == 'record.too-large', capped
     assert len(host.query("EXECUTE reusable('Ready?')")) == 1
     host.query("2:SET thinkthen_backend='stub'")
     host.query("2:SET thinkthen_model='second-model'")
@@ -256,6 +261,135 @@ with tempfile.TemporaryDirectory(prefix='thinkthen-duckdb-config-') as scratch:
         host.query("SET thinkthen_backend = 'owned'")
         assert host.query("SELECT current_setting('thinkthen_backend') AS backend") == [{'backend': 'owned'}]
         host.failure("SET thinkthen_backend = 'unregistered'", 'usage.backend')
+# Feature: DuckDB thinkthen_run (native typed columns, item_id pass-through, bind-time snapshot),
+# dynamic thinkthen_choose (record + choices_column), and fresh per-call THINKTHEN_SQL_MAX_REQUESTS.
+with tempfile.TemporaryDirectory(prefix='thinkthen-duckdb-routines-') as scratch:
+    routines_dir = Path(scratch) / 'routines'
+    routines_dir.mkdir(mode=0o755)
+    phi_routine = {
+        'schema_version': 1,
+        'name': 'dq/phi-leak',
+        'description': 'Detect identifying patient data in text.',
+        'tags': ['dq'],
+        'input': {'text_field': '/text', 'required_fields': ['/text'], 'optional_fields': []},
+        'distinct': True,
+        'step': {
+            'question': {
+                'function': 'decide',
+                'question': 'Contains personal data?',
+                'field': '/text',
+            }
+        },
+    }
+    multi_routine = {
+        'schema_version': 1,
+        'name': 'dq/triage',
+        'description': 'Flag and classify a record.',
+        'tags': ['dq'],
+        'input': {'text_field': '/text', 'required_fields': ['/text'], 'optional_fields': []},
+        'steps': [
+            {
+                'name': 'flag',
+                'question': {
+                    'function': 'decide',
+                    'question': 'Flag this record?',
+                    'field': '/text',
+                },
+            },
+            {
+                'name': 'category',
+                'when': {'step': 'flag', 'answer': True},
+                'question': {
+                    'function': 'choose',
+                    'question': 'Which category?',
+                    'choices': ['billing', 'shipping'],
+                    'field': '/text',
+                },
+            },
+        ],
+    }
+    lock_entries = {}
+    for routine_id, rel_path, spec in (
+        ('std:dq/phi-leak', 'std/dq/phi-leak.json', phi_routine),
+        ('std:dq/triage', 'std/dq/triage.json', multi_routine),
+    ):
+        target = routines_dir / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(spec, sort_keys=True).encode('utf-8')
+        target.write_bytes(payload)
+        lock_entries[routine_id] = {'path': rel_path, 'sha256': 'sha256:' + hashlib.sha256(payload).hexdigest()}
+    (routines_dir / 'thinkthen.lock.json').write_text(json.dumps({'schema_version': 1, 'routines': lock_entries}, sort_keys=True))
+
+    with Host(environment={'THINKTHEN_SQL_ROUTINES': str(routines_dir)}) as host:
+        host.query("SET thinkthen_backend = 'stub'")
+        # Native typed scalar output + item_id pass-through + distinct := true.
+        desc = {row['column_name']: row['column_type'] for row in host.query(
+            "DESCRIBE SELECT * FROM thinkthen_run((SELECT 1 AS item_id, 'Patient Jane' AS record), 'std:dq/phi-leak', distinct_mode := true)"
+        )}
+        assert desc['item_id'] == 'INTEGER' and desc['answer'] == 'BOOLEAN' and desc['rule'].startswith('STRUCT('), desc
+        rows = host.query(
+            "SELECT item_id, answer, status, source.routine_id AS routine_id FROM "
+            "thinkthen_run((SELECT 10 AS item_id, 'Patient Jane' AS record UNION ALL SELECT 20, 'Patient Jane'), 'std:dq/phi-leak', distinct_mode := true) "
+            "ORDER BY item_id"
+        )
+        assert len(rows) == 2 and [row['item_id'] for row in rows] == ['10', '20'], rows
+        assert all(row['routine_id'] == 'std:dq/phi-leak' and row['status'] == 'answered' for row in rows), rows
+        # Multi-step routine returns native typed STRUCT in answer and detail.
+        multi_desc = {row['column_name']: row['column_type'] for row in host.query(
+            "DESCRIBE SELECT * FROM thinkthen_run((SELECT 1 AS item_id, 'Refund please' AS record), 'std:dq/triage')"
+        )}
+        assert multi_desc['answer'].startswith('STRUCT(') and 'flag BOOLEAN' in multi_desc['answer'] and 'category VARCHAR' in multi_desc['answer'], multi_desc
+        multi_rows = host.query(
+            "SELECT item_id, answer.flag AS flag, status FROM thinkthen_run((SELECT 7 AS item_id, 'Refund please' AS record), 'std:dq/triage')"
+        )
+        assert len(multi_rows) == 1 and multi_rows[0]['item_id'] == '7' and multi_rows[0]['status'] == 'answered', multi_rows
+        # Prepared statement snapshots verified routine handle at bind time: swapping routine on disk does NOT change execution or crash schema decoding.
+        host.query("PREPARE snap AS SELECT item_id, answer, status FROM thinkthen_run((SELECT 99 AS item_id, 'Patient Jane' AS record), 'std:dq/phi-leak')")
+        swapped = {
+            'schema_version': 1,
+            'name': 'dq/phi-leak',
+            'description': 'Changed to choose after prepare.',
+            'tags': ['dq'],
+            'input': {'text_field': '/text', 'required_fields': ['/text'], 'optional_fields': []},
+            'step': {'question': {'function': 'choose', 'question': 'Which?', 'choices': ['a', 'b'], 'field': '/text'}},
+        }
+        (routines_dir / 'std/dq/phi-leak.json').write_text(json.dumps(swapped))
+        snap_rows = host.query("EXECUTE snap")
+        assert len(snap_rows) == 1 and snap_rows[0]['item_id'] == '99' and snap_rows[0]['answer'] in ('true', 'false') and snap_rows[0]['status'] == 'answered', snap_rows
+        # Newly bound query sees the tamper and fails closed!
+        host.failure("SELECT * FROM thinkthen_run((SELECT 'Patient Jane' AS record), 'std:dq/phi-leak')", 'usage.not-allowed')
+        # thinkthen_call refuses operation "routine".
+        host.general_failure({'operation': 'routine', 'action': 'list'}, 'usage.not-allowed')
+        # Dynamic thinkthen_choose with native record + choices_column (VARCHAR[] and LIST(STRUCT)) and choices_field.
+        dyn = host.query(
+            "SELECT item_id, answer, status FROM thinkthen_choose(("
+            "SELECT 1 AS item_id, 'Charged twice' AS note, ['billing', 'shipping'] AS candidates "
+            "UNION ALL SELECT 2, 'Lost box', ['shipping', 'billing']"
+            "), 'Which team?', record := 'note', choices_column := 'candidates') ORDER BY item_id"
+        )
+        assert len(dyn) == 2 and all(row['status'] == 'answered' and row['answer'] in ('billing', 'shipping') for row in dyn), dyn
+        dyn_struct = host.query(
+            "SELECT item_id, answer, status FROM thinkthen_choose(("
+            "SELECT 1 AS item_id, 'Charged twice' AS note, [{'name': 'billing', 'description': 'invoices'}, {'name': 'shipping', 'description': 'delivery'}] AS candidates"
+            "), 'Which team?', record := 'note', choices_column := 'candidates')"
+        )
+        assert len(dyn_struct) == 1 and dyn_struct[0]['status'] == 'answered' and dyn_struct[0]['answer'] in ('billing', 'shipping'), dyn_struct
+        dyn_json = host.query(
+            "SELECT item_id, answer, status FROM thinkthen_choose(("
+            "SELECT 1 AS item_id, '{\"text\":\"Charged twice\",\"candidates\":[\"billing\",\"shipping\"]}'::JSON AS payload"
+            "), 'Which team?', record := 'payload', field := '/text', choices_field := '/candidates')"
+        )
+        assert len(dyn_json) == 1 and dyn_json[0]['status'] == 'answered' and dyn_json[0]['answer'] in ('billing', 'shipping'), dyn_json
+
+    # Fresh per-call THINKTHEN_SQL_MAX_REQUESTS in DuckDB.
+    case_file = Path(scratch) / 'limit-replies.json'
+    case_file.write_text(json.dumps({'replies': [{'probability': 0.9}]}))
+    with fixture(LOOPBACK, case_file) as (server, url), Host(url, {'THINKTHEN_SQL_MAX_REQUESTS': '1'}) as host:
+        host.configure({'backend': 'openai', 'batch': 1, 'retry': {'max_retries': 0}})
+        assert len(host.query("SELECT * FROM thinkthen_decide((SELECT 'one' AS record), 'Ready?')")) == 1
+        assert len(host.query("SELECT * FROM thinkthen_decide((SELECT 'two' AS record), 'Ready?')")) == 1
+        host.failure("SELECT * FROM thinkthen_decide((SELECT 'a' AS record UNION ALL SELECT 'b'), 'Ready?')", 'local.request-limit')
+
 for lifecycle in ('--cold', '--abandon'):
     result = subprocess.run([str(PACKAGE / 'sql'), str(PACKAGE / 'thinkthen.duckdb_extension'), lifecycle],
                             env=child_environment(), capture_output=True, text=True, timeout=30)

@@ -6,8 +6,11 @@ COMMENT ON TYPE thinkthen.status IS 'How a record ended: answered, unsure (answe
 CREATE TYPE thinkthen.error_code AS ENUM ('usage.threshold', 'usage.question', 'usage.name', 'usage.settings', 'usage.backend', 'usage.url', 'usage.key-missing', 'usage.batch', 'usage.pointer', 'usage.sql-policy', 'usage.sql-selection', 'usage.abi', 'usage.closed', 'usage.function', 'usage.record-kind', 'usage.offsets', 'usage.argument', 'usage.option', 'usage.column', 'usage.sheet', 'usage.output', 'usage.table', 'usage.experiment', 'usage.held-out-spent', 'usage.saved-answers', 'usage.shell', 'usage.price', 'usage.not-allowed', 'record.json', 'record.missing', 'record.too-large', 'record.invalid', 'record.empty', 'backend.transport', 'backend.status', 'backend.reply', 'local.cancelled', 'local.io', 'local.toolbox', 'local.accounting', 'local.request-limit', 'local.eval', 'internal.bug');
 COMMENT ON TYPE thinkthen.error_code IS 'The engine''s error codes, rewritten from the engine''s list when the package is built. A failed row carries one in error_code; a raised error carries one in DETAIL.';
 
-CREATE TYPE thinkthen.source AS (question_identity text, name text, backend text, model text);
-COMMENT ON TYPE thinkthen.source IS 'Which question, name, backend and model produced a row.';
+CREATE TYPE thinkthen.service_identity AS (adapter_path text, address_digest text, model text);
+COMMENT ON TYPE thinkthen.service_identity IS 'Stable service identity: wire adapter path, SHA-256 digest of the normalized base URL, and resolved model.';
+
+CREATE TYPE thinkthen.source AS (question_identity text, name text, backend text, model text, service_identity thinkthen.service_identity, routine_id text, routine_hash text);
+COMMENT ON TYPE thinkthen.source IS 'Which question, name, backend, model, service identity and optional routine provenance produced a row.';
 
 CREATE TYPE thinkthen.rule AS (source text, target text, relation text, reads text, either boolean);
 COMMENT ON TYPE thinkthen.rule IS 'A relation for relate to look for: its source and target kinds, the relation name, optional reading text, and whether either direction counts.';
@@ -35,6 +38,12 @@ RETURNS TABLE("position" bigint, id jsonb, record text, answer text, probability
 AS 'MODULE_PATHNAME', 'thinkthen_pg_choose' LANGUAGE C VOLATILE PARALLEL UNSAFE;
 REVOKE EXECUTE ON FUNCTION thinkthen.choose(text, text, text[], float8, text, jsonb, text, jsonb, name, name) FROM PUBLIC;
 COMMENT ON FUNCTION thinkthen.choose(text, text, text[], float8, text, jsonb, text, jsonb, name, name) IS 'Pick one of choices for each record of source_sql. answer is the choice, NULL when unsure or failed. Example: SELECT id, answer AS team FROM thinkthen.choose($$SELECT id, body AS record FROM tickets$$, ''Which team owns this?'', choices => ARRAY[''billing'',''shipping''])';
+
+CREATE FUNCTION thinkthen.choose(source_sql text, question text, choices_field text DEFAULT NULL, none_of_the_above text DEFAULT NULL, threshold float8 DEFAULT NULL, field text DEFAULT NULL, raise_if_failed boolean DEFAULT false, choices_column name DEFAULT NULL, name text DEFAULT NULL, params jsonb DEFAULT '[]'::jsonb, record_column name DEFAULT 'record', id_column name DEFAULT NULL)
+RETURNS TABLE("position" bigint, id jsonb, record text, answer text, probability float8, status thinkthen.status, error_code thinkthen.error_code, error_message text, error_http_status integer, source thinkthen.source, detail jsonb)
+AS 'MODULE_PATHNAME', 'thinkthen_pg_choose_dynamic' LANGUAGE C VOLATILE PARALLEL UNSAFE;
+REVOKE EXECUTE ON FUNCTION thinkthen.choose(text, text, text, text, float8, text, boolean, name, text, jsonb, name, name) FROM PUBLIC;
+COMMENT ON FUNCTION thinkthen.choose(text, text, text, text, float8, text, boolean, name, text, jsonb, name, name) IS 'Pick one per-record dynamic choice from choices_field or choices_column for each record of source_sql. answer is the choice, NULL when unsure or failed.';
 
 CREATE FUNCTION thinkthen.tag(source_sql text, question text, labels text[], threshold float8 DEFAULT NULL, field text DEFAULT NULL, descriptions jsonb DEFAULT NULL, name text DEFAULT NULL, params jsonb DEFAULT '[]'::jsonb, record_column name DEFAULT 'record', id_column name DEFAULT NULL)
 RETURNS TABLE("position" bigint, id jsonb, record text, answer text[], probability float8, status thinkthen.status, error_code thinkthen.error_code, error_message text, error_http_status integer, source thinkthen.source, detail jsonb)
@@ -88,4 +97,10 @@ CREATE FUNCTION thinkthen.call(request jsonb)
 RETURNS TABLE(result jsonb)
 AS 'MODULE_PATHNAME', 'thinkthen_pg_call' LANGUAGE C VOLATILE PARALLEL UNSAFE;
 REVOKE EXECUTE ON FUNCTION thinkthen.call(jsonb) FROM PUBLIC;
-COMMENT ON FUNCTION thinkthen.call(jsonb) IS 'Run any operation the library offers, from a request written as JSON, and give each result as JSON. It runs only operations that read no file and start no program. Example: SELECT jsonb_path_query(result, ''$.operations[*].name'') FROM thinkthen.call(''{"operation": "describe"}'')';
+COMMENT ON FUNCTION thinkthen.call(jsonb) IS 'Run any operation the library offers, from a request written as JSON, and give each result as JSON. It runs only operations that read no file and start no program, and refuses routines. Example: SELECT jsonb_path_query(result, ''$.operations[*].name'') FROM thinkthen.call(''{"operation": "describe"}'')';
+
+CREATE FUNCTION thinkthen.run(source_sql text, routine_id text, params jsonb DEFAULT '[]'::jsonb, record_column name DEFAULT 'record', id_column name DEFAULT NULL, distinct_mode text DEFAULT NULL, max_asks_per_record bigint DEFAULT NULL, raise_if_failed boolean DEFAULT false)
+RETURNS TABLE("position" bigint, id jsonb, status thinkthen.status, answer jsonb, probability double precision, detail jsonb, rule jsonb, source thinkthen.source, error_code thinkthen.error_code, error_message text)
+AS 'MODULE_PATHNAME', 'thinkthen_pg_run' LANGUAGE C VOLATILE PARALLEL UNSAFE;
+REVOKE EXECUTE ON FUNCTION thinkthen.run(text, text, jsonb, name, name, text, bigint, boolean) FROM PUBLIC;
+COMMENT ON FUNCTION thinkthen.run(text, text, jsonb, name, name, text, bigint, boolean) IS 'Run a lock-verified Tier 1 routine from thinkthen.routines_dir or THINKTHEN_SQL_ROUTINES under invoker security and thinkthen.allowed_backends.';

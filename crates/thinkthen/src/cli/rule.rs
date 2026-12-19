@@ -49,6 +49,7 @@ pub(super) fn run(
         input.check(function)?;
     }
     let engine = super::options::client(args, account)?;
-    let request = super::invocation::overrides(rule.request(&engine)?, args)?;
+    let allow_model_mismatch = args.get_flag("allow-model-mismatch");
+    let request = super::invocation::overrides(rule.request(&engine, allow_model_mismatch)?, args)?;
     super::execute::stream(input, output, &request, &engine, cancel, None, Some(&rule))
 }

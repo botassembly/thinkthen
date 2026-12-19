@@ -174,3 +174,55 @@ pub(crate) fn failed_stdout(output: &Output) {
         );
     }
 }
+
+/// Restore owner write permissions on a temporary test tree without following symlinks,
+/// so `TempDir::drop` can remove read-only installed pack folders even after a panic.
+#[allow(
+    dead_code,
+    reason = "Only tests that install read-only routine packs restore tree write bits."
+)]
+pub(crate) fn make_tree_writable(dir: &std::path::Path) {
+    let Ok(dir_meta) = std::fs::symlink_metadata(dir) else {
+        return;
+    };
+    if dir_meta.file_type().is_symlink() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let mut perms = dir_meta.permissions();
+        perms.set_readonly(false);
+        let _ = std::fs::set_permissions(dir, perms);
+    }
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            if meta.file_type().is_symlink() {
+                continue;
+            }
+            if meta.is_dir() {
+                make_tree_writable(&path);
+            } else {
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+                }
+                #[cfg(not(unix))]
+                {
+                    let mut perms = meta.permissions();
+                    perms.set_readonly(false);
+                    let _ = std::fs::set_permissions(&path, perms);
+                }
+            }
+        }
+    }
+}

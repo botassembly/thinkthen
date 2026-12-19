@@ -32,48 +32,16 @@ impl FileJob {
         cancel: &Cancel,
         run_output: Option<RunOutput>,
     ) -> Result<FileReceipt, FileError> {
-        let mut journal = None;
-        let completed_output = SavedPath::new(None);
-        let result = self.execute_retained(
-            request,
-            client,
-            cancel,
-            &mut journal,
-            &completed_output,
-            run_output,
-        );
-        if let Some(mut journal) = journal {
-            let complete = result
-                .as_ref()
-                .is_ok_and(|receipt| receipt.output.is_some());
-            if complete {
-                return result.map(|mut receipt| {
-                    receipt.recovery = Some(journal);
-                    receipt
-                });
-            } else {
-                journal.close(false, completed_output.take())?;
-                let instruction = journal.instruction();
-                if cancel.is_cancelled() {
-                    let _ = writeln!(std::io::stderr().lock(), "thinkthen: {instruction}");
-                }
-                return match result {
-                    Err(FileError::Engine(error)) => {
-                        Err(FileError::Engine(journal.retained_error(error)))
-                    }
-                    Err(FileError::Invalid(code, message)) => Err(FileError::Invalid(
-                        code,
-                        format!("{message}; {instruction}"),
-                    )),
-                    Err(error) => Err(local(format!("{error}; {instruction}"))),
-                    Ok(receipt) => {
-                        let _ = writeln!(std::io::stderr().lock(), "thinkthen: {instruction}");
-                        Ok(receipt)
-                    }
-                };
-            }
-        }
-        result
+        execute_with_journal(cancel, |journal, completed_output| {
+            self.execute_retained(
+                request,
+                client,
+                cancel,
+                journal,
+                completed_output,
+                run_output,
+            )
+        })
     }
 
     fn execute_retained(
@@ -117,23 +85,13 @@ impl FileJob {
         } else {
             None
         };
-        let output = self.destination()?;
+        let output = destination_path(&self.input, self.format, &self.output)?;
         let parent = output
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
         if matches!(self.output, FileOutput::InPlace) {
-            if fs::symlink_metadata(&self.input)
-                .map_err(local)?
-                .file_type()
-                .is_symlink()
-            {
-                return Err(invalid(
-                    Code::UsageOutput,
-                    "in-place input cannot be a symbolic link; use its real path",
-                ));
-            }
-            check_owner(&self.input)?;
+            validate_in_place_source(&self.input)?;
         } else if output.try_exists().map_err(local)? {
             return Err(invalid(
                 Code::UsageOutput,
@@ -273,43 +231,25 @@ impl FileJob {
             ));
         }
         check_cancel(cancel)?;
-        if !matches!(self.recovery, super::Recovery::Disabled) {
-            let recovery_parent = match &self.recovery {
-                super::Recovery::Path(path) => path
-                    .parent()
-                    .filter(|path| !path.as_os_str().is_empty())
-                    .unwrap_or_else(|| Path::new(".")),
-                _ => parent,
-            };
-            let retained = tempfile::NamedTempFile::new_in(recovery_parent).map_err(local)?;
-            if let Some(access) =
-                AccessList::read(&File::open(&self.input).map_err(local)?).map_err(local)?
-            {
-                access.apply(retained.path()).map_err(local)?;
-            }
-            let path = match &self.recovery {
-                super::Recovery::Path(path) => path.clone(),
-                _ => output.with_file_name(format!(
-                    ".recovery-{}",
-                    retained
-                        .path()
-                        .file_name()
-                        .unwrap_or_default()
-                        .to_string_lossy()
-                )),
-            };
-            let settings = super::recovery::settings(client)?;
-            let metadata = serde_json::json!({"source": self.input, "source_sha256": digest.iter().map(|byte| format!("{byte:02x}")).collect::<String>(), "request": request, "settings": settings, "columns": self.columns, "sheet": self.sheet, "format": match self.format { FileFormat::Csv => "csv", FileFormat::Tsv => "tsv", FileFormat::Xlsx => "xlsx" }, "answer_columns": names, "details": self.details, "output": output, "offset_unit": crate::OffsetUnit::CodePoints});
-            let mut retained =
-                super::recovery::Journal::create(retained, path, metadata, records.count as u64)?;
-            for position in 1..=records.count {
-                retained.append(&super::recovery::Frame::Occurrence {
-                    position: position as u64,
-                    source: serde_json::json!({"row": records.source_row(position)?}),
-                })?;
-            }
-            *journal = Some(retained);
-        }
+        *journal = open_journal(
+            &JournalSpec {
+                recovery: &self.recovery,
+                input: &self.input,
+                output: &output,
+                parent,
+                digest: &digest,
+                client,
+                operation_key: "request",
+                operation_value: serde_json::to_value(request).map_err(local)?,
+                columns: &self.columns,
+                sheet: self.sheet.as_deref(),
+                format: self.format,
+                answer_columns: &names,
+                details: self.details,
+            },
+            records.count,
+            |position| records.source_row(position),
+        )?;
         let mut answers = spool::Answers::new()?;
         let mut inputs = records.reader()?;
         let mut call = Driver::open_finite(
@@ -416,92 +356,19 @@ impl FileJob {
             )?;
         }
         // From here on the output is finished, so a file error must not lose it.
-        let keeper = Keeper {
+        let backup = TablePublish {
+            input: &self.input,
+            output_mode: &self.output,
+            output: &output,
+            parent,
+            snapshot: snapshot.path(),
+            permissions,
+            access: access.as_ref(),
+            digest: &digest,
             completed_output,
             cancel,
-            output: &output,
-            unchanged: if matches!(self.output, FileOutput::InPlace) {
-                "source was not replaced"
-            } else {
-                "output was not written"
-            },
-        };
-        let flushed = temporary
-            .flush()
-            .and_then(|()| temporary.as_file().sync_all());
-        if let Err(error) = flushed {
-            return Err(keeper.keep(UNPROVEN, error, temporary));
         }
-        if let Err(error) = check_cancel(cancel) {
-            return Err(keeper.keep(COMPLETED, error, temporary));
-        }
-        let backup = if matches!(self.output, FileOutput::InPlace) {
-            let mut backup = match self.backup(snapshot.path(), access.as_ref(), cancel) {
-                Ok(backup) => backup,
-                Err(error) => return Err(keeper.keep(COMPLETED, error, temporary)),
-            };
-            if let Err(error) = check_cancel(cancel) {
-                return Err(keeper.keep(COMPLETED, error, temporary));
-            }
-            if let Err(error) = temporary.as_file().set_permissions(permissions.clone()) {
-                return Err(keeper.keep(COMPLETED, error, temporary));
-            }
-            // Backup creation can be slow. Inspect the live source after it,
-            // immediately before replacing the directory entry.
-            let conflict = check_owner(&self.input).and_then(|()| {
-                if hash(&self.input, cancel)? == digest {
-                    Ok(())
-                } else {
-                    Err(local("input changed during the operation"))
-                }
-            });
-            if let Err(error) = check_cancel(cancel) {
-                return Err(keeper.keep(COMPLETED, error, temporary));
-            }
-            if let Err(error) = conflict {
-                return Err(keeper.keep(COMPLETED, error, temporary));
-            }
-            let unlocked = match unlock_source(&self.input, &permissions) {
-                Ok(unlocked) => unlocked,
-                Err(error) => return Err(keeper.keep(COMPLETED, error, temporary)),
-            };
-            let replaced = backup.replace(temporary, &output, |error| {
-                keeper.keep(COMPLETED, error.error, error.file)
-            });
-            let file = match replaced {
-                Ok(file) => file,
-                Err(error) if unlocked => {
-                    return Err(match fs::set_permissions(&self.input, permissions) {
-                        Ok(()) => error,
-                        Err(flag) => local(format!(
-                            "{error}; the source's read-only flag was not restored: {flag}"
-                        )),
-                    });
-                }
-                Err(error) => return Err(error),
-            };
-            completed_output.set(Some(output.clone()));
-            finish_swap(&file, unlocked.then_some(permissions), parent, &backup.path)?;
-            Some(backup.path.clone())
-        } else {
-            let published = temporary
-                .persist_noclobber(&output)
-                .map_err(|error| keeper.keep(COMPLETED, error.error, error.file))?;
-            completed_output.set(Some(output.clone()));
-            published.sync_all().map_err(|error| {
-                local(format!(
-                    "output was published at {}, but final file sync failed: {error}",
-                    output.display()
-                ))
-            })?;
-            sync_directory(parent).map_err(|error| {
-                local(format!(
-                    "output was published at {}, but final directory sync failed: {error}",
-                    output.display()
-                ))
-            })?;
-            None
-        };
+        .publish(temporary)?;
         receipt.output = Some(output);
         receipt.backup = backup;
         Ok(receipt)
@@ -536,84 +403,6 @@ impl FileJob {
         } else {
             b','
         }
-    }
-
-    fn destination(&self) -> Result<PathBuf, FileError> {
-        let path = match &self.output {
-            FileOutput::InPlace => self.input.clone(),
-            FileOutput::NewFile(Some(path)) => path.clone(),
-            FileOutput::NewFile(None) => sibling(&self.input, "thinkthen")?,
-        };
-        let expected = match self.format {
-            FileFormat::Csv => "csv",
-            FileFormat::Tsv => "tsv",
-            FileFormat::Xlsx => "xlsx",
-        };
-        if !path
-            .extension()
-            .and_then(|s| s.to_str())
-            .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
-        {
-            return Err(invalid(
-                Code::UsageOutput,
-                &format!(
-                    "output must have a .{expected} extension to preserve the selected format"
-                ),
-            ));
-        }
-        if !matches!(self.output, FileOutput::InPlace)
-            && path.try_exists().map_err(local)?
-            && fs::canonicalize(&path).map_err(local)?
-                == fs::canonicalize(&self.input).map_err(local)?
-        {
-            return Err(invalid(
-                Code::UsageOutput,
-                "output names the input; use --in-place to retain a backup first",
-            ));
-        }
-        Ok(path)
-    }
-
-    fn backup(
-        &self,
-        snapshot: &Path,
-        access: Option<&AccessList>,
-        cancel: &Cancel,
-    ) -> Result<crate::files::cleanup::Backup, FileError> {
-        for number in 1usize.. {
-            check_cancel(cancel)?;
-            let suffix = if number == 1 {
-                "backup".to_owned()
-            } else {
-                format!("backup-{number}")
-            };
-            let path = sibling(&self.input, &suffix)?;
-            let parent = path
-                .parent()
-                .filter(|p| !p.as_os_str().is_empty())
-                .unwrap_or(Path::new("."));
-            let mut temporary_paths = crate::files::cleanup::TemporaryPaths::default();
-            let mut temporary = temporary_paths.temporary(Some(parent)).map_err(local)?;
-            if let Some(access) = access {
-                access.apply(temporary.path()).map_err(local)?;
-            }
-            copy(
-                &mut File::open(snapshot).map_err(local)?,
-                &mut temporary,
-                cancel,
-            )?;
-            temporary.as_file().sync_all().map_err(local)?;
-            check_cancel(cancel)?;
-            match crate::files::cleanup::Backup::publish(temporary, path.clone(), cancel) {
-                Ok(backup) => {
-                    sync_directory(parent)?;
-                    return Ok(backup);
-                }
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => return Err(local(error)),
-            }
-        }
-        Err(FileError::Local("no unused backup name remains".into()))
     }
 
     fn write_delimited(
@@ -657,23 +446,396 @@ impl FileJob {
 
 impl FileJob {
     fn file_outcome(&self, value: &Value, failure: &mut Option<Error>) -> Vec<Cell> {
-        let cells = cells::outcome(value, self.details);
-        if self.format == FileFormat::Xlsx
-            && let Some(error) = cells.iter().find_map(|cell| check_cell(cell).err())
-        {
-            let error = Error::new(ErrorKind::Io, error.to_string());
-            failure.get_or_insert_with(|| error.clone());
-            return cells::outcome(
-                &serde_json::json!({"status":"failed", "error": error}),
-                self.details,
-            );
-        }
-        cells
+        file_outcome_cells(self.format, self.details, value, failure)
     }
 }
 
+pub(super) struct JournalSpec<'a> {
+    pub(super) recovery: &'a super::Recovery,
+    pub(super) input: &'a Path,
+    pub(super) output: &'a Path,
+    pub(super) parent: &'a Path,
+    pub(super) digest: &'a [u8],
+    pub(super) client: &'a Engine,
+    pub(super) operation_key: &'static str,
+    pub(super) operation_value: Value,
+    pub(super) columns: &'a [String],
+    pub(super) sheet: Option<&'a str>,
+    pub(super) format: FileFormat,
+    pub(super) answer_columns: &'a [String],
+    pub(super) details: bool,
+}
+
+pub(super) fn execute_with_journal(
+    cancel: &Cancel,
+    run: impl FnOnce(
+        &mut Option<super::recovery::Journal>,
+        &SavedPath<Option<PathBuf>>,
+    ) -> Result<FileReceipt, FileError>,
+) -> Result<FileReceipt, FileError> {
+    let mut journal = None;
+    let completed_output = SavedPath::new(None);
+    let result = run(&mut journal, &completed_output);
+    if let Some(mut journal) = journal {
+        let complete = result
+            .as_ref()
+            .is_ok_and(|receipt| receipt.output.is_some());
+        if complete {
+            return result.map(|mut receipt| {
+                receipt.recovery = Some(journal);
+                receipt
+            });
+        } else {
+            journal.close(false, completed_output.take())?;
+            let instruction = journal.instruction();
+            if cancel.is_cancelled() {
+                let _ = writeln!(std::io::stderr().lock(), "thinkthen: {instruction}");
+            }
+            return match result {
+                Err(FileError::Engine(error)) => {
+                    Err(FileError::Engine(journal.retained_error(error)))
+                }
+                Err(FileError::Invalid(code, message)) => Err(FileError::Invalid(
+                    code,
+                    format!("{message}; {instruction}"),
+                )),
+                Err(error) => Err(local(format!("{error}; {instruction}"))),
+                Ok(receipt) => {
+                    let _ = writeln!(std::io::stderr().lock(), "thinkthen: {instruction}");
+                    Ok(receipt)
+                }
+            };
+        }
+    }
+    result
+}
+
+pub(super) fn open_journal(
+    spec: &JournalSpec<'_>,
+    admitted: usize,
+    mut source_row: impl FnMut(usize) -> Result<usize, FileError>,
+) -> Result<Option<super::recovery::Journal>, FileError> {
+    if matches!(spec.recovery, super::Recovery::Disabled) {
+        return Ok(None);
+    }
+    let recovery_parent = match spec.recovery {
+        super::Recovery::Path(path) => path
+            .parent()
+            .filter(|path| !path.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new(".")),
+        _ => spec.parent,
+    };
+    let retained = tempfile::NamedTempFile::new_in(recovery_parent).map_err(local)?;
+    if let Some(access) =
+        AccessList::read(&File::open(spec.input).map_err(local)?).map_err(local)?
+    {
+        access.apply(retained.path()).map_err(local)?;
+    }
+    let path = match spec.recovery {
+        super::Recovery::Path(path) => path.clone(),
+        _ => spec.output.with_file_name(format!(
+            ".recovery-{}",
+            retained
+                .path()
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+        )),
+    };
+    let settings = super::recovery::settings(spec.client)?;
+    let mut metadata = Map::new();
+    metadata.insert(
+        "source".into(),
+        serde_json::to_value(spec.input).map_err(local)?,
+    );
+    metadata.insert(
+        "source_sha256".into(),
+        Value::String(
+            spec.digest
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect(),
+        ),
+    );
+    metadata.insert(spec.operation_key.into(), spec.operation_value.clone());
+    metadata.insert("settings".into(), settings);
+    metadata.insert(
+        "columns".into(),
+        serde_json::to_value(spec.columns).map_err(local)?,
+    );
+    metadata.insert(
+        "sheet".into(),
+        serde_json::to_value(spec.sheet).map_err(local)?,
+    );
+    metadata.insert(
+        "format".into(),
+        Value::String(
+            match spec.format {
+                FileFormat::Csv => "csv",
+                FileFormat::Tsv => "tsv",
+                FileFormat::Xlsx => "xlsx",
+            }
+            .to_owned(),
+        ),
+    );
+    metadata.insert(
+        "answer_columns".into(),
+        serde_json::to_value(spec.answer_columns).map_err(local)?,
+    );
+    metadata.insert("details".into(), Value::Bool(spec.details));
+    metadata.insert(
+        "output".into(),
+        serde_json::to_value(spec.output).map_err(local)?,
+    );
+    metadata.insert(
+        "offset_unit".into(),
+        serde_json::to_value(crate::OffsetUnit::CodePoints).map_err(local)?,
+    );
+    let mut retained =
+        super::recovery::Journal::create(retained, path, Value::Object(metadata), admitted as u64)?;
+    for position in 1..=admitted {
+        retained.append(&super::recovery::Frame::Occurrence {
+            position: position as u64,
+            source: serde_json::json!({"row": source_row(position)?}),
+        })?;
+    }
+    Ok(Some(retained))
+}
+
+pub(super) fn destination_path(
+    input: &Path,
+    format: FileFormat,
+    output: &FileOutput,
+) -> Result<PathBuf, FileError> {
+    let path = match output {
+        FileOutput::InPlace => input.to_path_buf(),
+        FileOutput::NewFile(Some(path)) => path.clone(),
+        FileOutput::NewFile(None) => sibling(input, "thinkthen")?,
+    };
+    let expected = match format {
+        FileFormat::Csv => "csv",
+        FileFormat::Tsv => "tsv",
+        FileFormat::Xlsx => "xlsx",
+    };
+    if !path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|extension| extension.eq_ignore_ascii_case(expected))
+    {
+        return Err(invalid(
+            Code::UsageOutput,
+            &format!("output must have a .{expected} extension to preserve the selected format"),
+        ));
+    }
+    if !matches!(output, FileOutput::InPlace)
+        && path.try_exists().map_err(local)?
+        && fs::canonicalize(&path).map_err(local)? == fs::canonicalize(input).map_err(local)?
+    {
+        return Err(invalid(
+            Code::UsageOutput,
+            "output names the input; use --in-place to retain a backup first",
+        ));
+    }
+    Ok(path)
+}
+
+pub(super) fn validate_in_place_source(input: &Path) -> Result<(), FileError> {
+    if fs::symlink_metadata(input)
+        .map_err(local)?
+        .file_type()
+        .is_symlink()
+    {
+        return Err(invalid(
+            Code::UsageOutput,
+            "in-place input cannot be a symbolic link; use its real path",
+        ));
+    }
+    check_owner(input)
+}
+
+fn create_backup(
+    input: &Path,
+    snapshot: &Path,
+    access: Option<&AccessList>,
+    cancel: &Cancel,
+) -> Result<crate::files::cleanup::Backup, FileError> {
+    for number in 1usize.. {
+        check_cancel(cancel)?;
+        let suffix = if number == 1 {
+            "backup".to_owned()
+        } else {
+            format!("backup-{number}")
+        };
+        let path = sibling(input, &suffix)?;
+        let parent = path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(Path::new("."));
+        let mut temporary_paths = crate::files::cleanup::TemporaryPaths::default();
+        let mut temporary = temporary_paths.temporary(Some(parent)).map_err(local)?;
+        if let Some(access) = access {
+            access.apply(temporary.path()).map_err(local)?;
+        }
+        copy(
+            &mut File::open(snapshot).map_err(local)?,
+            &mut temporary,
+            cancel,
+        )?;
+        temporary.as_file().sync_all().map_err(local)?;
+        check_cancel(cancel)?;
+        match crate::files::cleanup::Backup::publish(temporary, path.clone(), cancel) {
+            Ok(backup) => {
+                sync_directory(parent)?;
+                return Ok(backup);
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(local(error)),
+        }
+    }
+    Err(FileError::Local("no unused backup name remains".into()))
+}
+
+/// Safe atomic publication for both `FileJob` and routine table runs: flushes,
+/// verifies cancellation and mid-run source integrity, creates non-clobbering
+/// backups for `--in-place`, and retains completed output through `Keeper` on error.
+pub(super) struct TablePublish<'a> {
+    pub(super) input: &'a Path,
+    pub(super) output_mode: &'a FileOutput,
+    pub(super) output: &'a Path,
+    pub(super) parent: &'a Path,
+    pub(super) snapshot: &'a Path,
+    pub(super) permissions: fs::Permissions,
+    pub(super) access: Option<&'a AccessList>,
+    pub(super) digest: &'a [u8],
+    pub(super) completed_output: &'a SavedPath<Option<PathBuf>>,
+    pub(super) cancel: &'a Cancel,
+}
+
+impl TablePublish<'_> {
+    pub(super) fn publish(
+        self,
+        mut temporary: NamedTempFile,
+    ) -> Result<Option<PathBuf>, FileError> {
+        let keeper = Keeper {
+            completed_output: self.completed_output,
+            cancel: self.cancel,
+            output: self.output,
+            unchanged: if matches!(self.output_mode, FileOutput::InPlace) {
+                "source was not replaced"
+            } else {
+                "output was not written"
+            },
+        };
+        let flushed = temporary
+            .flush()
+            .and_then(|()| temporary.as_file().sync_all());
+        if let Err(error) = flushed {
+            return Err(keeper.keep(UNPROVEN, error, temporary));
+        }
+        if let Err(error) = check_cancel(self.cancel) {
+            return Err(keeper.keep(COMPLETED, error, temporary));
+        }
+        if matches!(self.output_mode, FileOutput::InPlace) {
+            let mut backup =
+                match create_backup(self.input, self.snapshot, self.access, self.cancel) {
+                    Ok(backup) => backup,
+                    Err(error) => return Err(keeper.keep(COMPLETED, error, temporary)),
+                };
+            if let Err(error) = check_cancel(self.cancel) {
+                return Err(keeper.keep(COMPLETED, error, temporary));
+            }
+            if let Err(error) = temporary
+                .as_file()
+                .set_permissions(self.permissions.clone())
+            {
+                return Err(keeper.keep(COMPLETED, error, temporary));
+            }
+            // Backup creation can be slow. Inspect the live source after it,
+            // immediately before replacing the directory entry.
+            let conflict = check_owner(self.input).and_then(|()| {
+                if hash(self.input, self.cancel)? == self.digest {
+                    Ok(())
+                } else {
+                    Err(local("input changed during the operation"))
+                }
+            });
+            if let Err(error) = check_cancel(self.cancel) {
+                return Err(keeper.keep(COMPLETED, error, temporary));
+            }
+            if let Err(error) = conflict {
+                return Err(keeper.keep(COMPLETED, error, temporary));
+            }
+            let unlocked = match unlock_source(self.input, &self.permissions) {
+                Ok(unlocked) => unlocked,
+                Err(error) => return Err(keeper.keep(COMPLETED, error, temporary)),
+            };
+            let replaced = backup.replace(temporary, self.output, |error| {
+                keeper.keep(COMPLETED, error.error, error.file)
+            });
+            let file = match replaced {
+                Ok(file) => file,
+                Err(error) if unlocked => {
+                    return Err(match fs::set_permissions(self.input, self.permissions) {
+                        Ok(()) => error,
+                        Err(flag) => local(format!(
+                            "{error}; the source's read-only flag was not restored: {flag}"
+                        )),
+                    });
+                }
+                Err(error) => return Err(error),
+            };
+            self.completed_output.set(Some(self.output.to_path_buf()));
+            finish_swap(
+                &file,
+                unlocked.then_some(self.permissions),
+                self.parent,
+                &backup.path,
+            )?;
+            Ok(Some(backup.path.clone()))
+        } else {
+            let published = temporary
+                .persist_noclobber(self.output)
+                .map_err(|error| keeper.keep(COMPLETED, error.error, error.file))?;
+            self.completed_output.set(Some(self.output.to_path_buf()));
+            published.sync_all().map_err(|error| {
+                local(format!(
+                    "output was published at {}, but final file sync failed: {error}",
+                    self.output.display()
+                ))
+            })?;
+            sync_directory(self.parent).map_err(|error| {
+                local(format!(
+                    "output was published at {}, but final directory sync failed: {error}",
+                    self.output.display()
+                ))
+            })?;
+            Ok(None)
+        }
+    }
+}
+
+pub(super) fn file_outcome_cells(
+    format: FileFormat,
+    details: bool,
+    value: &Value,
+    failure: &mut Option<Error>,
+) -> Vec<Cell> {
+    let cells = cells::outcome(value, details);
+    if format == FileFormat::Xlsx
+        && let Some(error) = cells.iter().find_map(|cell| check_cell(cell).err())
+    {
+        let error = Error::new(ErrorKind::Io, error.to_string());
+        failure.get_or_insert_with(|| error.clone());
+        return cells::outcome(
+            &serde_json::json!({"status":"failed", "error": error}),
+            details,
+        );
+    }
+    cells
+}
+
 /// Keep the first failed rows by source row number.
-fn name_failure(failures: &mut Vec<(usize, Error)>, row: usize, error: Error) {
+pub(super) fn name_failure(failures: &mut Vec<(usize, Error)>, row: usize, error: Error) {
     let at = failures.partition_point(|(named, _)| *named < row);
     if at < NAMED_FAILURES {
         failures.insert(at, (row, error));
@@ -910,7 +1072,7 @@ fn sync_directory(_path: &Path) -> Result<(), FileError> {
     Ok(())
 }
 
-fn hash(path: &Path, cancel: &Cancel) -> Result<Vec<u8>, FileError> {
+pub(super) fn hash(path: &Path, cancel: &Cancel) -> Result<Vec<u8>, FileError> {
     let mut file = File::open(path).map_err(local)?;
     let mut hash = Sha256::new();
     let mut buffer = [0; 65_536];
@@ -927,7 +1089,7 @@ fn hash(path: &Path, cancel: &Cancel) -> Result<Vec<u8>, FileError> {
 fn check_cell(cell: &Cell) -> Result<(), FileError> {
     check_text(&cell.text())
 }
-fn check_text(text: &str) -> Result<(), FileError> {
+pub(super) fn check_text(text: &str) -> Result<(), FileError> {
     if text.encode_utf16().count() > xlsx::MAX_TEXT_UNITS {
         return Err(invalid(
             Code::UsageOutput,

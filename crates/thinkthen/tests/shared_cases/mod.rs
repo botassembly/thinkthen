@@ -35,7 +35,7 @@ pub(crate) fn read(path: &Path) -> Value {
 }
 fn semantic(value: &mut Value) {
     if let Some(source) = value.get_mut("source").and_then(Value::as_object_mut) {
-        for field in ["backend", "model", "question_identity"] {
+        for field in ["backend", "model", "question_identity", "service_identity"] {
             source.remove(field);
         }
         if source.is_empty() {

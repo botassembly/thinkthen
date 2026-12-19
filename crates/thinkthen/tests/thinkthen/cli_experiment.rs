@@ -718,13 +718,15 @@ fn a_timed_wait_returns_while_the_eval_program_runs() {
         .api_key(thinkthen::Key::new("synthetic-local").unwrap())
         .model("parcel-model-1")
         .engine(|_| None);
-    let mut call = thinkthen::call(
-        &request.to_string(),
-        || engine,
-        thinkthen::Language::Rust,
-        thinkthen::OffsetUnit::Utf8,
-    )
-    .unwrap();
+    let mut call = thinkthen::Allowed::default()
+        .shell(true)
+        .call(
+            &request.to_string(),
+            || engine,
+            thinkthen::Language::Rust,
+            thinkthen::OffsetUnit::Utf8,
+        )
+        .unwrap();
     let limit = Duration::from_millis(50);
     let mut longest = Duration::ZERO;
     let mut held = 0;
@@ -1113,7 +1115,9 @@ fn overlapping_freezes_leave_the_winning_reports_rule_to_deploy() {
 fn negligible_weights_use_a_cutoff_the_spec_can_raise() {
     let fixture = Fixture::new();
     let run = report(&fixture.run(&["run", "spec.json", "--backend", "local", "--batch", "8"]));
-    let checked = run["fit"]["rule"]["weights"]["checked"].as_f64().unwrap();
+    let checked = run["fit"]["standardized_weights"]["checked"]
+        .as_f64()
+        .unwrap();
     assert_eq!(run["fit"]["negligible_weight"], json!(["colour", "ready"]));
     // A cutoff above the planted question's weight flags it too, though not zero.
     let mut spec: Value =

@@ -27,6 +27,7 @@ from ._types import (
     ChoiceInput,
     Descriptions,
     JSONValue,
+    NoneOfTheAbove,
     RelationRule,
     Strings,
     Threshold,
@@ -134,6 +135,8 @@ def definition(
                     ]
                 except (TypeError, ValueError):
                     reject("usage.question")
+        elif name == "none_of_the_above" and isinstance(value, Mapping):
+            value = dict(value)
         if name == "threshold":
             bounds = value if isinstance(value, tuple) else (value,)
             if any(isinstance(b, float) and not math.isfinite(b) for b in bounds):
@@ -235,16 +238,35 @@ class ChooseQuestion(_LabelQuestion[_Label]):
         descriptions: Descriptions[_Label] | None = None,
     ) -> None: ...
 
+    @overload
+    def __init__(
+        self: ChooseQuestion[str],
+        question: str,
+        *,
+        choices_field: str,
+        none_of_the_above: NoneOfTheAbove | None = None,
+        threshold: float | None = None,
+        field: str | None = None,
+    ) -> None: ...
+
     def __init__(
         self,
         question: str,
         *,
-        choices: ChoiceInput[_Label],
+        choices: ChoiceInput[_Label] | None = None,
+        choices_field: str | None = None,
+        none_of_the_above: NoneOfTheAbove | None = None,
         threshold: float | None = None,
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
     ) -> None:
-        object.__setattr__(self, "_members", choice_members(choices, "choices"))
+        object.__setattr__(
+            self,
+            "_members",
+            choice_members(choices, "choices")
+            if choices is not None
+            else MappingProxyType({}),
+        )
         object.__setattr__(
             self,
             "_definition",
@@ -252,6 +274,8 @@ class ChooseQuestion(_LabelQuestion[_Label]):
                 "choose",
                 question,
                 choices=choices,
+                choices_field=choices_field,
+                none_of_the_above=none_of_the_above,
                 threshold=threshold,
                 field=field,
                 descriptions=descriptions,

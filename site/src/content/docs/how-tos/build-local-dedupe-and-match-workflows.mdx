@@ -1,0 +1,275 @@
+---
+title: Build local dedupe, match and pinpoint workflows
+sidebar:
+  label: Build local dedupe and match workflows
+description: Combine ordinary local code with ThinkThen routines, dynamic choose and sentence-level find to deduplicate columns, match against large catalogs, and pinpoint passages in long documents.
+goal: The reader builds three local multi-step workflows—column deduplication, catalog matching, and long-document sentence pinpointing—on top of ThinkThen primitives and Tier 1 routines.
+reader: A developer or data engineer building entity resolution, catalog matching or long-document extraction pipelines locally
+kind: how-to
+verified: 2026-12-16
+---
+
+Shared routine packs are strictly declarative so they can run safely anywhere with zero remote code execution. When a job needs local blocking, graph clustering, candidate retrieval or lookup tables, keep that orchestration in your own Python or Bash code and call ThinkThen primitives and Tier 1 routines for the judgment steps.
+
+This guide gives three complete local recipes: deduplicating a messy column, matching messy text to a large catalog, and triaging and pinpointing sentences inside long documents.
+
+## 1. Deduplicate a messy column (`dedupe`)
+
+Never ask a model about every possible pair in a column: *n* names produce *n*(*n* - 1)/2 pairs. Instead, collapse exact duplicates first, block locally so only plausible pairs are judged, run batched `decide` with context fields, and refuse unsafe transitive merges when a triangle conflicts.
+
+```python
+from collections import defaultdict
+import re
+import thinkthen as tt
+
+
+def norm(text: str) -> str:
+    return re.sub(r"\s+", " ", text.strip().lower())
+
+
+def trigrams(text: str) -> set[str]:
+    clean = re.sub(r"[^a-z0-9 ]", "", norm(text))
+    padded = f"  {clean}  "
+    return {padded[i : i + 3] for i in range(len(padded) - 2)}
+
+
+entries = [
+    {"id": "1", "name": "Northwind Trading Co.", "city": "Cleveland"},
+    {"id": "2", "name": "Northwind Trading Company", "city": "Cleveland"},
+    {"id": "3", "name": "Northwind Logistics LLC", "city": "Cleveland"},
+    {"id": "4", "name": "Northwind Trading Co.", "city": "Cleveland"},
+]
+
+# Step 1: collapse exact normalized duplicates at zero model cost
+by_exact: dict[tuple[str, str], list[dict]] = defaultdict(list)
+for item in entries:
+    by_exact[(norm(item["name"]), norm(item["city"]))].append(item)
+unique = [group[0] for group in by_exact.values()]
+
+# Step 2: local blocking by shared character trigrams
+grams = {u["id"]: trigrams(u["name"]) for u in unique}
+pairs = []
+for i, left in enumerate(unique):
+    for right in unique[i + 1 :]:
+        overlap = len(grams[left["id"]] & grams[right["id"]])
+        union = len(grams[left["id"]] | grams[right["id"]])
+        if union and (overlap / union) >= 0.35:
+            pairs.append(
+                {
+                    "id": f"{left['id']}:{right['id']}",
+                    "left": left["id"],
+                    "right": right["id"],
+                    "pair": (
+                        f"A: {left['name']} ({left['city']})\n"
+                        f"B: {right['name']} ({right['city']})"
+                    ),
+                }
+            )
+
+# Step 3: batched decide with two bars and stateless window distinct
+verdicts: dict[tuple[str, str], str] = {}
+with tt.decide_stream(
+    "Do A and B name the same company?",
+    pairs,
+    field="/pair",
+    threshold=(0.2, 0.8),
+    distinct="window",
+) as stream:
+    for res in stream:
+        left_id, right_id = res.item["left"], res.item["right"]
+        key = (left_id, right_id) if left_id < right_id else (right_id, left_id)
+        if res.failed:
+            verdicts[key] = "failed"
+        elif res.unsure:
+            verdicts[key] = "unsure"
+        else:
+            verdicts[key] = "yes" if res else "no"
+
+# Step 4: conflict-aware triangle clustering
+# Never merge a component that contains an explicit "no" or "unsure" edge.
+neighbors: dict[str, set[str]] = defaultdict(set)
+for (a, b), verdict in verdicts.items():
+    if verdict == "yes":
+        neighbors[a].add(b)
+        neighbors[b].add(a)
+
+visited: set[str] = set()
+accepted_clusters: list[set[str]] = []
+needs_review: list[set[str]] = []
+
+for node in [u["id"] for u in unique]:
+    if node in visited:
+        continue
+    stack, comp = [node], set()
+    while stack:
+        cur = stack.pop()
+        if cur in comp:
+            continue
+        comp.add(cur)
+        visited.add(cur)
+        stack.extend(neighbors[cur] - comp)
+    conflict = any(
+        verdicts.get((a, b) if a < b else (b, a)) in {"no", "unsure", "failed"}
+        for a in comp
+        for b in comp
+        if a < b
+    )
+    (needs_review if conflict else accepted_clusters).append(comp)
+```
+
+Save the accepted canonical mapping (`raw_normalized -> canonical_id`) in your own lookup table so future loads resolve known spellings at zero model cost, and route `needs_review` clusters plus `unsure` pairs to a person. For a smaller two-list starter on the command line, see [Find the same company in two lists](/how-tos/find-the-same-company-in-two-lists/).
+
+## 2. Match messy values to a large master list (`match`)
+
+Static `choose` handles up to a few dozen fixed choices. When your master catalog holds thousands of entries (such as product SKUs, clinical terms or vendor directories), retrieve the top-K plausible candidates locally (between 2 and 32 entries per item) and pass them per item with dynamic `choose`.
+
+Each candidate can be a plain string or an object `{"name": "...", "description": "..."}` (names up to 256 UTF-8 bytes, descriptions up to 1,024 UTF-8 bytes, NFC-distinct). Always include `none_of_the_above` so an item with no genuine match never gets forced onto a wrong catalog entry.
+
+### On the command line
+
+Write one JSON line per messy value with its local top-K `candidates`:
+
+```json
+{"id":"m1","text":"tylenol extra strength 500mg","candidates":[{"name":"Acetaminophen 500 MG","description":"Analgesic tablet"},{"name":"Ibuprofen 200 MG","description":"NSAID tablet"}]}
+```
+
+Ask with `--choices-field` and `--none-of-the-above`:
+
+```bash
+thinkthen choose 'Which catalog entry matches this item?' \
+  items.jsonl --field /text --choices-field /candidates \
+  --none-of-the-above 'none of the above' \
+  --threshold 0.6 --distinct --json
+```
+
+### In Python
+
+```python
+import thinkthen as tt
+
+items = [
+    {
+        "id": "m1",
+        "text": "tylenol extra strength 500mg",
+        "candidates": [
+            {"name": "Acetaminophen 500 MG", "description": "Analgesic tablet"},
+            {"name": "Ibuprofen 200 MG", "description": "NSAID tablet"},
+        ],
+    },
+    {
+        "id": "m2",
+        "text": "vitamin d3 drops",
+        "candidates": [
+            {"name": "Acetaminophen 500 MG", "description": "Analgesic tablet"},
+            {"name": "Ibuprofen 200 MG", "description": "NSAID tablet"},
+        ],
+    },
+]
+
+matched, unmatched, review = [], [], []
+with tt.choose_stream(
+    "Which catalog entry matches this item?",
+    items,
+    field="/text",
+    choices_field="/candidates",
+    none_of_the_above="none of the above",
+    threshold=0.6,
+    distinct="window",
+) as stream:
+    for res in stream:
+        if res.failed or res.unsure:
+            review.append(res)
+        elif res.answer == "none of the above":
+            unmatched.append(res)
+        else:
+            matched.append((res.id, res.answer, res.probability))
+```
+
+### In SQL (DuckDB, SQLite and PostgreSQL)
+
+SQL hosts can assemble the dynamic candidate list directly from native columns without manually packing JSON strings:
+
+```sql
+-- DuckDB: candidates is VARCHAR[], LIST(STRUCT(...)), JSON or JSON VARCHAR
+SELECT item_id, answer AS catalog_match, probability, status
+FROM thinkthen_choose(
+  (SELECT id AS item_id, raw_text, candidates FROM match_inputs),
+  'Which catalog entry matches this item?',
+  record := 'raw_text',
+  choices_column := 'candidates',
+  none_of_the_above := 'none of the above',
+  threshold := 0.6
+);
+```
+
+SQLite uses `WHERE record_column = 'raw_text' AND choices_column = 'candidates' AND none_of_the_above = 'none of the above'` on `thinkthen_choose`, and PostgreSQL uses the dynamic `thinkthen.choose` overload with `record_column => 'raw_text', choices_column => 'candidates', none_of_the_above => 'none of the above'`.
+
+Because dynamic candidate lists differ per item, `thinkthen audit` refuses dynamic `choose` runs; calibrate your threshold by grading a reviewed sample of resolved matches or fixed slices ([Measure answers against your own labels](/how-tos/measure-answers-against-your-own-labels/)).
+
+## 3. Triage and pinpoint passages in long documents (`structure-recovery`)
+
+Long reports, contracts and clinical notes often span hundreds of sentences. Combine a cheap Tier 1 triage routine with `find --by sentence` so irrelevant documents stop early and long documents pinpoint the exact sentence without manual chunking.
+
+### On the command line
+
+First triage incoming documents with a Tier 1 routine (for example `std:bioinformatics/note-triage-and-pinpoint`), or pinpoint directly with `find --by sentence`:
+
+```bash
+thinkthen run std:bioinformatics/note-triage-and-pinpoint \
+  notes.jsonl --distinct --json > triaged.jsonl
+
+thinkthen find 'Which sentence states the dosage change?' \
+  long-note.txt --by sentence --json
+```
+
+### In Python
+
+Run a Tier 1 triage routine first, then call `find` with `"unit": "sentence"` through the general `call` interface (or inside a local Tier 1 routine) to pinpoint the exact sentence and slice it with zero-based Unicode scalar offsets:
+
+```python
+import thinkthen as tt
+
+triage = tt.Routine.load("std:bioinformatics/note-triage-and-pinpoint")
+note = (
+    "Dr. Lin reviewed baseline labs on 2026-04-01. "
+    "Creatinine was 0.92 mg/dL. "
+    "Dose was reduced to 20 mg p.o. b.i.d. due to mild fatigue."
+)
+
+# Step 1: run the Tier 1 routine
+triage_res = triage.run(note)
+
+# Step 2: pinpoint one exact sentence with zero-based scalar offsets
+with tt.Client() as client:
+    rows = list(
+        client.call(
+            {
+                "operation": "ask",
+                "question": {
+                    "function": "find",
+                    "question": "Which sentence states the dosage change?",
+                    "unit": "sentence",
+                },
+                "records": [note],
+            }
+        )
+    )
+
+first = rows[0]
+if first["status"] == "answered" and first["answer"] is not None:
+    span = first["answer"]
+    assert note[span["start"] : span["end"]] == span["text"]
+    print(span["start"], span["end"], span["text"])
+```
+
+Three core properties make `find --by sentence` reliable on long documents:
+
+- **Deterministic sentence splitting:** The linear-time splitter preserves decimals (`0.92`), honorifics (`Dr.`, `Prof.`, `St.`), common abbreviations (`e.g.`, `i.e.`, `vs.`, `Fig.`, `No.`), and clinical dosing notation (`q.d.`, `b.i.d.`, `p.o.`), and falls back cleanly on unpunctuated megastrings.
+- **Automatic 2-stage windowing when needed:** Short and medium documents that fit inside a single request (up to 200 units and within the 96,000-byte request limit) run in one request. Longer documents automatically run overlapping Stage-1 windows, stop after Stage 1 only when `none` wins above threshold (never dropping a true match split across two overlapping windows), and expand the winning window(s) in Stage 2 with deduplicated sentences.
+- **Exact zero-based Unicode scalar offsets:** `span["start"]` and `span["end"]` always index into the original un-normalized document text, matching Python `note[span["start"]:span["end"]]` and SQL `substr(note, start_offset + 1, end_offset - start_offset)`.
+
+## Next
+
+- [Run incremental data quality checks](/how-tos/run-incremental-data-quality-checks/) shows how to reuse answers across runs at zero cost for unchanged values.
+- [Routines](/command-line/routines/) explains how to package pure declarative checks into verified Tier 1 packs.
+- [Improve a weak question with side questions](/how-tos/improve-a-weak-question-with-side-questions/) walks through fitting a combined rule when a single question is not accurate enough.

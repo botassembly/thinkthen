@@ -78,6 +78,11 @@ def reject(
 def request_text(
     request: Mapping[str, object],
     held: Callable[[], Sequence[object] | None] | None = None,
+    *,
+    allow_routines: bool = False,
+    routine_files: Sequence[str] | None = None,
+    routine_dirs: Sequence[str] | None = None,
+    routine_hash: str | None = None,
 ) -> tuple[str, bool]:
     """The request's JSON, and whether it carries the held records.
 
@@ -89,7 +94,13 @@ def request_text(
     """
     text = encode(request, "usage.question")
     if held is not None:
-        admit(text)
+        admit(
+            text,
+            allow_routines=allow_routines,
+            routine_files=routine_files,
+            routine_dirs=routine_dirs,
+            routine_hash=routine_hash,
+        )
         values = held()
         carried = None if values is None else _json({**request, "records": values})
         if carried is not None:
@@ -102,13 +113,44 @@ def call(
     client: _native.NativeClient | None = None,
     records: Iterator[tuple[bool, str | None]] | None = None,
     held: Callable[[], Sequence[object] | None] | None = None,
+    *,
+    allow_shell: bool = False,
+    allow_routines: bool = False,
+    routine_files: Sequence[str] | None = None,
+    routine_dirs: Sequence[str] | None = None,
+    routine_hash: str | None = None,
 ) -> _native.NativeCall:
     """Open a general call; the request names its operation."""
-    text, carried = request_text(request, held)
-    return binding(lambda: _native.call(text, client, None if carried else records))
+    text, carried = request_text(
+        request,
+        held,
+        allow_routines=allow_routines,
+        routine_files=routine_files,
+        routine_dirs=routine_dirs,
+        routine_hash=routine_hash,
+    )
+    return binding(
+        lambda: _native.call(
+            text,
+            client,
+            None if carried else records,
+            allow_shell,
+            allow_routines,
+            routine_files,
+            routine_dirs,
+            routine_hash,
+        )
+    )
 
 
-def admit(text: str) -> None:
+def admit(
+    text: str,
+    *,
+    allow_routines: bool = False,
+    routine_files: Sequence[str] | None = None,
+    routine_dirs: Sequence[str] | None = None,
+    routine_hash: str | None = None,
+) -> None:
     """Raise the core's refusal of a request, asked with no client to open.
 
     Held records are converted before the call opens, and a caller's
@@ -117,7 +159,18 @@ def admit(text: str) -> None:
     """
     # The core checks the request, running nothing, and refuses it as opening
     # it would.
-    binding(lambda: _native.call(f'{{"operation":"admit","request":{text}}}')).close()
+    binding(
+        lambda: _native.call(
+            f'{{"operation":"admit","request":{text}}}',
+            None,
+            None,
+            False,
+            allow_routines,
+            routine_files,
+            routine_dirs,
+            routine_hash,
+        )
+    ).close()
 
 
 class Held:
@@ -180,10 +233,23 @@ def held(
 
 
 def report(
-    request: Mapping[str, object], client: _native.NativeClient | None = None
+    request: Mapping[str, object],
+    client: _native.NativeClient | None = None,
+    *,
+    allow_routines: bool = False,
+    routine_files: Sequence[str] | None = None,
+    routine_dirs: Sequence[str] | None = None,
+    routine_hash: str | None = None,
 ) -> str:
     """The JSON text of the one result of an operation that gives one."""
-    native = call(request, client)
+    native = call(
+        request,
+        client,
+        allow_routines=allow_routines,
+        routine_files=routine_files,
+        routine_dirs=routine_dirs,
+        routine_hash=routine_hash,
+    )
     try:
         result = binding(native.receive)
     finally:

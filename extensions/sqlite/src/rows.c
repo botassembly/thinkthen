@@ -76,6 +76,7 @@ void cursor_clear(Cursor *cursor) {
     sqlite3_finalize(cursor->read);cursor->read=NULL;
     sqlite3_finalize(cursor->save);cursor->save=NULL;
     sqlite3_finalize(cursor->input_save);cursor->input_save=NULL;
+    sqlite3_finalize(cursor->pack_json);cursor->pack_json=NULL;
     cursor->shown=NULL;
     cursor->input_count=0;
     sqlite3_close(cursor->replay);cursor->replay=NULL;
@@ -157,16 +158,18 @@ int cursor_advance(Cursor *cursor) {
 
 int cursor_column(sqlite3_vtab_cursor *base,sqlite3_context *context,int column) {
     Cursor *cursor=(Cursor*)base;
-    if(column>=COL_COUNT) {
-        Table *table=(Table*)base->pVtab;
-        sqlite3_value *argument=cursor->arguments[table->arguments[column-COL_COUNT]];
+    Table *table=(Table*)base->pVtab;
+    int col_count=table->registration->is_run ? COL_COUNT + 1 : COL_COUNT;
+    if(column>=col_count) {
+        sqlite3_value *argument=cursor->arguments[table->arguments[column-col_count]];
         if(argument)sqlite3_result_value(context,argument);else sqlite3_result_null(context);
         return SQLITE_OK;
     }
     sqlite3_value *value=sqlite3_column_value(cursor->shown,column);
     sqlite3_result_value(context,value);
-    /* The spool's last column says the answer is JSON; source and detail always are. */
-    int json=column==COL_ANSWER ? sqlite3_column_int(cursor->shown,COL_COUNT) : column==COL_SOURCE || column==COL_DETAIL;
+    /* The spool's last column says the answer is JSON; source, detail and rule always are. */
+    int json=column==COL_ANSWER ? sqlite3_column_int(cursor->shown,COL_ANSWER_JSON) :
+        column==COL_SOURCE || column==COL_DETAIL || column==COL_RULE;
     if(json && sqlite3_value_type(value)!=SQLITE_NULL)sqlite3_result_subtype(context,JSON_SUBTYPE);
     return SQLITE_OK;
 }

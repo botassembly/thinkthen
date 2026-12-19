@@ -223,6 +223,15 @@ pub(crate) enum Fit {
     SideQuestions {
         /// The main question's name in the annotate form.
         main: String,
+        /// Optional maximum wrong share among answered check cases to fit a `[low, high)` band.
+        #[serde(default)]
+        max_error: Option<f64>,
+        /// Optional minimum answered share of reviewed check cases to fit a `[low, high)` band.
+        #[serde(default)]
+        min_coverage: Option<f64>,
+        /// Optional fail-closed safety OR-gates attached to the fitted rule.
+        #[serde(default)]
+        hard_stops: Vec<super::HardStop>,
     },
 }
 
@@ -301,13 +310,34 @@ impl AuditRequest {
                     options,
                 )?);
             }
-            Fit::SideQuestions { main } => {
+            Fit::SideQuestions {
+                main,
+                max_error,
+                min_coverage,
+                hard_stops,
+            } => {
+                let target = match (max_error, min_coverage) {
+                    (Some(limit), None) => Some(BandTarget::MaxError(
+                        Probability::new(limit)
+                            .ok_or_else(|| invalid("a band target must be a number from 0 to 1"))?,
+                    )),
+                    (None, Some(limit)) => Some(BandTarget::MinCoverage(
+                        Probability::new(limit)
+                            .ok_or_else(|| invalid("a band target must be a number from 0 to 1"))?,
+                    )),
+                    (None, None) => None,
+                    (Some(_), Some(_)) => {
+                        return Err(invalid(
+                            "specify either max_error or min_coverage for side-question band fitting, not both",
+                        ));
+                    }
+                };
                 let run = SavedRun {
                     manifest: self.manifest,
                     rows,
                 };
                 return encode(&super::fit_side_questions(
-                    run, self.key, &main, &split, options,
+                    run, self.key, &main, &split, options, target, hard_stops,
                 )?);
             }
         };

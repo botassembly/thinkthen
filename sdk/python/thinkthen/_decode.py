@@ -116,6 +116,27 @@ def result(
     }
     if not child:
         source = value["source"]
+        raw_identity = source.get("service_identity")
+        identity = (
+            t.ServiceIdentity(
+                raw_identity["adapter_path"],
+                raw_identity["address_digest"],
+                raw_identity["model"],
+            )
+            if isinstance(raw_identity, Mapping)
+            else None
+        )
+        raw_rule = value.get("rule")
+        rule_meta = (
+            t.RuleMetadata(
+                main=raw_rule.get("main"),
+                sides=MappingProxyType(dict(raw_rule.get("sides", {}))),
+                combined_probability=raw_rule.get("combined_probability"),
+                triggered_hard_stops=tuple(raw_rule.get("triggered_hard_stops", ())),
+            )
+            if isinstance(raw_rule, Mapping)
+            else None
+        )
         kwargs.update(
             position=value["position"],
             id=value.get("id"),
@@ -124,7 +145,11 @@ def result(
                 t.Backend(source["backend"]),
                 source["model"],
                 source.get("name"),
+                identity,
+                source.get("routine_id"),
+                source.get("routine_hash"),
             ),
+            rule=rule_meta,
         )
         kwargs["item"] = item
         if function == "filter":
@@ -147,6 +172,7 @@ def plain(value: Any) -> Any:
                 "probability",
                 "error",
                 "detail",
+                "rule",
             )
             if getattr(value, name, None) is not None
         }
@@ -155,6 +181,21 @@ def plain(value: Any) -> Any:
         return result
     if isinstance(value, Enum):
         return value.value
+    if isinstance(value, t.Source):
+        projected: dict[str, Any] = {
+            "question_identity": value.question_identity,
+            "backend": plain(value.backend),
+            "model": value.model,
+        }
+        if value.name is not None:
+            projected["name"] = value.name
+        if value.service_identity is not None:
+            projected["service_identity"] = plain(value.service_identity)
+        if value.routine_id is not None:
+            projected["routine_id"] = value.routine_id
+        if value.routine_hash is not None:
+            projected["routine_hash"] = value.routine_hash
+        return projected
     if is_dataclass(value) and not isinstance(value, type):
         return {
             field.name: plain(getattr(value, field.name))

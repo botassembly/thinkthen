@@ -1,5 +1,6 @@
 #!/bin/sh
 # Share the system libraries required by static engine consumers.
+# Rust newer than 1.95 needs synchronization on Windows GNU for WaitOnAddress (ticket 0987).
 set -eu
 case "${1:-}" in
     '') separator=' ' ;;
@@ -15,7 +16,7 @@ case "$(uname -s)" in
         done
         ;;
     MINGW*|MSYS*)
-        for library in ws2_32 advapi32 userenv bcrypt ntdll; do
+        for library in ws2_32 advapi32 userenv bcrypt ntdll synchronization; do
             printf '%s-l%s' "$prefix" "$library"
             prefix=$separator
         done

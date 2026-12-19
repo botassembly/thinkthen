@@ -48,8 +48,27 @@ impl<C: Choice> Choose<C> {
         self.inner.threshold = threshold.into();
         self
     }
+    /// Whether this question reads candidates per record via `choices_field`.
+    #[must_use]
+    pub const fn is_dynamic(&self) -> bool {
+        self.inner.is_dynamic()
+    }
+    /// The JSON Pointer naming each record's candidate array, when dynamic.
+    #[must_use]
+    pub fn choices_field(&self) -> Option<&Pointer> {
+        self.inner.choices_field()
+    }
+    /// The optional fallback choice appended to each record's dynamic choices.
+    #[must_use]
+    pub fn none_of_the_above_option(&self) -> Option<&AnswerOption> {
+        self.inner.none_of_the_above()
+    }
     pub(super) fn typed<D: Choice>(self) -> Result<Choose<D>, Error> {
-        choice::validate::<D>(&self.inner.options)?;
+        match self.inner.static_options() {
+            Some(options) => choice::validate::<D>(options)?,
+            None if D::declared().is_some() => return Err(choice::domain_mismatch()),
+            None => {}
+        }
         Ok(Choose {
             inner: self.inner,
             field: self.field,
@@ -90,6 +109,34 @@ impl Choose<String> {
                 .collect::<Result<Vec<_>, _>>()?,
         )
     }
+    /// Admit a dynamic choose question whose candidate list is read per record
+    /// from the JSON Pointer `choices_field`.
+    /// # Errors
+    /// Returns the shared question validation error for a blank question.
+    pub fn dynamic(question: impl Into<String>, choices_field: Pointer) -> Result<Self, Error> {
+        Ok(Self {
+            choice: std::marker::PhantomData,
+            inner: crate::core::Choose::dynamic(question, choices_field, None)?,
+            field: None,
+        })
+    }
+
+    /// Append a fallback option to every record's dynamic candidate list.
+    /// # Errors
+    /// Refuses static choose questions or unsafe/oversized option text.
+    pub fn none_of_the_above(mut self, option: AnswerOption) -> Result<Self, Error> {
+        let Some(choices_field) = self.inner.choices_field().cloned() else {
+            return Err(question_error(crate::core::diagnostic::requirement(
+                "none_of_the_above",
+                "choose with choices_field",
+                "static choices",
+            )));
+        };
+        let threshold = self.inner.threshold;
+        self.inner = crate::core::Choose::dynamic(self.inner.text, choices_field, Some(option))?;
+        self.inner.threshold = threshold;
+        Ok(self)
+    }
 }
 impl<C: Choices> Choose<C> {
     /// Admit a question using this enum's declaration order.
@@ -104,20 +151,60 @@ impl<C: Choices> Choose<C> {
         mut self,
         values: impl IntoIterator<Item = (C, impl Into<String>)>,
     ) -> Self {
-        choice::descriptions(&mut self.inner.options, values);
+        if let Some(options) = self.inner.static_options_mut() {
+            choice::descriptions(options, values);
+        }
         self
     }
 }
 
+fn deserialize_choices<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<OptionWire>>, D::Error> {
+    crate::core::diagnostic::choices(deserializer).map(Some)
+}
+fn deserialize_choices_field<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    crate::core::diagnostic::choices_field(deserializer).map(Some)
+}
+fn deserialize_none_of_the_above<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<OptionWire>, D::Error> {
+    crate::core::diagnostic::none_of_the_above(deserializer).map(Some)
+}
+
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(extend("oneOf" = [
+    {"required": ["choices"], "not": {"anyOf": [{"required": ["choices_field"]}, {"required": ["none_of_the_above"]}]}},
+    {"required": ["choices_field"], "not": {"required": ["choices"]}}
+]))]
 pub(crate) struct ChooseWire {
     #[serde(deserialize_with = "crate::core::diagnostic::question")]
     question: String,
     #[schemars(length(min = MIN_CHOICES))]
-    #[serde(deserialize_with = "crate::core::diagnostic::choices")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_choices"
+    )]
     #[schemars(with = "Vec<AnswerOption>")]
-    choices: Vec<OptionWire>,
+    choices: Option<Vec<OptionWire>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_choices_field"
+    )]
+    #[schemars(with = "Pointer")]
+    choices_field: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_none_of_the_above"
+    )]
+    #[schemars(with = "AnswerOption")]
+    none_of_the_above: Option<OptionWire>,
     #[schemars(with = "Cut")]
     #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
     // The default is left unwritten, so the schema names it here.
@@ -135,14 +222,48 @@ pub(crate) struct ChooseWire {
 impl<C: Choice> TryFrom<ChooseWire> for Choose<C> {
     type Error = Error;
     fn try_from(value: ChooseWire) -> Result<Self, Error> {
-        let mut question = Self::from_options(
-            value.question,
-            value
-                .choices
-                .into_iter()
-                .map(AnswerOption::try_from)
-                .collect::<Result<Vec<_>, _>>()?,
-        )?;
+        let mut question = match (value.choices, value.choices_field, value.none_of_the_above) {
+            (Some(_), Some(_), _) => {
+                return Err(question_error(crate::core::diagnostic::requirement(
+                    "choices",
+                    "either choices or choices_field, not both",
+                    "both choices and choices_field",
+                )));
+            }
+            (None, None, _) => {
+                return Err(question_error(crate::core::diagnostic::requirement(
+                    "choices",
+                    "either choices or choices_field",
+                    "neither choices nor choices_field",
+                )));
+            }
+            (Some(_), None, Some(_)) => {
+                return Err(question_error(crate::core::diagnostic::requirement(
+                    "none_of_the_above",
+                    "choose with choices_field",
+                    "static choices",
+                )));
+            }
+            (Some(choices), None, None) => Self::from_options(
+                value.question,
+                choices
+                    .into_iter()
+                    .map(AnswerOption::try_from)
+                    .collect::<Result<Vec<_>, _>>()?,
+            )?,
+            (None, Some(choices_field), none_of_the_above) => {
+                if C::declared().is_some() {
+                    return Err(choice::domain_mismatch());
+                }
+                let pointer = choices_field.parse::<Pointer>()?;
+                let fallback = none_of_the_above.map(AnswerOption::try_from).transpose()?;
+                Self {
+                    choice: std::marker::PhantomData,
+                    inner: crate::core::Choose::dynamic(value.question, pointer, fallback)?,
+                    field: None,
+                }
+            }
+        };
         let threshold = value.threshold.admit()?;
         threshold.require_cut()?;
         question.field = admit_field(value.field)?;
@@ -152,9 +273,23 @@ impl<C: Choice> TryFrom<ChooseWire> for Choose<C> {
 }
 impl<C: Choice> From<Choose<C>> for ChooseWire {
     fn from(value: Choose<C>) -> Self {
+        let (choices, choices_field, none_of_the_above) = match value.inner.source {
+            crate::core::ChoiceSource::Static(options) => (
+                Some(options.into_iter().map(Into::into).collect()),
+                None,
+                None,
+            ),
+            crate::core::ChoiceSource::Dynamic(dynamic) => (
+                None,
+                Some(dynamic.choices_field.to_string()),
+                dynamic.none_of_the_above.map(Into::into),
+            ),
+        };
         Self {
             question: value.inner.text,
-            choices: value.inner.options.into_iter().map(Into::into).collect(),
+            choices,
+            choices_field,
+            none_of_the_above,
             threshold: value.inner.threshold.into(),
             field: value.field.map(|pointer| pointer.to_string()),
         }

@@ -50,15 +50,19 @@ fn a_client_without_experiment_refuses_one_before_reading_its_file() {
 
 #[test]
 fn a_client_that_starts_no_program_refuses_allow_shell_outright() {
-    let no_shell = Allowed::default().shell(false);
+    let default_no_shell = Allowed::default();
+    let explicit_no_shell = Allowed::default().shell(false);
+    let with_shell = Allowed::default().shell(true);
     let (_directory, asks) = missing_experiment(true);
-    let refused = open(&no_shell, &asks).unwrap_err();
-    assert_eq!(refused.code(), Code::UsageNotAllowed, "{refused}");
-    assert!(refused.message().starts_with("allow_shell:"), "{refused}");
-    // The same client still runs an experiment that does not ask, and the
-    // default client lets a request ask.
+    for no_shell in [&default_no_shell, &explicit_no_shell] {
+        let refused = open(no_shell, &asks).unwrap_err();
+        assert_eq!(refused.code(), Code::UsageNotAllowed, "{refused}");
+        assert!(refused.message().starts_with("allow_shell:"), "{refused}");
+    }
+    // The same client still runs an experiment that does not ask, and an explicit
+    // `.shell(true)` client lets a request ask.
     let (_other, plain) = missing_experiment(false);
-    for (allowed, request) in [(&no_shell, &plain), (&Allowed::default(), &asks)] {
+    for (allowed, request) in [(&default_no_shell, &plain), (&with_shell, &asks)] {
         let read = open(allowed, request).unwrap().next_step().unwrap_err();
         assert_eq!(read.code(), Code::LocalIo, "{read}");
     }

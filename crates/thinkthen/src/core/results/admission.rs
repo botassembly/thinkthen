@@ -30,6 +30,8 @@ pub(super) struct RowWire<F: Function> {
     #[serde(default, rename = "item")]
     _item: Option<serde::de::IgnoredAny>,
     source: Source,
+    #[serde(default, deserialize_with = "optional_value")]
+    rule: Option<RuleMetadata>,
     status: Status,
     #[serde(default)]
     answer: Field<F::Answer>,
@@ -80,8 +82,8 @@ impl<F: Function> RowWire<F> {
             ) if error.code().fails_a_row() => Outcome::Failed { error },
             _ => return Err("the row fields do not match its status"),
         };
-        shape::validate::<F>(&outcome)?;
-        Ok(Row::new(self.position, self.id, self.source, outcome))
+        shape::validate::<F>(&outcome, self.rule.as_ref())?;
+        Ok(Row::new(self.position, self.id, self.source, outcome).with_rule(self.rule))
     }
 }
 impl<'de, F: Function> Deserialize<'de> for Row<F> {

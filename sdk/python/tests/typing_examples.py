@@ -152,3 +152,66 @@ def typed_choice_sets(client: tt.Client, text: str) -> None:
     )
     assert_type(literal_question, tt.ChooseQuestion[Literal["billing", "shipping"]])
     assert_type(client.score("How much?", text, levels=Team), tt.ScoreRow)
+
+
+def typed_routines_dynamic_choose_and_controls(
+    pandas_frame: pd.DataFrame, polars_frame: pl.DataFrame
+) -> None:
+    with tt.Client(backend="stub", timeout=15.0) as client:
+        dynamic = tt.ChooseQuestion(
+            "Which fits?",
+            field="/text",
+            choices_field="/candidates",
+            none_of_the_above="other",
+        )
+        assert_type(dynamic, tt.ChooseQuestion[str])
+        assert_type(
+            client.choose(
+                "Which fits?",
+                {"text": "body", "candidates": ["a", "b"]},
+                field="/text",
+                choices_field="/candidates",
+                none_of_the_above="other",
+                distinct="window",
+                max_asks_per_record=2,
+            ),
+            tt.ChooseRow[str],
+        )
+        assert_type(
+            client.decide_stream(
+                "Ready?", ["a", "a"], distinct="exact", max_asks_per_record=1
+            ),
+            tt.RowStream[tt.DecideRow],
+        )
+        summaries = tt.list_routines(tag="dq")
+        assert_type(summaries, list[tt.RoutineSummary])
+        described = tt.describe_routine("std:dq/phi-leak")
+        assert_type(described, tt.RoutineDescription)
+        routine = tt.Routine.load("std:dq/phi-leak")
+        assert_type(routine.id, str)
+        assert_type(routine.routine_hash, str)
+        assert_type(routine.disclosed_fields, tuple[str, ...])
+        assert_type(
+            routine.run_stream(["body"], distinct="window", client=client),
+            tt.RowStream[Any],
+        )
+        ThinkThenFrameAccessor(pandas_frame).run(
+            routine, field="/text", distinct="window", details=True, client=client
+        )
+        ThinkThenFrameNamespace(polars_frame).run(
+            "std:dq/phi-leak", field="/text", distinct="window", client=client
+        )
+        ThinkThenFrameAccessor(pandas_frame).choose(
+            "Which fits?",
+            field="/text",
+            choices_field="/candidates",
+            none_of_the_above="other",
+            client=client,
+        )
+        ThinkThenFrameNamespace(polars_frame).choose(
+            "Which fits?",
+            field="/text",
+            choices_field="/candidates",
+            none_of_the_above="other",
+            client=client,
+        )

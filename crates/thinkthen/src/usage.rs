@@ -191,6 +191,21 @@ impl Account {
         }
     }
 
+    /// An account of one SQL statement's own work on this client: it enforces a fresh
+    /// per-call request allowance while still recording usage and active calls on the
+    /// connection's client.
+    #[cfg(feature = "layer")]
+    pub(crate) fn for_call_limit(&self, limit: Option<u64>) -> Self {
+        Self {
+            usage: Arc::default(),
+            lifecycle: Arc::default(),
+            limit,
+            price: self.price.clone(),
+            transport_diagnostic: None,
+            client: Some(Box::new(self.clone())),
+        }
+    }
+
     /// Note the price of a backend an engine on this account sends to.
     pub(crate) fn set_price(&self, price: Option<crate::BackendPrice>) {
         let mut pricing = self.price.lock().unwrap_or_else(PoisonError::into_inner);
@@ -289,45 +304,69 @@ impl Account {
         usage
     }
     pub(crate) fn begin(&self, bytes: usize, reason: Reason) -> Result<Attempt, Error> {
-        // The client's limit refuses first; an operation's own count never exceeds the client's.
-        let client = self
-            .client
-            .as_deref()
-            .map(|client| client.begin(bytes, reason))
-            .transpose()?;
-        let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-        if self.limit.is_some_and(|limit| usage.attempts >= limit) {
-            return Err(Error::from_contract(
-                Code::LocalRequestLimit,
-                "the client request allowance is exhausted; work is incomplete and no further request was sent",
-            ));
-        }
-        let mut next = *usage;
         let overflow = || {
             Error::from_contract(
                 Code::LocalAccounting,
                 "client usage accounting exceeded its supported range; no further request was sent",
             )
         };
-        next.attempts = next.attempts.checked_add(1).ok_or_else(overflow)?;
-        next.request_body_bytes = next
-            .request_body_bytes
-            .checked_add(u64::try_from(bytes).map_err(|_| overflow())?)
-            .ok_or_else(overflow)?;
-        next.active_attempts = next.active_attempts.checked_add(1).ok_or_else(overflow)?;
-        match reason {
-            Reason::Initial => {}
-            Reason::Status => {
-                next.status_retries = next.status_retries.checked_add(1).ok_or_else(overflow)?
+        let body_bytes = u64::try_from(bytes).map_err(|_| overflow())?;
+        let attempt_number = {
+            let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
+            if self.limit.is_some_and(|limit| usage.attempts >= limit) {
+                return Err(Error::from_contract(
+                    Code::LocalRequestLimit,
+                    "the client request allowance is exhausted; work is incomplete and no further request was sent",
+                ));
             }
-            Reason::Connection => {
-                next.connection_retries = next
-                    .connection_retries
-                    .checked_add(1)
-                    .ok_or_else(overflow)?
+            let mut next = *usage;
+            next.attempts = next.attempts.checked_add(1).ok_or_else(overflow)?;
+            next.request_body_bytes = next
+                .request_body_bytes
+                .checked_add(body_bytes)
+                .ok_or_else(overflow)?;
+            next.active_attempts = next.active_attempts.checked_add(1).ok_or_else(overflow)?;
+            match reason {
+                Reason::Initial => {}
+                Reason::Status => {
+                    next.status_retries =
+                        next.status_retries.checked_add(1).ok_or_else(overflow)?;
+                }
+                Reason::Connection => {
+                    next.connection_retries = next
+                        .connection_retries
+                        .checked_add(1)
+                        .ok_or_else(overflow)?;
+                }
             }
-        }
-        *usage = next;
+            *usage = next;
+            next.attempts
+        };
+        let client = match self
+            .client
+            .as_deref()
+            .map(|client| client.begin(bytes, reason))
+            .transpose()
+        {
+            Ok(client) => client,
+            Err(error) => {
+                // Roll back this account's reservation if the parent client refused.
+                let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
+                usage.attempts = usage.attempts.saturating_sub(1);
+                usage.request_body_bytes = usage.request_body_bytes.saturating_sub(body_bytes);
+                usage.active_attempts = usage.active_attempts.saturating_sub(1);
+                match reason {
+                    Reason::Initial => {}
+                    Reason::Status => {
+                        usage.status_retries = usage.status_retries.saturating_sub(1);
+                    }
+                    Reason::Connection => {
+                        usage.connection_retries = usage.connection_retries.saturating_sub(1);
+                    }
+                }
+                return Err(error);
+            }
+        };
         Ok(Attempt {
             account: self.clone(),
             client: client.map(Box::new),
@@ -335,7 +374,7 @@ impl Account {
             response: false,
             started: self
                 .transport_diagnostic
-                .map(|_| (next.attempts, Instant::now())),
+                .map(|_| (attempt_number, Instant::now())),
         })
     }
 }

@@ -71,12 +71,11 @@ unsafe fn driven<'a>(call: *const GeneralHandle) -> Result<&'a mut OperationCall
 /// environment chooses them, as for thinkthen_client_open with NULL settings. Three optional
 /// members limit the client's general calls, for a host that runs other people's requests:
 /// "operations" lists the operations they may run, such as ["ask", "describe"];
-/// "allow_shell": false refuses a request that asks to start a program; and
+/// "allow_shell": true permits a request that asks to start a program (defaults to false); and
 /// "other_backends": false keeps calls to the backend the client was opened with, reading no
-/// other backend's settings or key. A missing member allows everything it governs: every
-/// operation, programs, or other backends. So a host that runs other people's requests sets
-/// all three; listing "experiment" still lets a request start a program unless "allow_shell"
-/// is false. null for any of them is refused, never read as no limit. They limit only the
+/// other backend's settings or key. A missing "operations" or "other_backends" allows everything
+/// it governs, while "allow_shell" defaults to false so shell execution always requires explicit
+/// host consent. null for any of them is refused, never read as no limit. They limit only the
 /// general calls this client opens, not the older typed functions given the same client.
 /// "max_request_bytes", a positive whole number, lowers or raises the most bytes a request may
 /// hold, 64 MiB unless set; a larger request fails with -THINKTHEN_CODE_USAGE_QUESTION before
@@ -110,6 +109,7 @@ pub unsafe extern "C" fn thinkthen_general_client_open(
                 opening.language,
                 opening.offsets,
                 opening.allowed,
+                None,
             )));
             Ok(THINKTHEN_OK)
         })

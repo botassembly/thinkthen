@@ -89,6 +89,65 @@ impl SqlCall {
         })
     }
 
+    /// Open a governed Tier 1 routine invocation using an admitted routine snapshot and
+    /// a per-statement engine. Multi-step routines run sequentially on `Engine`'s kept
+    /// threads (zero ad-hoc OS threads).
+    ///
+    /// # Errors
+    /// Returns the shared library's routine admission or service-identity error.
+    pub(crate) fn open_routine(
+        client: &Engine,
+        routine: std::sync::Arc<thinkthen::Routine>,
+        distinct: Option<thinkthen::Distinct>,
+        max_asks_per_record: Option<std::num::NonZeroUsize>,
+    ) -> Result<Self, Error> {
+        let id = routine.id().to_owned();
+        let filter = routine.is_single_step_filter();
+        let mut registry = thinkthen::RoutineRegistry::new();
+        registry.insert(routine)?;
+        let allowed = thinkthen::Allowed::serving()
+            .routines(true)
+            .routine_registry(std::sync::Arc::new(registry));
+        let mut request = serde_json::Map::new();
+        request.insert(
+            "operation".to_owned(),
+            serde_json::Value::String("routine".to_owned()),
+        );
+        request.insert(
+            "action".to_owned(),
+            serde_json::Value::String("run".to_owned()),
+        );
+        request.insert("id".to_owned(), serde_json::Value::String(id));
+        if let Some(mode) = distinct {
+            request.insert(
+                "distinct".to_owned(),
+                serde_json::to_value(mode).map_err(|_| thinkthen::layer::internal_error())?,
+            );
+        }
+        if let Some(cap) = max_asks_per_record {
+            request.insert(
+                "max_asks_per_record".to_owned(),
+                serde_json::Value::from(cap.get()),
+            );
+        }
+        let call = allowed.call(
+            &serde_json::Value::Object(request).to_string(),
+            || Ok(client.clone()),
+            Language::Sql,
+            OffsetUnit::CodePoints,
+        )?;
+        Ok(Self {
+            call,
+            chunk: Vec::new().into_iter(),
+            needs_chunk: false,
+            ended: false,
+            error: None,
+            failures: failures::Failures::new(0),
+            raise_if_failed: false,
+            filter,
+        })
+    }
+
     /// Submit one owned chunk after [`SqlEvent::NeedsChunk`]. Empty chunks are
     /// allowed; only [`Self::end_input`] ends the input and flushes its last batch.
     ///

@@ -204,6 +204,26 @@ pub(super) fn run(
             super::execute::run_output(args),
         )
     });
+    finish(
+        result,
+        stdout,
+        cancel,
+        quiet,
+        paths,
+        source_guard,
+        output_guard,
+    )
+}
+
+pub(super) fn finish(
+    result: Result<FileReceipt, FileError>,
+    stdout: bool,
+    cancel: &Cancel,
+    quiet: bool,
+    paths: TemporaryPaths,
+    source_guard: Option<tempfile::NamedTempFile>,
+    output_guard: Option<tempfile::NamedTempFile>,
+) -> Result<u8, Error> {
     let (result, journal) = match result {
         Ok(mut receipt) => {
             let journal = receipt.recovery.take();
@@ -239,6 +259,8 @@ pub(super) fn run(
             Err(error) => Err(journal.retained_error(error)),
         }
     } else {
+        drop(output_guard);
+        drop(paths);
         code
     }
 }

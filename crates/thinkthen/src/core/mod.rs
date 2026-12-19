@@ -8,6 +8,7 @@ pub use backend_name::BackendName;
 pub(crate) mod ask;
 mod code;
 pub(crate) mod diagnostic;
+pub(crate) mod distinct;
 mod error;
 pub(crate) mod image;
 mod language;
@@ -32,8 +33,9 @@ pub(crate) use error::local;
 pub use error::{Class, Error, Family};
 pub(crate) use error::{ErrorKind, Hint};
 pub(crate) use function::annotate::Annotate;
-pub(crate) use function::choose::Choose;
+pub(crate) use function::choose::{ChoiceSource, Choose};
 pub(crate) use function::decide::Decide;
+pub use function::find::FindUnit;
 pub(crate) use function::find::{Find, Span};
 pub(crate) use function::rank::RankLimit;
 pub(crate) use function::recognize::{Name, Recognize, RecognizeDetail};
@@ -56,5 +58,11 @@ pub(crate) use toolbox::{Toolbox, ToolboxFunction, ToolboxQuestion};
 
 pub(crate) use function::relate::{Relate, Relation, RelationName, RelationRule};
 
-mod limits;
-pub(crate) use limits::Limits;
+pub(crate) mod limits;
+pub(crate) mod routine;
+pub use distinct::Distinct;
+pub(crate) use distinct::{
+    DistinctCache, DistinctKey, DistinctLimits, DistinctOverflow, distinct_key, input_record_bytes,
+    record_bytes,
+};
+pub(crate) use limits::{Limits, governed_max_asks};

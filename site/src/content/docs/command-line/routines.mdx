@@ -1,0 +1,354 @@
+---
+title: Routines
+description: Install verified declarative routines, run them from the command line, Python, pandas, Polars and SQL, author your own, and understand the trust boundary.
+goal: The reader installs the standard pack, runs a routine on text or files, authors and locks a local routine, and understands what Tier 1 routines allow and refuse.
+reader: A developer, analyst or operator sharing repeatable ThinkThen checks across teams, notebooks and databases
+kind: how-to
+verified: 2026-12-16
+---
+
+A routine is a pure declarative JSON check with a strict input disclosure contract and a cryptographic digest. You install a pack once, inspect what it reads, and run the same verified routine from the command line, Python, pandas, Polars, SQLite, DuckDB or PostgreSQL with zero shell execution.
+
+## Start in sixty seconds
+
+With the `thinkthen` command installed and your service key configured ([Configuration](/configuration/)), install the official standard pack offline from the bundled archive and run your first check in two commands:
+
+```bash
+thinkthen routine add std
+thinkthen run std:dq/phi-leak \
+  --text 'Example customer note with no patient name'
+```
+
+Add `--check` when a script or CI job needs a branching exit code (`0` for yes, `1` for no, `3` for not sure, `6` for failed; see [Exit codes](/command-line/exit-codes/)):
+
+```bash
+thinkthen run std:dq/phi-leak --check \
+  --text 'Patient Jane Doe, DOB 1961-04-02'
+```
+
+Pass a JSON Lines file to run in batches, deduplicating repeated inputs inside the call with `--distinct` and capping requests with `--max-requests`:
+
+```bash
+thinkthen run std:dq/phi-leak notes.jsonl \
+  --distinct --max-requests 200 --json --usage
+```
+
+You can also run a routine directly over a CSV, TSV or Excel file with `--column` and `--into` (plus `--details` or `--in-place`), preview item counts, distinct counts, worst-case asks and a rough high cost estimate with `--dry-run` before sending any request, or save a single-step run with `--save-run` to grade it against labeled answers using `thinkthen audit`:
+
+```bash
+thinkthen run std:dq/phi-leak notes.csv \
+  --column body --into has_phi --details
+
+thinkthen run std:dq/phi-leak notes.jsonl \
+  --distinct --dry-run
+
+thinkthen run std:dq/phi-leak notes.jsonl \
+  --json --save-run phi-run.json > phi-out.jsonl
+thinkthen audit phi-out.jsonl \
+  --manifest phi-run.json --key labels.jsonl
+```
+
+Every installed routine has a canonical `<pack>:<path>` identifier such as `std:dq/phi-leak` (lowercase segments of letters, digits, hyphens or underscores, one to three path segments). An unqualified name such as `dq/phi-leak` runs only when exactly one trusted source matches; when two sources define the same path, ThinkThen stops before sending any request and prints both a plain message and a JSON list of matching candidates. Slash-prefixed alias spellings such as `std/dq/phi-leak` are always refused.
+
+## Author and manage routines
+
+To build your own routine, scaffold a starter file, edit it, verify it and run it directly as a local file without regenerating any lockfile between edits:
+
+```bash
+thinkthen routine init dq/my-check
+thinkthen routine verify ./dq/my-check.json
+thinkthen run ./dq/my-check.json sample.jsonl --json
+```
+
+`init` also accepts `--prompt-file PATH` to read the starter question text from a UTF-8 file and `--output PATH` to choose where to write the file.
+
+When a folder of routines is ready to share or deploy to SQL, generate a deterministic `thinkthen.lock.json` file with per-file SHA-256 digests:
+
+```bash
+thinkthen routine lock ./my-pack --pack acme
+thinkthen routine verify ./my-pack
+```
+
+Inspect what is installed and check a routine's exact schema, disclosed fields, ask cap and content digest at any time:
+
+```bash
+thinkthen routine list --tag dq
+thinkthen routine describe std:dq/phi-leak --json
+```
+
+`describe --json` returns `id`, `routine_hash`, `description`, `input_schema`, `disclosed_fields`, `answer_type`, `supports_unsure`, `row_cardinality`, `max_asks_per_record`, and `service_identity` when the routine contains a fitted rule. Every output emitted by `thinkthen run --json` carries `source.routine_id`, `source.routine_hash` and `source.service_identity` so downstream tables can track which exact routine and model produced each answer.
+
+## The Tier 1 routine format
+
+Installed packs and local routine drafts admit Tier 1 declarative JSON only (`"schema_version": 1`). They never allow `"shell"` steps, never allow transport or credential overrides (`url`, `backend`, `api_key`, `headers`, `env`, `shell` and `run` are rejected at admission), and validate unknown fields strictly.
+
+### Single-step routine
+
+```json
+{
+  "schema_version": 1,
+  "name": "dq/phi-leak",
+  "description": "Detect identifying personal data in text while ignoring clinical eponyms.",
+  "tags": ["dq", "privacy", "clinical"],
+  "input": {
+    "text_field": "/text",
+    "required_fields": ["/text"],
+    "optional_fields": []
+  },
+  "distinct": true,
+  "step": {
+    "question": {
+      "function": "decide",
+      "question": "Does this text contain personally identifiable patient information?",
+      "yes_means": "Contains identifying personal data about a specific person.",
+      "no_means": "Clinical terminology, medical eponyms, or de-identified text.",
+      "threshold": { "low": 0.2, "high": 0.8 },
+      "field": "/text"
+    }
+  }
+}
+```
+
+### Multi-field routines with step-level `fields`
+
+When a question compares two or more input fields (such as a source quote and a stored value), declare all of them in `input.required_fields` (or `input.optional_fields`) and list them in `"fields"` on the `"step"` object—not inside `"question"` (and omit `"question.field"`):
+
+```json
+{
+  "schema_version": 1,
+  "name": "dq/diagnosis-specificity",
+  "description": "Flag stored diagnoses that drop clinically meaningful specificity stated in the quote.",
+  "tags": ["dq", "clinical"],
+  "input": {
+    "required_fields": ["/quote", "/stored_diagnosis"],
+    "optional_fields": []
+  },
+  "distinct": true,
+  "step": {
+    "fields": ["/quote", "/stored_diagnosis"],
+    "question": {
+      "function": "decide",
+      "question": "Does the stored diagnosis omit clinically meaningful specificity stated in the quote?",
+      "yes_means": "The quote states a subtype, stage, grade, or site that the stored diagnosis drops.",
+      "no_means": "The stored diagnosis preserves the specificity stated in the quote.",
+      "threshold": { "low": 0.25, "high": 0.75 }
+    }
+  }
+}
+```
+
+### Fitted rule and gated multi-step routines
+
+A routine can instead declare up to eight sequential `steps` (mutually exclusive with `step`). A step holds either a `question` or a fitted `rule` saved by `thinkthen audit --save-rule` or `thinkthen experiment freeze` (`"version": 2`, accepting `rule_version` as an alias, with optional deterministic `hard_stops`), and later steps can add a `when` guard so they run only when an earlier step produced a matching answer:
+
+```json
+{
+  "schema_version": 1,
+  "name": "dq/claim-audit",
+  "description": "Flag unsupported claims and classify the error type when flagged.",
+  "tags": ["dq"],
+  "input": {
+    "text_field": "/quote",
+    "required_fields": ["/quote", "/claim"],
+    "optional_fields": ["/section"]
+  },
+  "steps": [
+    {
+      "name": "flag",
+      "rule": {
+        "version": 2,
+        "question_identity": "sha256:...",
+        "backend": "systemone",
+        "model": "jev-1.14.0",
+        "service_identity": {
+          "adapter_path": "/v1/systemone",
+          "address_digest": "sha256:...",
+          "model": "jev-1.14.0"
+        },
+        "main_question": "main",
+        "feature_form": "log_odds",
+        "strength": 1.0,
+        "intercept": 0.0,
+        "weights": {
+          "main": 1.0,
+          "polarity_flipped": 0.5,
+          "wrong_section": 0.2
+        },
+        "threshold": { "low": 0.4, "high": 0.7 },
+        "hard_stops": [
+          {
+            "question": "polarity_flipped",
+            "polarity": "yes",
+            "min_probability": 0.85,
+            "outcome": true,
+            "on_failure": "fail",
+            "on_unsure": "unsure",
+            "reason": "polarity_flipped"
+          }
+        ],
+        "question": {
+          "function": "annotate",
+          "questions": {
+            "main": {
+              "function": "decide",
+              "question": "Is the claim unsupported by the quote?",
+              "field": "/quote"
+            },
+            "polarity_flipped": {
+              "function": "decide",
+              "question": "Does the claim flip the quote polarity?",
+              "field": "/claim"
+            },
+            "wrong_section": {
+              "function": "decide",
+              "question": "Does the section contradict the claim context?",
+              "field": "/section"
+            }
+          }
+        }
+      }
+    },
+    {
+      "name": "error_class",
+      "when": { "step": "flag", "answer": true },
+      "question": {
+        "function": "choose",
+        "question": "Which error class best explains the mismatch?",
+        "choices": [
+          "wrong_concept",
+          "wrong_logic",
+          "wrong_certainty",
+          "wrong_unit"
+        ],
+        "field": "/quote"
+      }
+    }
+  ]
+}
+```
+
+Four rules keep Tier 1 routines predictable:
+
+- **Exact input disclosure:** Every JSON Pointer referenced by any step must be listed in `required_fields` or `optional_fields`, and every listed field must be used by at least one step. Before calling a model, ThinkThen projects only those declared pointers so undeclared columns never leave your machine. Missing required fields fail cleanly with `record.missing`, blank required fields fail with `record.empty`, and missing optional fields are omitted.
+- **Scalar auto-binding:** When `text_field` is the only required field, scalar input (`--text`, a single pandas or Polars Series, or SQL default text input) binds to `text_field` automatically.
+- **Safe multi-step shapes:** A multi-step routine returns an `annotate`-shaped map keyed by each step `name`. Skipped gated steps are absent from the map (becoming `pd.NA` in pandas and `null` in Polars), and a failed step stays as a failed entry inside the map without aborting the stream. A rejected key (401 or 403) ends the run instead. In a later step, only items with no steps left are returned before the error; in the first step, none are, even if their answers were already paid for. `annotate`, `filter` and `rank` are refused inside gated routines; non-gated filter pipelines declare `"row_cardinality": "filter"` and keep original IDs. A multi-step routine prints nothing until its last step ends, so Ctrl-C loses its answers.
+- **Verification-only `service_identity`:** Inside a `rule` step, `service_identity` (`adapter_path`, `address_digest`, `model`) can only refuse a mismatched run; it never selects a service address or credential. Setting `"distinct": true` inside a routine always uses bounded-window deduplication so large batches never abort after paying for answers.
+
+## Trust boundary and installation
+
+ThinkThen separates user and operator configuration from untrusted project files:
+
+- **User-owned config (`~/.config/thinkthen/config.json`)** holds service addresses, key variable names and prices.
+- **User-owned trust (`~/.config/thinkthen/trust.json`)** holds approved pack aliases, origins and immutable archive or manifest digests.
+- **Project pack requests (`.thinkthen/packs.json`)** may list only requested pack references and revisions—never service addresses, keys, prices or self-approved lockfiles.
+
+Pack installation never invokes `git` and never follows HTTP redirects. `thinkthen routine add std` installs the official pack offline from the archive bundled inside the `thinkthen` binary after verifying its pinned SHA-256 digest, and writes installed packs under `$XDG_DATA_HOME/thinkthen/packs` (`~/.local/share/thinkthen/packs` on Linux) rather than a temporary cache directory. To install a newer `std` release or a custom remote archive, pass a non-redirecting HTTPS address with an explicit `--sha256` digest; air-gapped environments can also install from any local folder or `.zip` file:
+
+```bash
+thinkthen routine add std \
+  https://example.com/packs/std-0.3.2.zip \
+  --sha256 0123456789abcdef...
+
+thinkthen routine add acme ./local-pack
+```
+
+Archives are streamed under strict caps (32 MiB compressed, 32 MiB expanded, 500 files, 1 MiB per file), reject symlinks and case-folded duplicate paths, pass full Tier 1 admission in memory, write `thinkthen.lock.json`, and publish atomically. At `thinkthen run` time, ThinkThen makes zero network calls to fetch packs: it opens each routine once with `O_NOFOLLOW`, hashes the exact bytes in memory against `thinkthen.lock.json`, and parses that verified buffer.
+
+To remove an installed pack by hand, make its read-only folder under `$XDG_DATA_HOME/thinkthen/packs/<alias>` (`~/.local/share/thinkthen/packs/<alias>` on Linux, `%LOCALAPPDATA%\thinkthen\packs\<alias>` on Windows) writable, delete that folder, and delete the pack's `<alias>` entry from `"packs"` in `~/.config/thinkthen/trust.json` (`$XDG_CONFIG_HOME/thinkthen/trust.json`). Deleting only the folder leaves its entry in `trust.json`, which makes `thinkthen routine list` fail until you remove that entry or install the pack again.
+
+Need local shell steps alongside questions? Keep those in a strictly local [toolbox](/command-line/toolboxes/) (`thinkthen.json` or `thinkthen/`), which requires affirmative `--allow-shell` consent on the command line and is never installed from remote packs.
+
+## Run routines in Python, pandas, Polars and SQL
+
+### Python, pandas and Polars
+
+Load, inspect and run routines directly in Python (`tt.list_routines`, `tt.describe_routine`, `tt.Routine.load`), or call `.thinkthen.run(...)` on any pandas or Polars Series or DataFrame:
+
+```python
+import thinkthen as tt
+import thinkthen.pandas  # or: import thinkthen.polars
+
+routine = tt.Routine.load("std:dq/phi-leak")
+single = routine.run("Example customer note")
+
+# DataFrame call: bind a column into the routine's text_field
+checks = df.thinkthen.run(
+    "std:dq/phi-leak",
+    field="/clinical_note",
+    distinct="window",
+    max_asks_per_record=8,
+    details=True,
+)
+```
+
+`df.thinkthen.run(...)` accepts a `tt.Routine`, an installed `<pack>:<path>` ID, or a local `.json` draft path. It preserves plain output, `details=True`, and `errors="coerce"` with `.thinkthen.failures()`, leaves skipped gated steps as missing values rather than inheriting the parent status, and populates `routine_id`, `routine_hash` and `service_identity` inside `source`.
+
+When calling the low-level general request `client.call({"operation": "routine", ...})`, routines are off by default; opt in explicitly with `tt.Client(allow_routines=True)`. See the [Python](/sdks/python/), [pandas](/sdks/pandas/) and [Polars](/sdks/polars/) guides for full details.
+
+### SQLite, DuckDB and PostgreSQL
+
+Databases run routines only from an operator-managed directory set outside SQL: `THINKTHEN_SQL_ROUTINES` (an absolute path in the database process environment) or, in PostgreSQL, the superuser-only setting `thinkthen.routines_dir`. The directory must be owned by root or the database process user, must not be world-writable, and must contain a valid `thinkthen.lock.json`. Missing or modified lockfiles fail closed with `usage.not-allowed`.
+
+`thinkthen_call` and `thinkthen.call` always refuse `"operation": "routine"` so existing call permissions never silently enable routines. Only `thinkthen_run` / `thinkthen.run` executes routines.
+
+**SQLite** (`answer` uses native `0`/`1` integers for yes/no answers, native numbers/strings, and JSON text only for structured answers):
+
+```sql
+SELECT id, answer AS has_phi, probability, status
+FROM thinkthen_run(
+  'SELECT note_id AS id, body AS record FROM notes ORDER BY note_id',
+  'std:dq/phi-leak'
+)
+WHERE distinct_mode = 'window' AND max_asks_per_record = 8;
+```
+
+**DuckDB** (compile-time literal routine ID; snapshots the verified routine at bind time, rechecks session authorization at execution time, and emits native typed columns beside your columns—alias `id` as `item_id` so it does not clash with output `id`):
+
+```sql
+SELECT item_id, answer AS has_phi, probability, status
+FROM thinkthen_run(
+  (SELECT id AS item_id, body FROM notes),
+  'std:dq/phi-leak',
+  record := 'body',
+  distinct_mode := 'window'
+);
+```
+
+**PostgreSQL** (requires its own `GRANT EXECUTE ON FUNCTION thinkthen.run(...)`, runs under invoker security, honors `thinkthen.allowed_backends`, and returns `source thinkthen.source` alongside each answer so incremental queries read `(r.source).routine_hash`, `((r.source).service_identity).address_digest` and `(r.source).model` directly; when granting `thinkthen.choose` individually, include explicit parameter types for the static `text[]` and dynamic `choices_field` overloads):
+
+```sql
+SELECT (r.id)::integer AS note_id,
+       (r.answer)::boolean AS has_phi,
+       r.probability,
+       r.status,
+       (r.source).routine_hash
+FROM thinkthen.run(
+  'SELECT note_id AS id, body AS record FROM notes ORDER BY note_id',
+  'std:dq/phi-leak',
+  distinct_mode => 'window',
+  max_asks_per_record => 8
+) AS r;
+```
+
+In SQLite, DuckDB and PostgreSQL, each database process uses one operator routines directory (`THINKTHEN_SQL_ROUTINES` or PostgreSQL `thinkthen.routines_dir`), and per-query token and dollar usage reporting lives in the command line and language SDKs rather than SQL table outputs until Gateway 0.4.
+
+See the [SQLite](/sdks/sqlite/), [DuckDB](/sdks/duckdb/) and [PostgreSQL](/sdks/postgresql/) guides for installation and permission setup.
+
+## The standard pack (`std`)
+
+The official `std` pack ([`botassembly/thinkthen-routines`](https://github.com/botassembly/thinkthen-routines)) is bundled offline inside `thinkthen` and ships 18 Tier 1 declarative routines across six folders, each verified with `thinkthen routine verify` and paired with synthetic public evaluation sets under `evals/` runnable through `scripts/eval-pack.py`:
+
+| Folder | Routines | What they check |
+| --- | --- | --- |
+| `dq/` | `phi-leak`, `test-result-triage`, `verify-claim`, `quarantine-load`, `hedge-stored-definite`, `unit-scale-mismatch`, `diagnosis-specificity`, `negated-stored-present` | Detect identifying personal data, triage test outputs, verify claims against source text, gate suspicious loads, and catch clinical abstraction errors (hedged language stored as definite, unit or scale mismatches, dropped diagnosis specificity, and negated findings stored as present). |
+| `bioinformatics/` | `note-triage-and-pinpoint`, `scientific-zoning`, `event-factuality` | Triage clinical and scientific notes and pinpoint key passages, zone paper sections, and classify stated vs speculative events. |
+| `agents/` | `tool-call-guardrail`, `four-tier-dialogue-router`, `data-safety-route` | Gate risky agent tool calls, route dialogue turns across four tiers, and steer sensitive payloads safely. |
+| `bash/` | `flaky-test-gate` | Separate flaky test failures from genuine regressions in CI logs. |
+| `data-analysis/` | `survey-coding`, `extract-form-columns` | Code open-ended survey responses and extract structured form fields. |
+| `support-ops/` | `inbox-triage` | Route incoming support messages by urgency and queue. |
+
+## Next
+
+- [Run incremental data quality checks](/how-tos/run-incremental-data-quality-checks/) shows how to check only unseen values in SQLite, DuckDB, PostgreSQL, pandas and Polars.
+- [Build local dedupe and match workflows](/how-tos/build-local-dedupe-and-match-workflows/) combines local Python and Bash code with Tier 1 routines, dynamic `choose` and sentence-level `find`.
+- [Toolboxes](/command-line/toolboxes/) covers strictly local saved questions and opt-in shell steps.

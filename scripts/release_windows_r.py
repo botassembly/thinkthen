@@ -260,10 +260,13 @@ def universe(folder):
     r, rtools = folder / 'R', folder / 'rtools'
     run(TOOLS / 'windows' / installer, *SILENT, '/DIR=' + str(r))
     run(fetch(RTOOLS[0], folder / 'rtools.exe', RTOOLS[1]), *SILENT, '/DIR=' + str(rtools))
-    from release_rust import prepare as rust
-    rust('x86_64-pc-windows-gnu')
     env = environment(r)
     del env['RUSTFLAGS']
+    # R-universe builds with the current stable Rust, not our pin (ticket 0987).
+    run('rustup', 'toolchain', 'install', 'stable', '--profile', 'minimal', '--no-self-update',
+        '--target', 'x86_64-pc-windows-gnu', env=env)
+    env['RUSTUP_TOOLCHAIN'] = 'stable'
+    run('rustc', '--version', env=env)
     # With this set, rustc takes link.exe from PATH, where MSYS2's coreutils tool
     # comes first. Unset, it finds the Visual Studio linker itself, as R users' does.
     env.pop('VCINSTALLDIR', None)

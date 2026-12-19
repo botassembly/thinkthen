@@ -200,12 +200,32 @@ pub(crate) fn state_directory() -> Option<PathBuf> {
     Some(directory.join("thinkthen"))
 }
 
-fn path() -> Option<PathBuf> {
+/// The user's `thinkthen` configuration folder, `XDG_CONFIG_HOME` or `~/.config`.
+pub(crate) fn config_directory() -> Option<PathBuf> {
     let directory = absolute_variable("XDG_CONFIG_HOME").or_else(|| {
         let home = if cfg!(windows) { "USERPROFILE" } else { "HOME" };
         absolute_variable(home).map(|home| home.join(".config"))
     })?;
-    Some(directory.join("thinkthen").join("config.json"))
+    Some(directory.join("thinkthen"))
+}
+
+/// The user's `thinkthen` data folder, `XDG_DATA_HOME` or `~/.local/share` (`%LOCALAPPDATA%` on Windows).
+#[cfg(feature = "command")]
+pub(crate) fn data_directory() -> Option<PathBuf> {
+    let directory = absolute_variable("XDG_DATA_HOME").or_else(|| {
+        if cfg!(windows) {
+            absolute_variable("LOCALAPPDATA").or_else(|| {
+                absolute_variable("USERPROFILE").map(|home| home.join(".local").join("share"))
+            })
+        } else {
+            absolute_variable("HOME").map(|home| home.join(".local").join("share"))
+        }
+    })?;
+    Some(directory.join("thinkthen"))
+}
+
+fn path() -> Option<PathBuf> {
+    config_directory().map(|dir| dir.join("config.json"))
 }
 
 pub(crate) fn load() -> Result<BackendTable, Error> {

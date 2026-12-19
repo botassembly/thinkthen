@@ -69,6 +69,7 @@ struct Observation {
 /// before any case of the part it will be scored on is looked at.
 pub(crate) struct ChoiceFit {
     rule: ChoiceRule,
+    standardized_side_weights: BTreeMap<String, Vec<f64>>,
     options: Vec<String>,
     sides: Vec<String>,
     cases: Cases,
@@ -96,9 +97,10 @@ pub(crate) fn fit_choice_rule(
     let Some(AnnotatableQuestion::Choose(question)) = form.questions().get(main) else {
         return Err(invalid("the form needs a named main choose question"));
     };
-    let mut choices = question
-        .inner
-        .options
+    let Some(static_choices) = question.inner.static_options() else {
+        return Err(invalid("audit does not support choose with choices_field"));
+    };
+    let mut choices = static_choices
         .iter()
         .map(|option| option.label().to_owned())
         .collect::<Vec<_>>();
@@ -119,18 +121,20 @@ pub(crate) fn fit_choice_rule(
         .flatten()
         .collect::<Vec<_>>();
     let check = read(&parts.check)?;
+    let service_identity = run.manifest.effective_service_identity();
     let template = ChoiceRule {
         version: RULE_VERSION,
         question_identity: run.manifest.question_identity,
         backend: run.manifest.backend,
         model: run.manifest.model,
+        service_identity: Some(service_identity),
         main_question: main.to_owned(),
         strength: 0.0,
         choices: BTreeMap::new(),
         question: run.manifest.question,
         name: run.manifest.name,
     };
-    let rule = select(
+    let (rule, standardized_side_weights) = select(
         &training,
         check.iter().flatten(),
         template,
@@ -141,6 +145,7 @@ pub(crate) fn fit_choice_rule(
         training_cases: training.len(),
         complete_training_cases: training.iter().filter(|case| case.values.is_some()).count(),
         rule,
+        standardized_side_weights,
         options: choices,
         sides,
         held_out: parts.held_out,
@@ -207,7 +212,7 @@ fn select<'a>(
     template: ChoiceRule,
     options: &[String],
     sides: &[String],
-) -> Result<ChoiceRule, Error> {
+) -> Result<(ChoiceRule, BTreeMap<String, Vec<f64>>), Error> {
     let mut counts = vec![0_usize; options.len()];
     for case in training.iter().filter(|case| case.values.is_some()) {
         if let Some(count) = counts.get_mut(case.gold) {
@@ -249,10 +254,19 @@ fn select<'a>(
         );
         let mut rule = template.clone();
         rule.strength = strength;
+        let mut standardized_sides: BTreeMap<String, Vec<f64>> = sides
+            .iter()
+            .map(|side| (side.clone(), Vec::with_capacity(options.len())))
+            .collect();
         rule.choices = options
             .iter()
             .zip(intercepts.into_iter().zip(weights))
             .map(|(option, (mut intercept, mut weights))| {
+                for (side, &std_weight) in sides.iter().zip(weights.iter().skip(options.len())) {
+                    if let Some(list) = standardized_sides.get_mut(side) {
+                        list.push(std_weight);
+                    }
+                }
                 // Fold training centering and scaling into the saved weights.
                 for (weight, &(mean, deviation)) in weights.iter_mut().zip(&scales) {
                     *weight /= deviation;
@@ -274,24 +288,24 @@ fn select<'a>(
                 (option.clone(), weights)
             })
             .collect();
-        rule
+        (rule, standardized_sides)
     };
     let quality = |rule: &ChoiceRule| {
         let scores = scores(check.clone().map(|case| (case.gold, correct(rule, case))));
         (scores.balanced_accuracy, scores.accuracy)
     };
     let [strongest, remaining @ ..] = [1.0, 0.1, 0.01, 0.001];
-    let mut best_rule = fit(strongest);
-    let mut best_quality = quality(&best_rule);
+    let mut best_fit = fit(strongest);
+    let mut best_quality = quality(&best_fit.0);
     for strength in remaining {
         let candidate = fit(strength);
-        let candidate_quality = quality(&candidate);
+        let candidate_quality = quality(&candidate.0);
         if candidate_quality > best_quality {
             best_quality = candidate_quality;
-            best_rule = candidate;
+            best_fit = candidate;
         }
     }
-    Ok(best_rule)
+    Ok(best_fit)
 }
 
 /// Gradient descent on class-weighted softmax loss with an L2 penalty of
@@ -444,12 +458,9 @@ impl ChoiceFit {
             .sides
             .iter()
             .filter(|side| {
-                self.rule.choices.values().all(|weights| {
-                    weights
-                        .side
-                        .get(*side)
-                        .is_none_or(|weight| weight.abs() < negligible)
-                })
+                self.standardized_side_weights
+                    .get(*side)
+                    .is_none_or(|weights| weights.iter().all(|weight| weight.abs() < negligible))
             })
             .cloned()
             .collect();

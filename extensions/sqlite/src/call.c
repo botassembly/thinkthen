@@ -33,6 +33,11 @@ static int call_connect(sqlite3 *db, void *aux, int argc, const char *const *arg
 }
 
 static int call_best_index(sqlite3_vtab *base, sqlite3_index_info *index) {
+    CallTable *table = (CallTable *)base;
+    if (table->connection->source_depth > 0) {
+        base->zErrMsg = sqlite3_mprintf("usage.not-allowed: nested thinkthen_* calls inside source_sql are not allowed");
+        return SQLITE_ERROR;
+    }
     int found = -1;
     for (int i = 0; i < index->nConstraint; i++) {
         if (index->aConstraint[i].iColumn != 1) continue;
@@ -121,6 +126,9 @@ static int call_filter(sqlite3_vtab_cursor *base, int mask, const char *plan, in
     (void)mask; (void)plan; (void)argc;
     CallCursor *cursor = (CallCursor *)base;
     Connection *connection = ((CallTable *)base->pVtab)->connection;
+    if (connection->source_depth > 0)
+        return call_failed(cursor, SQLITE_ERROR,
+            sqlite3_mprintf("usage.not-allowed: nested thinkthen_* calls inside source_sql are not allowed"));
     call_reset(cursor);
     cursor->rowid = 0;
     cursor->request = sqlite3_value_dup(argv[0]);

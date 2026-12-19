@@ -171,6 +171,7 @@ pub(super) fn client(
         settings.insert("url".into(), url.into());
     }
     let mut engine = Settings::from_json(&Value::Object(settings).to_string())?
+        .attempt_timeout_seconds(value(matches, "timeout"))?
         .engine(|key| std::env::var(key).ok())?;
     engine.account = account.clone();
     account.set_price(engine.backend_price());
@@ -205,6 +206,11 @@ pub(super) fn diagnostic_color() -> clap::ColorChoice {
 pub(super) enum OutputFormat {
     Text,
     Json,
+}
+#[derive(Clone, clap::ValueEnum)]
+pub(super) enum FindBy {
+    Line,
+    Sentence,
 }
 pub(super) fn choices<T: clap::ValueEnum>() -> clap::builder::PossibleValuesParser {
     clap::builder::PossibleValuesParser::new(

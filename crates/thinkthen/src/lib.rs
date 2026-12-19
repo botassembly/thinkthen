@@ -169,6 +169,7 @@ mod engine;
 mod experiment;
 mod operation;
 mod retry;
+mod routine;
 mod settings;
 mod traits;
 mod transport;
@@ -188,9 +189,15 @@ pub use contract_driver::{
 pub use contract_driver::{AnyRowStream, ItemStream, KeptStream, RecordRowStream, RowStream};
 pub use contract_request::Request;
 pub use core::image::Image;
+pub use core::routine::{
+    MAX_ROUTINE_STEPS, RoutineAnswerType, RoutineId, RoutineInput, RowCardinality, StepWhen,
+    WhenAnswer, validate_routine_id, validate_routine_name,
+};
 #[doc(hidden)]
 pub use core::{ABI_VERSION, OffsetUnit};
-pub use core::{Class, Code, Cut, Error, Family, Language, Pointer, Probability, Threshold};
+pub use core::{
+    Class, Code, Cut, Distinct, Error, Family, Language, Pointer, Probability, Threshold,
+};
 pub(crate) use core::{ErrorKind, Hint, Limits};
 #[cfg(feature = "command")]
 pub(crate) use core::{TOOLBOX_LIMIT, escape_diagnostic};
@@ -204,13 +211,16 @@ pub use operation::{
     row_text, saved_row_schema,
 };
 pub use questions::{
-    AnnotatableQuestion, Annotate, Choose, Decide, Filter, Find, FunctionName, Question, Rank,
-    Recognize, Relate, RelationRule, Score, SimpleQuestion, Tag, Toolbox,
+    AnnotatableQuestion, Annotate, Choose, Decide, Filter, Find, FindUnit, FunctionName, Question,
+    Rank, Recognize, Relate, RelationRule, Score, SimpleQuestion, Tag, Toolbox,
 };
 pub use records::{Record, RecordId};
 pub use results::*;
 pub use retry::Cancel;
 pub(crate) use retry::RetryPolicy;
+pub use routine::{
+    Routine, RoutineDescription, RoutineListResponse, RoutineRegistry, RoutineSummary,
+};
 pub use settings::{BackendName, Retry, Settings};
 pub use usage::{TokenUsage, Usage};
 #[cfg(feature = "command")]

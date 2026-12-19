@@ -115,7 +115,7 @@ for row in topic.iter_rows(named=True):
         print(team_for(Topic(row["answer"])))
 ```
 
-The answer column is a Polars `Enum` whose domain is the choices' text values. Cells read into Python are strings; after checking status, construct `Topic` and pass it to the typed `team_for` function. A type checker reports its missing return when you add an Enum member without a branch; it does not check the completeness of an untyped loop over DataFrame rows. The model reads `billing`, not the Python name `BILLING`. A string list also works. choose can be unsure even with no threshold: its default bar is 0.5 on the best choice, and all choices may fall below it. `threshold=0.3` changes that bar. Missing choice cells remain null rather than gaining an extra category.
+The answer column is a Polars `Enum` whose domain is the choices' text values. Cells read into Python are strings; after checking status, construct `Topic` and pass it to the typed `team_for` function. A type checker reports its missing return when you add an Enum member without a branch; it does not check the completeness of an untyped loop over DataFrame rows. The model reads `billing`, not the Python name `BILLING`. A string list also works. For per-record candidate lists, pass `choices_field="/candidates"` (and optional `none_of_the_above=`) instead of `choices=`; the returned column has Polars `String` dtype. choose can be unsure even with no threshold: its default bar is 0.5 on the best choice, and all choices may fall below it. `threshold=0.3` changes that bar. Missing choice cells remain null rather than gaining an extra category.
 
 ## Many records
 
@@ -389,7 +389,7 @@ Plain `errors="coerce"` warns once if records or entries failed, with failure co
 | Function | Plain answer dtype |
 | --- | --- |
 | decide | `Boolean` |
-| choose | `Enum` of the choice text values |
+| choose | `Enum` of the choice text values (or `String` for dynamic `choices_field`) |
 | tag | `List(String)` |
 | score | `Float64` |
 | rank | `Int64` |
@@ -400,6 +400,10 @@ Plain `errors="coerce"` warns once if records or entries failed, with failure co
 | filter | Kept input Series or DataFrame |
 
 All calls are eager. Materialize the answer once, attach it to a frame, then build or collect lazy queries over that data. ThinkThen is not registered on `Expr` or `LazyFrame`; repeated collection of a lazy query over materialized answers makes no new model calls. Empty inputs retain the declared answer schema and make no requests. Bound the input before calling if you want to limit cost; `top` limits retained rank answers, not the records judged.
+
+### Routines and execution controls
+
+Run any admitted Tier 1 routine across a Series or DataFrame with `.thinkthen.run(routine, field="/clinical_note", distinct="window", max_asks_per_record=..., details=..., errors=...)`, passing a `tt.Routine`, an installed `<pack>:<path>` ID, or a local `.json` path. The accessor reuses `field=` to bind a DataFrame column into the routine's `text_field`, preserves plain/details/`errors="coerce"` + `.thinkthen.failures()` semantics, leaves skipped steps in gated multi-step routines as `null` (including `<step>_status`) rather than inheriting `"answered"` from the parent row, populates `routine_id`, `routine_hash` and `service_identity` inside the `source` struct, and returns the filtered frame with original record IDs for `row_cardinality == "filter"` routines. Table methods also accept `distinct=` and `max_asks_per_record=`, and `tt.Client(timeout=...)` sets the per-attempt timeout in seconds.
 
 ## Saved questions
 

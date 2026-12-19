@@ -38,6 +38,7 @@ pub(crate) fn lines(
         name: None,
         backend: crate::BackendName::Stub,
         model: "none".into(),
+        service_identity: None,
         input_representation: "review-labels/v1".into(),
         offset_unit: crate::OffsetUnit::CodePoints,
         expected_cases: answers.iter().map(|line| line.id.clone()).collect(),

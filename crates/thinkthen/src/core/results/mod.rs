@@ -265,6 +265,29 @@ pub struct Source {
     pub(crate) question_identity: String,
     pub(crate) backend: crate::core::BackendName,
     pub(crate) model: String,
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "ServiceIdentity")]
+    pub(crate) service_identity: Option<ServiceIdentity>,
+    /// Canonical routine identifier when this row was produced by a routine.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub(crate) routine_id: Option<String>,
+    /// Content digest (`sha256:...`) of the routine definition when produced by a routine.
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "String")]
+    pub(crate) routine_hash: Option<String>,
 }
 impl Source {
     /// The caller's execution name, independent of toolbox selection.
@@ -286,6 +309,21 @@ impl Source {
     #[must_use]
     pub fn model(&self) -> &str {
         &self.model
+    }
+    /// The stable, non-secret identity of the service and model that answered.
+    #[must_use]
+    pub const fn service_identity(&self) -> Option<&ServiceIdentity> {
+        self.service_identity.as_ref()
+    }
+    /// The canonical routine identifier, when this row was produced by a routine.
+    #[must_use]
+    pub fn routine_id(&self) -> Option<&str> {
+        self.routine_id.as_deref()
+    }
+    /// The routine content digest (`sha256:...`), when this row was produced by a routine.
+    #[must_use]
+    pub fn routine_hash(&self) -> Option<&str> {
+        self.routine_hash.as_deref()
     }
 }
 #[derive(Clone)]
@@ -334,11 +372,18 @@ pub struct Row<F: Function, T = ()> {
     #[schemars(with = "RecordId")]
     id: Option<RecordId>,
     source: Source,
+    #[serde(
+        default,
+        deserialize_with = "optional_value",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schemars(with = "RuleMetadata")]
+    rule: Option<RuleMetadata>,
     #[serde(skip)]
     #[schemars(skip)]
     original: Option<Box<super::records::Record>>,
     #[serde(flatten)]
-    #[schemars(schema_with = "shape::outcome_schema::<F>")]
+    #[schemars(schema_with = "shape::row_outcome_schema::<F>")]
     outcome: Outcome<F::Answer, F::Detail>,
 }
 impl Row<questions::Rank> {
@@ -362,13 +407,23 @@ impl<F: Function> Row<F> {
             position,
             id,
             source,
+            rule: None,
             original: None,
             outcome,
         }
     }
+    pub(crate) fn with_rule(mut self, rule: Option<RuleMetadata>) -> Self {
+        self.rule = rule;
+        self
+    }
     pub(crate) fn at_position(mut self, position: NonZeroU64) -> Self {
         self.position = position;
         self
+    }
+    pub(crate) fn into_outcome_and_rule(
+        self,
+    ) -> (Outcome<F::Answer, F::Detail>, Option<RuleMetadata>) {
+        (self.outcome, self.rule)
     }
     pub(crate) fn with_original(mut self, original: Option<super::records::Record>) -> Self {
         self.original = original.map(Box::new);
@@ -392,6 +447,7 @@ impl<F: Function> Row<F> {
             position: self.position,
             id: self.id,
             source: self.source,
+            rule: self.rule,
             original: self.original,
             outcome,
         })
@@ -403,6 +459,7 @@ impl<F: Function> Row<F> {
             position: self.position,
             id: self.id,
             source: self.source,
+            rule: self.rule,
             original: None,
             outcome: self.outcome,
         }
@@ -438,6 +495,11 @@ impl<F: Function, T> Row<F, T> {
     #[must_use]
     pub const fn source(&self) -> &Source {
         &self.source
+    }
+    /// Side-question rule execution metadata, when this row was produced by a fitted rule.
+    #[must_use]
+    pub const fn rule(&self) -> Option<&RuleMetadata> {
+        self.rule.as_ref()
     }
     /// The typed status-specific result.
     #[must_use]
@@ -514,6 +576,7 @@ impl<F: Function, T, U> PartialEq<Row<F, U>> for Row<F, T> {
         self.position == other.position
             && self.id == other.id
             && self.source == other.source
+            && self.rule == other.rule
             && self.outcome == other.outcome
     }
 }

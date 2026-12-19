@@ -4,6 +4,18 @@
   "description": "A canonical question and its initial input records.",
   "type": "object",
   "properties": {
+    "distinct": {
+      "description": "Whole-call stateless deduplication: \"exact\", \"window\", or a positive integer window size.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Distinct"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
     "image_records": {
       "description": "PNG or JPEG file bytes as padded standard base64. These follow any JSON records.",
       "type": "array",
@@ -11,6 +23,16 @@
       "items": {
         "$ref": "#/$defs/Image"
       }
+    },
+    "max_asks_per_record": {
+      "description": "Maximum asks allowed per record across all rounds.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "uint",
+      "default": null,
+      "minimum": 1
     },
     "name": {
       "type": [
@@ -83,6 +105,37 @@
         "description"
       ]
     },
+    "Distinct": {
+      "description": "Whole-call stateless deduplication: \"exact\", \"window\", or a positive integer window size.",
+      "anyOf": [
+        {
+          "type": "string",
+          "enum": [
+            "exact",
+            "window"
+          ]
+        },
+        {
+          "type": "integer",
+          "minimum": 1
+        }
+      ]
+    },
+    "FindUnit": {
+      "description": "How `find` splits a document into selectable units.",
+      "oneOf": [
+        {
+          "description": "Nonblank lines separated by `\\n` (default).",
+          "type": "string",
+          "const": "line"
+        },
+        {
+          "description": "Sentences split deterministically with exact Unicode scalar offsets.",
+          "type": "string",
+          "const": "sentence"
+        }
+      ]
+    },
     "Image": {
       "description": "A PNG or JPEG supplied as an image record.",
       "type": "string"
@@ -139,12 +192,18 @@
               },
               "minItems": 2
             },
+            "choices_field": {
+              "$ref": "#/$defs/Pointer"
+            },
             "field": {
               "$ref": "#/$defs/Pointer"
             },
             "function": {
               "type": "string",
               "const": "choose"
+            },
+            "none_of_the_above": {
+              "$ref": "#/$defs/AnswerOption"
             },
             "question": {
               "type": "string"
@@ -155,10 +214,40 @@
             }
           },
           "additionalProperties": false,
+          "oneOf": [
+            {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "choices_field"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "none_of_the_above"
+                    ]
+                  }
+                ]
+              },
+              "required": [
+                "choices"
+              ]
+            },
+            {
+              "not": {
+                "required": [
+                  "choices"
+                ]
+              },
+              "required": [
+                "choices_field"
+              ]
+            }
+          ],
           "required": [
             "function",
-            "question",
-            "choices"
+            "question"
           ]
         },
         {
@@ -237,6 +326,10 @@
             "threshold": {
               "$ref": "#/$defs/Cut",
               "default": 0.5
+            },
+            "unit": {
+              "$ref": "#/$defs/FindUnit",
+              "default": "line"
             }
           },
           "additionalProperties": false,
@@ -358,12 +451,18 @@
               },
               "minItems": 2
             },
+            "choices_field": {
+              "$ref": "#/$defs/Pointer"
+            },
             "field": {
               "$ref": "#/$defs/Pointer"
             },
             "function": {
               "type": "string",
               "const": "choose"
+            },
+            "none_of_the_above": {
+              "$ref": "#/$defs/AnswerOption"
             },
             "question": {
               "type": "string"
@@ -374,10 +473,40 @@
             }
           },
           "additionalProperties": false,
+          "oneOf": [
+            {
+              "not": {
+                "anyOf": [
+                  {
+                    "required": [
+                      "choices_field"
+                    ]
+                  },
+                  {
+                    "required": [
+                      "none_of_the_above"
+                    ]
+                  }
+                ]
+              },
+              "required": [
+                "choices"
+              ]
+            },
+            {
+              "not": {
+                "required": [
+                  "choices"
+                ]
+              },
+              "required": [
+                "choices_field"
+              ]
+            }
+          ],
           "required": [
             "function",
-            "question",
-            "choices"
+            "question"
           ]
         },
         {
@@ -456,6 +585,10 @@
             "threshold": {
               "$ref": "#/$defs/Cut",
               "default": 0.5
+            },
+            "unit": {
+              "$ref": "#/$defs/FindUnit",
+              "default": "line"
             }
           },
           "additionalProperties": false,

@@ -18,7 +18,7 @@ pub use choice::{Choice, Choices};
 pub mod __choice;
 mod option;
 pub use option::AnswerOption;
-use option::OptionWire;
+pub(crate) use option::OptionWire;
 mod predicates;
 mod relations;
 mod saved;
@@ -31,6 +31,7 @@ pub(crate) use selectors::{missing_question, select_as};
 #[cfg(feature = "command")]
 pub(crate) mod command;
 mod threshold_input;
+pub use crate::core::FindUnit;
 pub use annotation::Annotate;
 pub(crate) use annotation::AnnotateWire;
 use collection::RankWire;
@@ -339,12 +340,21 @@ fn admit_field(value: Option<String>) -> Result<Option<Pointer>, Error> {
 }
 
 impl Question {
+    pub(crate) fn retains_root(&self) -> bool {
+        match self {
+            Self::Choose(question) => question.is_dynamic(),
+            Self::Annotate(_) => true,
+            _ => false,
+        }
+    }
+
     pub(crate) fn check_image(&self) -> Result<(), crate::core::Error> {
-        if matches!(
-            self,
-            Self::Decide(_) | Self::Choose(_) | Self::Tag(_) | Self::Score(_)
-        ) && self.field_pointer().is_root()
-        {
+        let supported = match self {
+            Self::Decide(_) | Self::Tag(_) | Self::Score(_) => true,
+            Self::Choose(question) => !question.is_dynamic(),
+            _ => false,
+        };
+        if supported && self.field_pointer().is_root() {
             Ok(())
         } else {
             Err(crate::core::Error::from_contract(

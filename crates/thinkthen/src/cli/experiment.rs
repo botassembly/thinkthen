@@ -41,6 +41,7 @@ pub(super) const INHERITED: &[&str] = &[
     "url",
     "batch",
     "max-requests",
+    "timeout",
     "usage",
     "quiet",
     "color",

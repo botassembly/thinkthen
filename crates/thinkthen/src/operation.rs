@@ -130,6 +130,8 @@ enum Reach {
     /// Ask configured backends other than the client's own, as every fitted
     /// route does, since the fitter keeps two or more.
     Backends,
+    /// Execute or inspect Tier 1 declarative routines, requiring explicit opt-in.
+    Routines,
 }
 
 /// One operation the general call runs: its name, what it may do, how its
@@ -157,6 +159,13 @@ const OPERATIONS: &[Operation] = &[
         admit: admit_ask,
         input: ask_input,
         output: row_output,
+    },
+    Operation {
+        name: "routine",
+        reach: &[Reach::Routines],
+        admit: admit_routine,
+        input: routine_input,
+        output: routine_output,
     },
     Operation {
         name: "route",
@@ -246,6 +255,7 @@ enum Kind {
     /// The request, and the kept view when it asks for one.
     Ask(Request, Option<KeptView>),
     Rule(Box<Rule>, RuleRecords),
+    Routine(Box<crate::routine::RoutineAction>),
     Route(Box<Routing>),
     Experiment(Box<experiment::Request>),
     Audit(Box<AuditRequest>),
@@ -271,15 +281,28 @@ struct RuleAsk {
     /// answers as it was fitted. Only beside `rule`: a question names its own.
     #[serde(default)]
     function: Option<FunctionName>,
+    /// Explicitly permit running a fitted rule against a different service or model
+    /// than it was fitted on. Refused in governed serving hosts.
+    #[serde(default)]
+    allow_model_mismatch: bool,
     #[serde(default)]
     records: Vec<Value>,
     /// PNG or JPEG file bytes as padded standard base64. These follow any JSON records.
     #[serde(default)]
     image_records: Vec<Image>,
+    /// Whole-call stateless deduplication: "exact", "window", or a positive integer window size.
+    #[serde(default)]
+    distinct: Option<crate::Distinct>,
+    /// Maximum asks allowed per record across all rounds.
+    #[serde(default)]
+    max_asks_per_record: Option<std::num::NonZeroUsize>,
 }
 
 #[derive(Debug)]
-struct RuleRecords {
+pub(super) struct RuleRecords {
+    pub(super) allow_model_mismatch: bool,
+    pub(super) distinct: Option<crate::Distinct>,
+    pub(super) max_asks_per_record: Option<std::num::NonZeroUsize>,
     records: Vec<Value>,
     image_records: Vec<Image>,
 }
@@ -360,10 +383,16 @@ impl Admitted {
             }
             Kind::Rule(rule, records) => {
                 let engine = client()?;
-                let request = rule
-                    .request(&engine)?
+                let mut request = rule
+                    .request(&engine, records.allow_model_mismatch)?
                     .with_records(records.records)
                     .with_image_records(records.image_records);
+                if let Some(distinct) = records.distinct {
+                    request = request.with_distinct(distinct)?;
+                }
+                if let Some(limit) = records.max_asks_per_record {
+                    request = request.with_max_asks_per_record(limit);
+                }
                 State::Rows(Box::new(Rows {
                     driver: Driver::open(&engine, &request, offsets)?,
                     rule: Some(rule),
@@ -371,6 +400,84 @@ impl Admitted {
                     settled: 0,
                 }))
             }
+            Kind::Routine(action) => match *action {
+                crate::routine::RoutineAction::List { tag } => {
+                    let list = allowed.registry().map_or_else(
+                        || crate::routine::RoutineListResponse {
+                            routines: Vec::new(),
+                        },
+                        |registry| registry.list(tag.as_deref()),
+                    );
+                    let encoded = serde_json::to_value(list).map_err(|_| {
+                        Error::from_contract(
+                            Code::InternalBug,
+                            "the routine list could not be encoded",
+                        )
+                    })?;
+                    State::Report(VecDeque::from([encoded]))
+                }
+                crate::routine::RoutineAction::Describe { id } => {
+                    let registry = allowed.registry().ok_or_else(|| {
+                        Error::from_contract(
+                            Code::UsageName,
+                            diagnostic::requirement(
+                                "id",
+                                "a registered routine identifier",
+                                &format!("unknown routine `{id}`"),
+                            ),
+                        )
+                    })?;
+                    let routine = registry.get(&id)?;
+                    let encoded = serde_json::to_value(routine.describe()).map_err(|_| {
+                        Error::from_contract(
+                            Code::InternalBug,
+                            "the routine description could not be encoded",
+                        )
+                    })?;
+                    State::Report(VecDeque::from([encoded]))
+                }
+                crate::routine::RoutineAction::Run {
+                    id,
+                    records,
+                    distinct,
+                    max_asks_per_record,
+                } => {
+                    let registry = allowed.registry().ok_or_else(|| {
+                        Error::from_contract(
+                            Code::UsageName,
+                            diagnostic::requirement(
+                                "id",
+                                "a registered routine identifier",
+                                &format!("unknown routine `{id}`"),
+                            ),
+                        )
+                    })?;
+                    let routine = registry.get(&id)?.clone();
+                    let (effective_distinct, effective_cap) =
+                        routine.validate_run_controls(distinct, max_asks_per_record)?;
+                    let mut engine = client()?;
+                    engine.governed = true;
+                    if routine.is_single_step() {
+                        State::RoutineSingle(Box::new(crate::routine::RoutineSingle::open(
+                            routine,
+                            &engine,
+                            &records,
+                            effective_distinct,
+                            effective_cap,
+                            offsets,
+                        )?))
+                    } else {
+                        State::RoutineMulti(Box::new(crate::routine::RoutineMulti::open(
+                            routine,
+                            engine.for_call(),
+                            &records,
+                            effective_distinct,
+                            effective_cap,
+                            offsets,
+                        )?))
+                    }
+                }
+            },
             Kind::Route(routing) => {
                 let engine = Box::new(client()?.for_call());
                 State::Later(Some(Box::new(Later::Route(routing, engine))))
@@ -445,6 +552,8 @@ pub struct OperationCall {
 #[derive(Debug)]
 enum State {
     Rows(Box<Rows>),
+    RoutineSingle(Box<crate::routine::RoutineSingle>),
+    RoutineMulti(Box<crate::routine::RoutineMulti>),
     /// Results already made, read one at a time.
     Report(VecDeque<Value>),
     /// An operation that starts on the first read, then gives its results.
@@ -843,6 +952,8 @@ impl OperationCall {
     fn new(state: State, language: Language) -> Self {
         let cancel = match &state {
             State::Rows(rows) => rows.driver.cancellation(),
+            State::RoutineSingle(routine) => routine.cancellation(),
+            State::RoutineMulti(routine) => routine.cancellation(),
             State::Later(Some(later)) => later.cancellation(),
             State::Later(None) | State::Running(_) | State::Report(_) | State::Failed(_) => {
                 Cancel::default()
@@ -908,6 +1019,14 @@ impl OperationCall {
                 .next_row(within)
                 .map(|event| event.map(Into::into))
                 .map_err(|error| error.for_language(self.language)),
+            State::RoutineSingle(routine) => routine
+                .next_row(within)
+                .map(|event| event.map(Into::into))
+                .map_err(|error| error.for_language(self.language)),
+            State::RoutineMulti(routine) => routine
+                .next_row(within)
+                .map(|event| event.map(Into::into))
+                .map_err(|error| error.for_language(self.language)),
             State::Report(_) | State::Later(_) | State::Running(_) | State::Failed(_) => {
                 Err(crate::contract_driver::abi_error())
             }
@@ -959,6 +1078,10 @@ impl OperationCall {
             State::Rows(rows) => rows
                 .next_step(within)
                 .map_err(|error| error.for_language(self.language)),
+            State::RoutineSingle(routine) => encode_routine_event(routine.next_row(within))
+                .map_err(|error| error.for_language(self.language)),
+            State::RoutineMulti(routine) => encode_routine_event(routine.next_row(within))
+                .map_err(|error| error.for_language(self.language)),
             State::Failed(error) => Err(error.clone()),
             State::Report(_) if self.cancel.is_cancelled() => Err(crate::retry::cancelled()),
             State::Report(results) => Ok(Some(
@@ -980,6 +1103,8 @@ impl OperationCall {
     pub fn settled(&self) -> u64 {
         match &self.state {
             State::Rows(rows) => rows.settled,
+            State::RoutineSingle(routine) => routine.settled(),
+            State::RoutineMulti(routine) => routine.settled(),
             State::Report(_) | State::Later(_) | State::Running(_) | State::Failed(_) => 0,
         }
     }
@@ -988,7 +1113,12 @@ impl OperationCall {
     pub fn failed(&self) -> impl Iterator<Item = &AnyRow> {
         let kept = match &self.state {
             State::Rows(rows) => rows.kept.as_ref(),
-            State::Report(_) | State::Later(_) | State::Running(_) | State::Failed(_) => None,
+            State::RoutineSingle(_)
+            | State::RoutineMulti(_)
+            | State::Report(_)
+            | State::Later(_)
+            | State::Running(_)
+            | State::Failed(_) => None,
         };
         kept.into_iter().flat_map(KeptRows::failed)
     }
@@ -999,6 +1129,8 @@ impl OperationCall {
     pub fn send(&mut self, record: Record) -> Result<(), Error> {
         match &mut self.state {
             State::Rows(rows) => rows.driver.send(record),
+            State::RoutineSingle(routine) => routine.send(record),
+            State::RoutineMulti(routine) => routine.send(record),
             State::Report(_) | State::Later(_) | State::Running(_) | State::Failed(_) => {
                 Err(crate::contract_driver::abi_error())
             }
@@ -1007,8 +1139,11 @@ impl OperationCall {
 
     /// Say that no more records follow.
     pub fn end_input(&mut self) {
-        if let State::Rows(rows) = &mut self.state {
-            rows.driver.end_input();
+        match &mut self.state {
+            State::Rows(rows) => rows.driver.end_input(),
+            State::RoutineSingle(routine) => routine.end_input(),
+            State::RoutineMulti(routine) => routine.end_input(),
+            State::Report(_) | State::Later(_) | State::Running(_) | State::Failed(_) => {}
         }
     }
 
@@ -1130,6 +1265,9 @@ fn admit_ask(mut fields: Fields) -> Result<Kind, Error> {
         return Ok(Kind::Rule(
             Box::new(rule),
             RuleRecords {
+                allow_model_mismatch: ask.allow_model_mismatch,
+                distinct: ask.distinct,
+                max_asks_per_record: ask.max_asks_per_record,
                 records: ask.records,
                 image_records: ask.image_records,
             },
@@ -1187,6 +1325,94 @@ const KEPT_VIEWS: [(&str, KeptView); 2] = [
     ("kept_only", KeptView::Only),
     ("kept_and_failed", KeptView::AndFailed),
 ];
+
+/// `routine` lists, describes, or runs an admitted Tier 1 routine by canonical ID.
+fn admit_routine(fields: Fields) -> Result<Kind, Error> {
+    let action_raw = fields
+        .iter()
+        .find(|(key, _)| key == "action")
+        .map(|(_, value)| value.get());
+    let action = match action_raw {
+        Some(raw) if raw.starts_with('"') => {
+            serde_json::from_str::<String>(raw).map_err(|error| request_error(&error))?
+        }
+        Some(_) => {
+            return Err(invalid(diagnostic::requirement(
+                "action",
+                "\"list\", \"describe\", or \"run\"",
+                "a value that is not a string",
+            )));
+        }
+        None => {
+            return Err(invalid(diagnostic::requirement(
+                "action",
+                "\"list\", \"describe\", or \"run\"",
+                "no action member",
+            )));
+        }
+    };
+    let parsed = match action.as_str() {
+        "list" => {
+            let req: crate::routine::ListRequest = members(&fields)?;
+            crate::routine::RoutineAction::List { tag: req.tag }
+        }
+        "describe" => {
+            let req: crate::routine::DescribeRequest = members(&fields)?;
+            let _ = crate::core::routine::validate_routine_id(&req.id)?;
+            crate::routine::RoutineAction::Describe { id: req.id }
+        }
+        "run" => {
+            let req: crate::routine::RunRequest = members(&fields)?;
+            let _ = crate::core::routine::validate_routine_id(&req.id)?;
+            crate::routine::RoutineAction::Run {
+                id: req.id,
+                records: req.records,
+                distinct: req.distinct,
+                max_asks_per_record: req.max_asks_per_record,
+            }
+        }
+        other => {
+            return Err(invalid(diagnostic::unknown_option_value(
+                "action",
+                other,
+                &["list", "describe", "run"],
+            )));
+        }
+    };
+    Ok(Kind::Routine(Box::new(parsed)))
+}
+
+fn routine_input() -> Value {
+    any_of([
+        schemars::schema_for!(crate::routine::ListRequest).to_value(),
+        schemars::schema_for!(crate::routine::DescribeRequest).to_value(),
+        schemars::schema_for!(crate::routine::RunRequest).to_value(),
+    ])
+}
+
+fn routine_output() -> Value {
+    any_of([
+        schemars::schema_for!(crate::routine::RoutineListResponse).to_value(),
+        schemars::schema_for!(crate::routine::RoutineDescription).to_value(),
+        row_output(),
+    ])
+}
+
+fn encode_routine_event(event: Result<Option<Event>, Error>) -> Result<Option<Step>, Error> {
+    match event? {
+        None => Ok(None),
+        Some(Event::Row(row)) => {
+            let kept = matches!(row, AnyRow::Filter(_)).then(|| keeps(&row));
+            let mut value = encode(row)?;
+            if let (Some(kept), Value::Object(object)) = (kept, &mut value) {
+                object.insert("kept".to_owned(), kept.into());
+            }
+            Ok(Some(Step::Result(value)))
+        }
+        Some(Event::NeedsInput) => Ok(Some(Step::NeedsInput)),
+        Some(Event::Finished) => Ok(Some(Step::Finished)),
+    }
+}
 
 /// `route` takes a saved routing rule and the records it routes.
 fn admit_route(fields: Fields) -> Result<Kind, Error> {

@@ -16,15 +16,16 @@ FIELDS = {'rule': ['source', 'target', 'relation', 'reads', 'either'],
 
 
 def shape(database, query):
-    # Feature: all ten functions share one row layout with the answer right after id.
+    # Feature: all ten functions (and dynamic choose overload) share one row layout with the answer right after id.
     rows = query(database, """SELECT p.proname, array_agg(a.name ORDER BY a.n), array_agg(format_type(a.type, NULL) ORDER BY a.n)
         FROM pg_proc p, unnest(p.proargnames, p.proargmodes::text[], p.proallargtypes) WITH ORDINALITY a(name, mode, type, n)
-        WHERE p.pronamespace = 'thinkthen'::regnamespace AND a.mode = 't' AND p.proname <> 'call' GROUP BY p.proname""")
+        WHERE p.pronamespace = 'thinkthen'::regnamespace AND a.mode = 't' AND p.proname NOT IN ('call', 'run') GROUP BY p.oid, p.proname""")
     # format_type omits the schema when thinkthen is on the search path.
     bare = lambda kind: kind.removeprefix('thinkthen.')
-    assert {name: [(column, bare(kind)) for column, kind in zip(columns, types)] for name, columns, types in rows} == {
-        function: [(column, bare(answer if kind is None else kind)) for column, kind in SHARED]
-        for function, answer in FUNCTIONS.items()}, rows
+    for name, columns, types in rows:
+        expected = [(column, bare(FUNCTIONS[name] if kind is None else kind)) for column, kind in SHARED]
+        assert [(column, bare(kind)) for column, kind in zip(columns, types)] == expected, (name, columns, types)
+    assert {name for name, _, _ in rows} == set(FUNCTIONS), rows
     # Feature: rules name their relation as rows do, span fields avoid the reserved word end,
     # and no type shadows the built-in name.
     for kind, fields in FIELDS.items():
@@ -37,11 +38,11 @@ def shape(database, query):
 def help_text(database, query):
     # Feature: \df+, \dT+ and pg_settings describe every function, type and setting.
     assert query(database, """SELECT count(*), count(obj_description(oid, 'pg_proc')) FROM pg_proc
-        WHERE pronamespace = 'thinkthen'::regnamespace""") == [(11, 11)]
+        WHERE pronamespace = 'thinkthen'::regnamespace""") == [(13, 13)]
     assert query(database, """SELECT typname FROM pg_type WHERE typnamespace = 'thinkthen'::regnamespace
         AND typtype IN ('c', 'e') AND obj_description(oid, 'pg_type') IS NULL""") == []
     settings = query(database, 'SELECT name, short_desc FROM pg_settings WHERE name LIKE %s', ('thinkthen.%',))
-    assert len(settings) == 7 and all(description and not description.startswith('ThinkThen ')
+    assert len(settings) == 8 and all(description and not description.startswith('ThinkThen ')
                                       for _, description in settings), settings
 
 

@@ -31,18 +31,30 @@ TAIL = [('name', 'text', 'NULL'), ('params', 'jsonb', "'[]'::jsonb"),
 for function, row in FUNCTIONS.items():
     names = arguments(function)
     required = set(row['required']) - {'function'}
+    # The static thinkthen.choose signature keeps choices required; dynamic choose adds an overload in T6.
+    if function == 'choose':
+        required.add('choices')
     own = [(name, TYPES[name], None if name in required else 'NULL') for name in ORDER if name in names]
     raising = [] if function == 'filter' else [('raise_if_failed', 'boolean', 'false')]
     parameters = [('source_sql', 'text', None)] + own + LOCAL.get(function, []) + raising + TAIL
     declared = ', '.join(name + ' ' + kind + ('' if default is None else ' DEFAULT ' + default)
                          for name, kind, default in parameters)
     signature = ', '.join(kind for _, kind, _ in parameters)
-    sql, count = re.subn(r'(CREATE FUNCTION thinkthen\.' + function + r')\([^()]*\)',
-                         lambda match: match[1] + '(' + declared + ')', sql)
-    assert count == 1, function
-    sql, count = re.subn(r'((?:REVOKE EXECUTE ON|COMMENT ON) FUNCTION thinkthen\.' + function + r')\([^()]*\)',
-                         lambda match: match[1] + '(' + signature + ')', sql)
-    assert count == 2, function
+    if function == 'choose':
+        # Update only the static thinkthen.choose(choices text[]) overload; leave the dynamic overload intact.
+        sql, count = re.subn(r'(CREATE FUNCTION thinkthen\.choose)\((?=[^()]*choices text\[\])[^()]*\)',
+                             lambda match: match[1] + '(' + declared + ')', sql)
+        assert count == 1, function
+        sql, count = re.subn(r'((?:REVOKE EXECUTE ON|COMMENT ON) FUNCTION thinkthen\.choose)\(text, text, text\[\][^()]*\)',
+                             lambda match: match[1] + '(' + signature + ')', sql)
+        assert count == 2, function
+    else:
+        sql, count = re.subn(r'(CREATE FUNCTION thinkthen\.' + function + r')\([^()]*\)',
+                             lambda match: match[1] + '(' + declared + ')', sql)
+        assert count == 1, function
+        sql, count = re.subn(r'((?:REVOKE EXECUTE ON|COMMENT ON) FUNCTION thinkthen\.' + function + r')\([^()]*\)',
+                             lambda match: match[1] + '(' + signature + ')', sql)
+        assert count == 2, function
 path.write_text(sql)
 
 (path.parent / 'registry.h').write_text('/* Generated from engine declarations during packaging. */\n')

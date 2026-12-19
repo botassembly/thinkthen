@@ -1,18 +1,22 @@
 //! Fit side questions on training cases, select on check cases and score once.
-use super::fit::{bar_correct, fit_bar, scores};
+use super::fit::{BandTarget, bar_correct, fit_bar, scores};
 use super::paired::paired;
 use super::side_rule::{
-    FeatureForm, RULE_VERSION, linear, probabilities, probability, saved_form, sigmoid,
+    FeatureForm, HardStop, RULE_VERSION, linear, probabilities, probability, saved_form, sigmoid,
+    validate_hard_stops,
 };
 use super::split::Groups;
 use super::{
     AuditInput, AuditOptions, Cases, Gold, GoldCase, PairedGain, SavedRun, Scores, SideRule, Split,
     ThresholdShape, admit_cases_for, check_fit_model, invalid, reviewed_ids,
 };
+use crate::results::Outcome;
 use crate::{AnnotatableQuestion, Error, Probability, Question, Threshold};
 use serde::Serialize;
+use std::collections::{BTreeMap, BTreeSet};
 
 const FEATURE_FORM: FeatureForm = FeatureForm::LogOdds;
+const DEFAULT_NEGLIGIBLE_CUTOFF: f64 = 0.05;
 
 /// Held-out comparison of a combined rule and the main question by itself.
 #[derive(Debug, Serialize, schemars::JsonSchema)]
@@ -35,6 +39,14 @@ pub(crate) struct SideReport {
     pub(crate) paired_gain: PairedGain,
     /// Whether the combined rule clearly improved held-out balanced accuracy.
     pub(crate) recommendation: &'static str,
+    /// Standardized weights before unscaling by feature deviation.
+    pub(crate) standardized_weights: BTreeMap<String, f64>,
+    /// Raw weights applied to log-odds features.
+    pub(crate) raw_weights: BTreeMap<String, f64>,
+    /// Questions whose standardized weight is below the cutoff (excluding hard-stop questions).
+    pub(crate) negligible_weight: Vec<String>,
+    /// The largest standardized weight, in either direction, counted as negligible.
+    pub(crate) negligible_cutoff: f64,
     /// Rule with the selected strength and the weight of each question.
     pub(crate) rule: SideRule,
 }
@@ -69,9 +81,13 @@ pub(crate) struct SideScore {
     pub(crate) paired_gain: PairedGain,
     /// Whether the combined rule clearly improved balanced accuracy.
     pub(crate) recommendation: &'static str,
-    /// Questions whose fitted weight is below the cutoff, which add cost and little signal.
+    /// Standardized weights before unscaling by feature deviation.
+    pub(crate) standardized_weights: BTreeMap<String, f64>,
+    /// Raw weights applied to log-odds features.
+    pub(crate) raw_weights: BTreeMap<String, f64>,
+    /// Questions whose standardized weight is below the cutoff, which add cost and little signal.
     pub(crate) negligible_weight: Vec<String>,
-    /// The largest weight, in either direction, counted as negligible.
+    /// The largest standardized weight, in either direction, counted as negligible.
     pub(crate) negligible_cutoff: f64,
     /// Check-part records the combined rule gets wrong, with their answers.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -92,7 +108,7 @@ pub(crate) struct SideMiss {
     /// Whether the main question alone, at its fitted bar, was right.
     pub(crate) main_correct: bool,
     /// Each question's yes probability, as `rows.jsonl` holds it under `answer`.
-    pub(crate) answers: std::collections::BTreeMap<String, MissAnswer>,
+    pub(crate) answers: BTreeMap<String, MissAnswer>,
 }
 
 /// One question's answer in a [`SideMiss`], in the saved rows' shape.
@@ -155,7 +171,8 @@ struct Fitted {
     complete_training_cases: usize,
     check: Vec<Vec<Observation>>,
     main_threshold: Threshold,
-    model: Logistic,
+    standardized_weights: BTreeMap<String, f64>,
+    raw_weights: BTreeMap<String, f64>,
     rule: SideRule,
 }
 
@@ -165,6 +182,8 @@ fn fit(
     main: &str,
     split: &Split,
     options: AuditOptions,
+    band: Option<BandTarget>,
+    hard_stops: Vec<HardStop>,
 ) -> Result<Fitted, Error> {
     check_fit_model(&run.manifest, options)?;
     let Question::Annotate(question) = &run.manifest.question else {
@@ -181,6 +200,8 @@ fn fit(
             "the form needs a named main decide question and at least one side decide question",
         ));
     }
+    let decide_names: BTreeSet<&str> = names.iter().map(String::as_str).collect();
+    validate_hard_stops(&hard_stops, &decide_names)?;
     let cases = admit_cases_for(&run.manifest, run.rows, gold, options, AuditInput::Annotate)?;
     let parts = partition(&cases, split)?;
     let training = observations(&cases, &parts.training, main, &names)?
@@ -198,16 +219,42 @@ fn fit(
         .filter_map(|case| case.values.as_deref().map(|values| (values, case.gold)))
         .collect::<Vec<_>>();
     let model = select(&complete, check.iter().flatten(), names.len())?;
+    // Fit optional [low, high) band strictly on held-out `check` predictions, never `train`.
+    let threshold = match band {
+        Some(target) => {
+            let check_predictions = check
+                .iter()
+                .flatten()
+                .map(|case| (model.probability_typed(case), case.gold))
+                .collect::<Vec<_>>();
+            Some(fit_bar(&check_predictions, ThresholdShape::Band(target))?)
+        }
+        None => None,
+    };
+    let standardized_weights: BTreeMap<String, f64> = names
+        .iter()
+        .cloned()
+        .zip(model.standardized_weights.iter().copied())
+        .collect();
+    let raw_weights: BTreeMap<String, f64> = names
+        .iter()
+        .cloned()
+        .zip(model.weights.iter().copied())
+        .collect();
+    let service_identity = run.manifest.effective_service_identity();
     let rule = SideRule {
         version: RULE_VERSION,
         question_identity: run.manifest.question_identity,
         backend: run.manifest.backend,
         model: run.manifest.model,
+        service_identity: Some(service_identity),
         main_question: main.into(),
         feature_form: FEATURE_FORM,
         strength: model.strength,
         intercept: model.intercept,
-        weights: names.iter().cloned().zip(model.weights.clone()).collect(),
+        weights: raw_weights.clone(),
+        threshold,
+        hard_stops,
         question: Some(run.manifest.question),
         name: run.manifest.name,
     };
@@ -219,9 +266,26 @@ fn fit(
         held_out: parts.held_out,
         check,
         main_threshold,
-        model,
+        standardized_weights,
+        raw_weights,
         rule,
     })
+}
+
+fn negligible_questions(
+    standardized_weights: &BTreeMap<String, f64>,
+    hard_stops: &[HardStop],
+    cutoff: f64,
+) -> Vec<String> {
+    let protected: BTreeSet<&str> = hard_stops
+        .iter()
+        .map(|stop| stop.question.as_str())
+        .collect();
+    standardized_weights
+        .iter()
+        .filter(|(name, weight)| !protected.contains(name.as_str()) && weight.abs() < cutoff)
+        .map(|(name, _)| name.clone())
+        .collect()
 }
 
 struct Compared {
@@ -231,31 +295,52 @@ struct Compared {
     paired_gain: PairedGain,
 }
 
-fn compare(fitted: &Fitted, groups: &[Vec<Observation>], seed: u64) -> Compared {
+fn rule_outcome(fitted: &Fitted, case: &Observation) -> Result<(bool, Option<f64>), Error> {
+    let form = fitted
+        .cases
+        .get(&case.id)
+        .and_then(|(row, _)| row.as_ref())
+        .map(saved_form)
+        .transpose()?
+        .flatten();
+    let evaluated = fitted.rule.evaluate(form)?;
+    let correct = matches!(
+        evaluated.outcome,
+        Outcome::Answered { answer, .. } if answer == case.gold
+    );
+    let prob = evaluated
+        .rule
+        .and_then(|meta| meta.combined_probability())
+        .map(Probability::get);
+    Ok((correct, prob))
+}
+
+fn compare(fitted: &Fitted, groups: &[Vec<Observation>], seed: u64) -> Result<Compared, Error> {
     let pairs = groups
         .iter()
         .map(|group| {
             group
                 .iter()
                 .map(|case| {
-                    (
+                    let (combined_correct, _) = rule_outcome(fitted, case)?;
+                    Ok((
                         case.gold,
                         bar_correct(case.main, case.gold, fitted.main_threshold),
-                        fitted.model.correct(case),
-                    )
+                        combined_correct,
+                    ))
                 })
-                .collect::<Vec<_>>()
+                .collect::<Result<Vec<_>, Error>>()
         })
-        .collect::<Vec<_>>();
+        .collect::<Result<Vec<_>, Error>>()?;
     let arm = |pick: fn(&(bool, bool, bool)) -> bool| {
         scores(pairs.iter().flatten().map(|pair| (pair.0, pick(pair))))
     };
-    Compared {
+    Ok(Compared {
         cases: pairs.iter().map(Vec::len).sum(),
         main: arm(|pair| pair.1),
         combined: arm(|pair| pair.2),
         paired_gain: paired(pairs, seed),
-    }
+    })
 }
 
 pub(super) fn recommendation(gain: PairedGain, split: &Split) -> &'static str {
@@ -276,10 +361,17 @@ pub(crate) fn fit_side_questions(
     main: &str,
     split: &Split,
     options: AuditOptions,
+    band: Option<BandTarget>,
+    hard_stops: Vec<HardStop>,
 ) -> Result<SideReport, Error> {
-    let fitted = fit(run, gold, main, split, options)?;
+    let fitted = fit(run, gold, main, split, options, band, hard_stops)?;
     let held = observations(&fitted.cases, &fitted.held_out, main, &fitted.names)?;
-    let held = compare(&fitted, &held, split.seed);
+    let held = compare(&fitted, &held, split.seed)?;
+    let negligible_weight = negligible_questions(
+        &fitted.standardized_weights,
+        &fitted.rule.hard_stops,
+        DEFAULT_NEGLIGIBLE_CUTOFF,
+    );
     Ok(SideReport {
         training_cases: fitted.training_cases,
         complete_training_cases: fitted.complete_training_cases,
@@ -290,6 +382,10 @@ pub(crate) fn fit_side_questions(
         combined: held.combined,
         paired_gain: held.paired_gain,
         recommendation: recommendation(held.paired_gain, split),
+        standardized_weights: fitted.standardized_weights,
+        raw_weights: fitted.raw_weights,
+        negligible_weight,
+        negligible_cutoff: DEFAULT_NEGLIGIBLE_CUTOFF,
         rule: fitted.rule,
     })
 }
@@ -311,9 +407,10 @@ pub(crate) fn fit_side_rule(
     main: &str,
     split: &Split,
     options: AuditOptions,
+    hard_stops: Vec<HardStop>,
 ) -> Result<SideFit, Error> {
     Ok(SideFit {
-        fitted: fit(run, gold, main, split, options)?,
+        fitted: fit(run, gold, main, split, options, None, hard_stops)?,
         main: main.to_owned(),
     })
 }
@@ -344,24 +441,24 @@ impl SideFit {
                 ("held_out", &held)
             }
         };
-        let scored = compare(&fitted, groups, split.seed);
+        let scored = compare(&fitted, groups, split.seed)?;
         let wrong = (part == SidePart::Check)
             .then(|| {
-                groups
-                    .iter()
-                    .flatten()
-                    .filter(|case| !fitted.model.correct(case))
-                    .map(|case| fitted.miss(case))
-                    .collect::<Result<Vec<_>, _>>()
+                let mut misses = Vec::new();
+                for case in groups.iter().flatten() {
+                    let (correct, prob) = rule_outcome(&fitted, case)?;
+                    if !correct {
+                        misses.push(fitted.miss(case, prob)?);
+                    }
+                }
+                Ok::<_, Error>(misses)
             })
             .transpose()?;
-        let negligible_weight = fitted
-            .rule
-            .weights
-            .iter()
-            .filter(|(_, weight)| weight.abs() < negligible)
-            .map(|(name, _)| name.clone())
-            .collect();
+        let negligible_weight = negligible_questions(
+            &fitted.standardized_weights,
+            &fitted.rule.hard_stops,
+            negligible,
+        );
         Ok(SideScore {
             training_cases: fitted.training_cases,
             complete_training_cases: fitted.complete_training_cases,
@@ -372,6 +469,8 @@ impl SideFit {
             combined: scored.combined,
             paired_gain: scored.paired_gain,
             recommendation: recommendation(scored.paired_gain, split),
+            standardized_weights: fitted.standardized_weights,
+            raw_weights: fitted.raw_weights,
             negligible_weight,
             negligible_cutoff: negligible,
             wrong,
@@ -381,13 +480,13 @@ impl SideFit {
 }
 
 impl Fitted {
-    fn miss(&self, case: &Observation) -> Result<SideMiss, Error> {
+    fn miss(&self, case: &Observation, probability: Option<f64>) -> Result<SideMiss, Error> {
         let id = serde_json::from_str(&case.id)
             .map_err(|_| invalid("the case identity could not be read"))?;
         Ok(SideMiss {
             id,
             gold: case.gold,
-            probability: self.model.probability(case),
+            probability,
             main_correct: bar_correct(case.main, case.gold, self.main_threshold),
             answers: case
                 .answers
@@ -401,7 +500,7 @@ impl Fitted {
 struct Observation {
     id: String,
     gold: bool,
-    answers: std::collections::BTreeMap<String, Probability>,
+    answers: BTreeMap<String, Probability>,
     main: Option<Probability>,
     values: Option<Vec<Probability>>,
 }
@@ -424,7 +523,7 @@ fn observations(
                         ));
                     };
                     let form = row.as_ref().map(saved_form).transpose()?.flatten();
-                    let mut answers = std::collections::BTreeMap::new();
+                    let mut answers = BTreeMap::new();
                     for name in names {
                         if let Some(p) = probability(form, name)? {
                             answers.insert(name.clone(), p);
@@ -446,6 +545,7 @@ fn observations(
 struct Logistic {
     strength: f64,
     intercept: f64,
+    standardized_weights: Vec<f64>,
     weights: Vec<f64>,
 }
 
@@ -460,17 +560,20 @@ impl Logistic {
         })
     }
 
-    fn correct(&self, case: &Observation) -> bool {
+    fn probability_typed(&self, case: &Observation) -> Option<Probability> {
         self.score(case)
-            .is_some_and(|score| (score >= 0.0) == case.gold)
+            .and_then(|score| Probability::new(sigmoid(score)))
     }
 
-    fn probability(&self, case: &Observation) -> Option<f64> {
-        self.score(case).map(sigmoid)
+    fn correct(&self, case: &Observation) -> bool {
+        self.probability_typed(case)
+            .is_some_and(|p| (p >= Probability::HALF) == case.gold)
     }
 
-    // Fold training centering and scaling into the saved log-odds coefficients.
+    // Fold training centering and scaling into the saved log-odds coefficients,
+    // preserving standardized weights before dividing by deviation.
     fn unscale(mut self, scales: &[(f64, f64)]) -> Self {
+        self.standardized_weights.clone_from(&self.weights);
         for (weight, &(mean, deviation)) in self.weights.iter_mut().zip(scales) {
             *weight /= deviation;
             self.intercept -= *weight * mean;
@@ -577,6 +680,7 @@ fn train(cases: &[TrainingCase], dimensions: usize, strength: f64, step: f64) ->
     let mut model = Logistic {
         strength,
         intercept: 0.0,
+        standardized_weights: vec![0.0; dimensions],
         weights: vec![0.0; dimensions],
     };
     let mut gradients = vec![0.0; dimensions];

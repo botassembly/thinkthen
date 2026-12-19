@@ -10,7 +10,7 @@ The [complete guide](https://github.com/botassembly/thinkthen/blob/main/docs/sur
 
 ## Build on Windows
 
-Extract the Windows archives, `thinkthen-cpp-0.3.0-windows-x86_64.zip` and `thinkthen-c-0.3.0-windows-x86_64.zip`, into the same `thinkthen` folder. You need clang-cl and the Visual Studio C++ tools. Open Developer PowerShell for Visual Studio in the folder that holds `thinkthen` and `example.cpp`, then run:
+Extract the Windows archives, `thinkthen-cpp-0.3.1-windows-x86_64.zip` and `thinkthen-c-0.3.1-windows-x86_64.zip`, into the same `thinkthen` folder. You need clang-cl and the Visual Studio C++ tools. Open Developer PowerShell for Visual Studio in the folder that holds `thinkthen` and `example.cpp`, then run:
 
 ```powershell
 $flags = "/nologo", "/std:c++20", "/EHsc", "/MD", "/Ithinkthen\include"

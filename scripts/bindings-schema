@@ -50,7 +50,11 @@ codes = names(registry["codes"])
 
 require(abi["abi_version"] == registry["abi_version"], "native and wire registry versions differ")
 require(abi["error"]["code"] in codes, "native admission error is absent from the code registry")
-require(set(request["properties"]) == {"question", "name", "records", "image_records"}, "request envelope changed")
+require(
+    set(request["properties"])
+    == {"question", "name", "records", "image_records", "distinct", "max_asks_per_record"},
+    "request envelope changed",
+)
 require(request["additionalProperties"] is False, "request envelope accepts unknown fields")
 questions = request["$defs"]["RawQuestion"]["oneOf"]
 require({item["properties"]["function"]["const"] for item in questions} == functions,

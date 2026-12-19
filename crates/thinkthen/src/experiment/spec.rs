@@ -1,6 +1,10 @@
 //! One experiment file names the questions, records, labels, split and eval.
 use super::{in_file, invalid};
-use crate::analysis::{AuditOptions, Gold, GoldCase, Manifest, Split, id_key, meaning_identity};
+use crate::analysis::{
+    AuditOptions, Gold, GoldCase, HardStop, Manifest, Split, id_key, meaning_identity,
+    validate_hard_stops,
+};
+use crate::results::ServiceIdentity;
 use crate::{
     AnnotatableQuestion, BackendName, Error, FunctionName, OffsetUnit, Question, RecordId,
 };
@@ -28,6 +32,8 @@ struct File {
     eval: Option<Eval>,
     #[serde(default)]
     negligible_weight: Option<f64>,
+    #[serde(default)]
+    hard_stops: Vec<HardStop>,
     #[serde(default)]
     route: Option<RouteFile>,
     #[serde(default)]
@@ -160,6 +166,7 @@ enum Kind {
         main: String,
         form: Question,
         eval: Eval,
+        hard_stops: Vec<HardStop>,
     },
     Route(Route),
 }
@@ -231,13 +238,14 @@ impl Spec {
             file.questions,
             file.eval,
             file.negligible_weight,
+            file.hard_stops,
         ) {
-            (Some(route), None, None, None, None) => {
+            (Some(route), None, None, None, None, hard_stops) if hard_stops.is_empty() => {
                 let route = Route::admit(route, field, &directory)?;
                 let text = question_text(&route.question)?;
                 (Kind::Route(route), text)
             }
-            (None, Some(main), Some(questions), Some(eval), _) => {
+            (None, Some(main), Some(questions), Some(eval), _, hard_stops) => {
                 let form = admit(
                     serde_json::json!({"function": "annotate", "questions": questions}),
                     field,
@@ -245,6 +253,10 @@ impl Spec {
                 let Question::Annotate(annotate) = &form else {
                     return Err(invalid("an experiment asks one annotate form"));
                 };
+                let main_is_choose = matches!(
+                    annotate.questions().get(&main),
+                    Some(AnnotatableQuestion::Choose(_))
+                );
                 let text = annotate
                     .questions()
                     .get(&main)
@@ -258,6 +270,11 @@ impl Spec {
                     .ok_or_else(|| {
                         invalid("main must name a decide or choose question in questions")
                     })??;
+                if main_is_choose && !hard_stops.is_empty() {
+                    return Err(invalid(
+                        "hard_stops are supported only for decide side-question experiments",
+                    ));
+                }
                 let sides = annotate
                     .questions()
                     .iter()
@@ -272,7 +289,24 @@ impl Spec {
                         "an experiment needs one to twenty side questions, each a decide question",
                     ));
                 }
-                (Kind::Side { main, form, eval }, text)
+                if !hard_stops.is_empty() {
+                    let decide_names: std::collections::BTreeSet<&str> = annotate
+                        .questions()
+                        .iter()
+                        .filter(|(_, q)| matches!(q, AnnotatableQuestion::Decide(_)))
+                        .map(|(name, _)| name.as_str())
+                        .collect();
+                    validate_hard_stops(&hard_stops, &decide_names)?;
+                }
+                (
+                    Kind::Side {
+                        main,
+                        form,
+                        eval,
+                        hard_stops,
+                    },
+                    text,
+                )
             }
             _ => {
                 return Err(invalid(
@@ -335,6 +369,14 @@ impl Spec {
         self.negligible
     }
 
+    /// Optional hard stops declared for a decide side-question experiment.
+    pub(crate) fn hard_stops(&self) -> &[HardStop] {
+        match &self.kind {
+            Kind::Side { hard_stops, .. } => hard_stops,
+            Kind::Route(_) => &[],
+        }
+    }
+
     pub(crate) fn directory(&self) -> &Path {
         &self.directory
     }
@@ -373,6 +415,7 @@ impl Spec {
         question: &Question,
         backend: BackendName,
         model: String,
+        service_identity: Option<ServiceIdentity>,
     ) -> Result<Manifest, Error> {
         Ok(Manifest {
             version: 2,
@@ -383,6 +426,7 @@ impl Spec {
             function: question.function(),
             backend,
             model,
+            service_identity,
             input_representation: REPRESENTATION.into(),
             offset_unit: OffsetUnit::CodePoints,
             expected_cases: self.records.iter().map(|(_, id, _)| id.clone()).collect(),
@@ -422,9 +466,8 @@ impl Spec {
                     (None, _) | (Some(Gold::Boolean(_)), None) => true,
                     (Some(Gold::Choice(gold)), Some(question)) => question
                         .inner
-                        .options
-                        .iter()
-                        .any(|option| option.label() == gold),
+                        .static_options()
+                        .is_some_and(|options| options.iter().any(|option| option.label() == gold)),
                     _ => false,
                 };
                 if !answer {
@@ -459,16 +502,18 @@ impl Spec {
     /// decide or choose question with the main question's meaning.
     pub(crate) fn label_identity(&self) -> Result<String, Error> {
         match self.choice() {
-            Some(question) => meaning_identity(
-                FunctionName::Choose,
-                &self.meaning,
-                question
-                    .inner
-                    .options
-                    .iter()
-                    .map(|option| option.label())
-                    .collect(),
-            ),
+            Some(question) => {
+                let Some(options) = question.inner.static_options() else {
+                    return Err(invalid(
+                        "experiments do not support choose with choices_field",
+                    ));
+                };
+                meaning_identity(
+                    FunctionName::Choose,
+                    &self.meaning,
+                    options.iter().map(|option| option.label()).collect(),
+                )
+            }
             None => meaning_identity(FunctionName::Decide, &self.meaning, Default::default()),
         }
     }

@@ -142,6 +142,15 @@ class _PandasAccessor(
             self._value.iloc[[row.position - 1 for row in rows if row.kept]].copy(),
         )
 
+    def _kept_pipeline(self, function: str, rows: list[Any]) -> pd.DataFrame:
+        detailed = self._frame(function, rows, None)
+        columns = (
+            ["position", "id", *annotation_definitions(None, rows)]
+            if function == "annotate"
+            else ["position", "id", "answer"]
+        )
+        return detailed[columns]
+
     def _read_failures(self) -> list[dict[str, Any]]:
         return list(self._value.attrs.get(_FAILURES, []))
 
@@ -187,7 +196,7 @@ class _PandasAccessor(
                         getattr(child, field)
                         if child is not None
                         else row.status
-                        if field == "status"
+                        if field == "status" and row.failed
                         else None
                         for child, row in zip(children, rows)
                     ]
@@ -200,7 +209,11 @@ class _PandasAccessor(
                     ("http_status", "Int64"),
                 ):
                     errors = [
-                        child.error if child is not None else row.error
+                        child.error
+                        if child is not None
+                        else row.error
+                        if row.failed
+                        else None
                         for child, row in zip(children, rows)
                     ]
                     result[name + "_error_" + field] = pd.Series(

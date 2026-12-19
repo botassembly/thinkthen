@@ -23,6 +23,18 @@ esac
 # Only this script sets it, below; an inherited one would skip the release's help-table check.
 unset SITE_WITHOUT_PROGRAM
 . scripts/native-tools-env
+# scripts/native-tools-env prepends the TypeScript SDK's pinned Node 22.12 ahead of the host's
+# Node on PATH; drop only that entry before site/scripts/node-env.sh locates the site's Node.
+if [ -z "${THINKTHEN_NODE_HOME:-}" ]; then
+    PATH=$(python3 - "$HOME/.local/share/thinkthen-build-tools/node/bin" <<'PY'
+import os, sys
+skip = os.path.normpath(sys.argv[1])
+print(os.pathsep.join(entry for entry in os.environ.get('PATH', '').split(os.pathsep)
+                      if entry and os.path.normpath(entry) != skip))
+PY
+)
+    export PATH
+fi
 . site/scripts/node-env.sh
 scratch=$(mktemp -d)
 root=$(pwd)

@@ -7,7 +7,7 @@ export const menu = [
   { label: 'Home', items: [page('Home', '')] },
   { label: 'Start', items: [page('Quickstart', 'quickstart'), page('Installation', 'install'), page('Configuration', 'configuration')] },
   { label: 'Functions', items: functions.map((name) => page(name, `functions/${name}`)) },
-  { label: 'Command line', items: [['Command guide', 'guide'], ['File types', 'file-types'], ['JSON Lines', 'json-lines'], ['Exit codes', 'exit-codes'], ['Toolboxes', 'toolboxes'], ['Agents', 'agents'], ['Experiment skill', 'experiment-skill']].map(([label, slug]) => page(label, `command-line/${slug}`)) },
+  { label: 'Command line', items: [['Command guide', 'guide'], ['File types', 'file-types'], ['JSON Lines', 'json-lines'], ['Exit codes', 'exit-codes'], ['Toolboxes', 'toolboxes'], ['Routines', 'routines'], ['Agents', 'agents'], ['Experiment skill', 'experiment-skill']].map(([label, slug]) => page(label, `command-line/${slug}`)) },
   { label: 'SDKs', items: sdks.map(([label, slug]) => page(label, `sdks/${slug}`)) },
   { label: 'How-tos', items: [
     page('Triage a support inbox', 'how-tos/triage-a-support-inbox'),
@@ -17,6 +17,8 @@ export const menu = [
     page('Find the same company in two lists', 'how-tos/find-the-same-company-in-two-lists'),
     page('Break a problem into decisions', 'how-tos/break-a-problem-into-decisions'),
     page('Improve a question with side questions', 'how-tos/improve-a-weak-question-with-side-questions'),
+    page('Run incremental data quality checks', 'how-tos/run-incremental-data-quality-checks'),
+    page('Build local dedupe and match workflows', 'how-tos/build-local-dedupe-and-match-workflows'),
   ] },
   { label: 'Reference', items: [['Troubleshooting', 'troubleshooting'], ['Options', 'options'], ['JSON output', 'json-output'], ['Release notes', 'release-notes']].map(([label, slug]) => page(label, `reference/${slug}`)) },
 ];

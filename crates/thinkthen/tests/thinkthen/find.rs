@@ -164,7 +164,7 @@ fn empty_and_oversized_texts_need_no_request_and_preserve_record_order() {
             &question,
             [
                 Record::text(" \r\n\t\n"),
-                Record::text("line\n".repeat(256)),
+                Record::text("line\n".repeat(700)),
             ],
         )
         .unwrap()
@@ -210,9 +210,9 @@ fn toolbox_find_retains_context_and_rejects_bands() {
 #[test]
 fn option_limits_include_none_and_fail_only_the_oversized_record() {
     for (adapter, count, expected_requests) in [
-        (BackendName::SystemOne, 254, 1),
-        (BackendName::SystemOne, 255, 0),
-        (BackendName::OpenAi, 255, 0),
+        (BackendName::SystemOne, 200, 1),
+        (BackendName::SystemOne, 700, 0),
+        (BackendName::OpenAi, 700, 0),
     ] {
         let server = Loopback::answering(move |_| {
             let mut probabilities = serde_json::Map::new();
@@ -249,7 +249,7 @@ fn option_limits_include_none_and_fail_only_the_oversized_record() {
                     .as_object()
                     .unwrap()
                     .len(),
-                255
+                201
             );
             assert!(rows[0].get("detail").is_none());
         }
@@ -300,7 +300,7 @@ fn smaller_adapter_limit_leaves_room_for_none_and_preserves_other_records() {
         let body = request.json().unwrap();
         assert_eq!(body["questions"].as_array().unwrap().len(), 1);
         let choices = body["questions"][0]["choices"].as_array().unwrap();
-        assert_eq!(choices.len(), 255);
+        assert_eq!(choices.len(), 201);
         assert_eq!(choices.last().unwrap()["value"], "none");
         let probabilities: Vec<_> = choices
             .iter()
@@ -325,8 +325,8 @@ fn smaller_adapter_limit_leaves_room_for_none_and_preserves_other_records() {
         .rows(
             &Find::new("Which?").unwrap(),
             [
-                Record::text("line\n".repeat(255)),
-                Record::text("line\n".repeat(254)),
+                Record::text("line\n".repeat(700)),
+                Record::text("line\n".repeat(200)),
             ],
         )
         .unwrap()

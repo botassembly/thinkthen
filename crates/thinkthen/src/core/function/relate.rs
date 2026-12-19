@@ -167,21 +167,35 @@ impl Relate {
             threshold: Threshold::default(),
         })
     }
+    /// Number of Round-1 boundary pieces asked for `text`.
+    #[must_use]
+    pub(crate) fn piece_count(&self, text: &str) -> usize {
+        self.recognize.piece_count(text)
+    }
     fn recognized(
         &self,
         text: &str,
         answers: &[Result<AskAnswer, Error>],
+        limits: crate::core::Limits,
     ) -> Result<(usize, Vec<Name>), Error> {
-        let boundary = self.recognize.initial(text).len();
+        let boundary = self.recognize.piece_count(text);
         let (first, remaining) = answers.split_at(boundary);
-        let kind_count = self.recognize.kinds(text, first)?.len();
+        let kind_count = self
+            .recognize
+            .kinds(text, first, limits.with_max_asks_per_record(None))?
+            .len();
         let count = boundary + kind_count;
         let (kinds, _) = remaining.split_at(kind_count);
         let (names, _) = self.recognize.finish(text, first, kinds)?;
         Ok((count, names))
     }
 
-    fn pairs(&self, names: &[Name]) -> Vec<(RelationName, RelationName, &RelationRule)> {
+    fn pairs_bounded(
+        &self,
+        names: &[Name],
+        already_asked: usize,
+        limits: crate::core::Limits,
+    ) -> Result<Vec<(RelationName, RelationName, &RelationRule)>, Error> {
         let mut unique: Vec<&Name> = Vec::new();
         for name in names {
             if !unique
@@ -202,6 +216,7 @@ impl Relate {
                     } else {
                         i != j && forward
                     } {
+                        limits.check_asks(already_asked, pairs.len() + 1)?;
                         pairs.push((
                             RelationName::from(*source),
                             RelationName::from(*target),
@@ -211,11 +226,16 @@ impl Relate {
                 }
             }
         }
-        pairs
+        Ok(pairs)
     }
-    fn finish(&self, text: &str, answers: &[Result<AskAnswer, Error>]) -> Result<Outcome, Error> {
-        let (count, names) = self.recognized(text, answers)?;
-        let pairs = self.pairs(&names);
+    fn finish(
+        &self,
+        text: &str,
+        answers: &[Result<AskAnswer, Error>],
+        limits: crate::core::Limits,
+    ) -> Result<Outcome, Error> {
+        let (count, names) = self.recognized(text, answers, limits)?;
+        let pairs = self.pairs_bounded(&names, 0, limits.with_max_asks_per_record(None))?;
         let (_, probabilities) = answers.split_at(count);
         let mut detail = Vec::new();
         for ((source, target, rule), answer) in pairs.into_iter().zip(probabilities) {
@@ -263,15 +283,16 @@ impl Function for Relate {
         let record = context.record();
         let answers = context.answers();
         let field = record.field();
-        if answers.len() == question.recognize.initial(field).len() {
+        if answers.len() == question.recognize.piece_count(field) {
             return Function::followup_record(context.for_function(&question.recognize), limits);
         }
-        let (count, names) = question.recognized(field, answers)?;
+        let (count, names) = question.recognized(field, answers, limits)?;
         if answers.len() > count {
             return Ok(Vec::new());
         }
+        let pairs = question.pairs_bounded(&names, answers.len(), limits)?;
         let state: std::sync::Arc<str> = field.into();
-        Ok(question.pairs(&names).into_iter().map(|(source, target, rule)| {
+        Ok(pairs.into_iter().map(|(source, target, rule)| {
             let one = serde_json::to_string(&source).expect("an endpoint serializes");
             let two = serde_json::to_string(&target).expect("an endpoint serializes");
             let reads = &rule.reads;
@@ -281,14 +302,14 @@ impl Function for Relate {
     }
     fn read_record(
         context: crate::core::FunctionAnswers<'_, Self>,
-        _limits: crate::core::Limits,
+        limits: crate::core::Limits,
     ) -> Outcome {
         let question = context.question();
         let record = context.record();
         let answers = context.answers();
         let field = record.field();
         question
-            .finish(field, answers)
+            .finish(field, answers, limits)
             .unwrap_or_else(|error| Outcome::Failed { error })
     }
 }

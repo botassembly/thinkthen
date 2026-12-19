@@ -10,11 +10,11 @@
 
 /* Each result column the library finishes, by name; record is the row's own input. */
 static const char *const column_names[] = {"position", "id", "answer", "probability", "status", "error_code",
-    "error_message", "error_http_status", "source", "detail"};
+    "error_message", "error_http_status", "source", "detail", "rule"};
 static const int host_columns[] = {THINKTHEN_SQL_COLUMN_POSITION, THINKTHEN_SQL_COLUMN_ID_JSON,
     THINKTHEN_SQL_COLUMN_ANSWER, THINKTHEN_SQL_COLUMN_PROBABILITY, THINKTHEN_SQL_COLUMN_STATUS,
     THINKTHEN_SQL_COLUMN_ERROR_CODE, THINKTHEN_SQL_COLUMN_ERROR_MESSAGE, THINKTHEN_SQL_COLUMN_ERROR_HTTP_STATUS,
-    THINKTHEN_SQL_COLUMN_SOURCE, THINKTHEN_SQL_COLUMN_DETAIL};
+    THINKTHEN_SQL_COLUMN_SOURCE, THINKTHEN_SQL_COLUMN_DETAIL, THINKTHEN_SQL_COLUMN_RULE};
 
 /* Prepare jsonb_populate_record over the result row, so PostgreSQL's own JSON functions give
  * each nested column, such as a span or a list of names, its type. */
@@ -87,7 +87,14 @@ void tt_emit(TtOwner *owner, ReturnSetInfo *result)
             continue;
         }
         getTypeInputInfo(attribute->atttypid, &input, &parameter);
-        values[column] = OidInputFunctionCall(input, cell_text(&cell), parameter, attribute->atttypmod);
+        if (attribute->atttypid == JSONBOID && cell.kind == THINKTHEN_SQL_TEXT) {
+            StringInfoData quoted;
+            initStringInfo(&quoted);
+            escape_json(&quoted, cell_text(&cell));
+            values[column] = OidInputFunctionCall(input, quoted.data, parameter, attribute->atttypmod);
+        } else {
+            values[column] = OidInputFunctionCall(input, cell_text(&cell), parameter, attribute->atttypmod);
+        }
     }
     if (json.len) {
         LOCAL_FCINFO(populate, 2);

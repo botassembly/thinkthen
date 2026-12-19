@@ -34,7 +34,14 @@ pub(super) fn run(
     super::audit::offline_options(
         args,
         &command(),
-        &["batch", "max-requests", "usage", "quiet", "color"],
+        &[
+            "batch",
+            "max-requests",
+            "timeout",
+            "usage",
+            "quiet",
+            "color",
+        ],
     )?;
     let options = AuditOptions::default();
     let maximum = options.max_input_bytes.get();
@@ -63,7 +70,8 @@ pub(super) fn run(
     if let Some(batch) = super::options::value(args, "batch") {
         settings.insert("batch".into(), super::options::number("batch", &batch)?);
     }
-    let settings = Settings::from_json(&serde_json::Value::Object(settings).to_string())?;
+    let settings = Settings::from_json(&serde_json::Value::Object(settings).to_string())?
+        .attempt_timeout_seconds(super::options::value(args, "timeout"))?;
     // The command is a program's own client, which may ask every configured
     // backend; this engine carries its account and its key source, the
     // environment, and is never asked.

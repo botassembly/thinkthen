@@ -3,10 +3,33 @@
 #include "catalog/pg_type_d.h"
 #include "miscadmin.h"
 #include "utils/builtins.h"
+#include "utils/fmgroids.h"
 #include "utils/portal.h"
 #include "utils/json.h"
 #include "utils/lsyscache.h"
+#include "nodes/miscnodes.h"
 #include "nodes/plannodes.h"
+
+/* Validate that text holds one complete JSON value via PostgreSQL's soft-error parser. */
+static bool is_valid_json_text(char *raw)
+{
+    FmgrInfo flinfo;
+    ErrorSaveContext escontext = { .type = T_ErrorSaveContext };
+    Datum parsed;
+    fmgr_info(F_JSON_IN, &flinfo);
+    return InputFunctionCallSafe(&flinfo, raw, InvalidOid, -1, (Node *)&escontext, &parsed)
+        && !escontext.error_occurred;
+}
+
+/* Per-backend recursion depth while preparing or fetching source_sql (S10). */
+static int tt_source_depth = 0;
+
+void tt_forbid_reentrant(void)
+{
+    if (tt_source_depth > 0)
+        tt_raise(THINKTHEN_CODE_USAGE_NOT_ALLOWED,
+            "nested thinkthen_* calls inside source_sql are not allowed");
+}
 
 ParamListInfo tt_parameters(Jsonb *parameters)
 {
@@ -52,15 +75,24 @@ ParamListInfo tt_parameters(Jsonb *parameters)
     return bindings;
 }
 
-Portal tt_source(TtOwner *owner, text *sql, Jsonb *parameters, const char *record_column, const char *id_column, uint32 *kind)
+Portal tt_source(TtOwner *owner, text *sql, Jsonb *parameters, const char *record_column, const char *id_column, const char *choices_column, uint32 *kind)
 {
     SPIParseOpenOptions options = {0};
-    Portal source;
+    Portal source = NULL;
     Oid column_type;
     options.params = tt_parameters(parameters);
     options.read_only = true;
     options.cursorOptions = CURSOR_OPT_NO_SCROLL;
-    source = SPI_cursor_parse_open(NULL, text_to_cstring(sql), &options);
+    tt_source_depth++;
+    PG_TRY();
+    {
+        source = SPI_cursor_parse_open(NULL, text_to_cstring(sql), &options);
+    }
+    PG_FINALLY();
+    {
+        tt_source_depth--;
+    }
+    PG_END_TRY();
     owner->source = source;
     if (source->strategy != PORTAL_ONE_SELECT)
         ereport(ERROR, (errcode(ERRCODE_INVALID_PARAMETER_VALUE), errmsg("source must be one read-only SELECT")));
@@ -82,7 +114,19 @@ Portal tt_source(TtOwner *owner, text *sql, Jsonb *parameters, const char *recor
     column_type = TupleDescAttr(source->tupDesc, owner->record_column - 1)->atttypid;
     if (column_type != TEXTOID && column_type != JSONOID && column_type != JSONBOID)
         ereport(ERROR, (errcode(ERRCODE_DATATYPE_MISMATCH), errmsg("source record must have type text, json or jsonb")));
-    *kind = column_type == TEXTOID ? THINKTHEN_RECORD_TEXT : THINKTHEN_RECORD_JSON;
+    if (choices_column != NULL) {
+        Oid choices_type;
+        owner->choices_column = SPI_fnumber(source->tupDesc, choices_column);
+        if (owner->choices_column <= 0)
+            ereport(ERROR, (errcode(ERRCODE_UNDEFINED_COLUMN), errmsg("selected choices_column does not exist")));
+        choices_type = TupleDescAttr(source->tupDesc, owner->choices_column - 1)->atttypid;
+        if (choices_type != TEXTARRAYOID && choices_type != JSONOID && choices_type != JSONBOID && choices_type != TEXTOID)
+            ereport(ERROR, (errcode(ERRCODE_DATATYPE_MISMATCH), errmsg("choices_column must have type text[], json, jsonb or text")));
+        *kind = THINKTHEN_RECORD_JSON;
+    } else {
+        owner->choices_column = 0;
+        *kind = column_type == TEXTOID ? THINKTHEN_RECORD_TEXT : THINKTHEN_RECORD_JSON;
+    }
     return source;
 }
 
@@ -112,7 +156,16 @@ void tt_fetch(TtOwner *owner, uint32 kind, MemoryContext fetch_context)
     uint64 count;
     int result;
     MemoryContext previous;
-    SPI_cursor_fetch(owner->source, true, TT_SOURCE_CHUNK_RECORDS);
+    tt_source_depth++;
+    PG_TRY();
+    {
+        SPI_cursor_fetch(owner->source, true, TT_SOURCE_CHUNK_RECORDS);
+    }
+    PG_FINALLY();
+    {
+        tt_source_depth--;
+    }
+    PG_END_TRY();
     count = SPI_processed;
     if (count == 0) {
         SPI_freetuptable(SPI_tuptable);
@@ -139,6 +192,42 @@ void tt_fetch(TtOwner *owner, uint32 kind, MemoryContext fetch_context)
         }
         if (is_null) {
             records[index].kind = THINKTHEN_RECORD_MISSING;
+            continue;
+        }
+        if (owner->choices_column > 0) {
+            bool choices_null;
+            Datum choices_value = SPI_getbinval(SPI_tuptable->vals[index], SPI_tuptable->tupdesc, owner->choices_column, &choices_null);
+            Oid rec_type = TupleDescAttr(SPI_tuptable->tupdesc, owner->record_column - 1)->atttypid;
+            Oid choices_type = TupleDescAttr(SPI_tuptable->tupdesc, owner->choices_column - 1)->atttypid;
+            char *rec_str = rec_type == JSONBOID
+                ? JsonbToCString(NULL, &DatumGetJsonbP(value)->root, 0)
+                : text_to_cstring(DatumGetTextPP(value));
+            StringInfoData payload;
+            initStringInfo(&payload);
+            appendStringInfoString(&payload, "{\"text\":");
+            escape_json(&payload, rec_str);
+            appendStringInfoString(&payload, ",\"candidates\":");
+            if (choices_null) {
+                appendStringInfoString(&payload, "null");
+            } else if (choices_type == TEXTARRAYOID) {
+                appendStringInfoString(&payload,
+                    TextDatumGetCString(DirectFunctionCall1(array_to_json, choices_value)));
+            } else if (choices_type == JSONBOID) {
+                appendStringInfoString(&payload,
+                    JsonbToCString(NULL, &DatumGetJsonbP(choices_value)->root, 0));
+            } else if (choices_type == JSONOID) {
+                appendStringInfoString(&payload, text_to_cstring(DatumGetTextPP(choices_value)));
+            } else {
+                char *raw = text_to_cstring(DatumGetTextPP(choices_value));
+                if (is_valid_json_text(raw))
+                    appendStringInfoString(&payload, raw);
+                else
+                    escape_json(&payload, raw);
+            }
+            appendStringInfoChar(&payload, '}');
+            records[index].kind = THINKTHEN_RECORD_JSON;
+            records[index].data = tt_utf8(payload.data, payload.len, &length);
+            records[index].len = length;
             continue;
         }
         if (TupleDescAttr(SPI_tuptable->tupdesc, owner->record_column - 1)->atttypid == JSONBOID)

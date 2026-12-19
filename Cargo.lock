@@ -970,7 +970,7 @@ checksum = "f9f8bd3e56ce4dfc153cf470fffbfa98c7620958b312ca5c3a4b8d5181fd13c6"
 
 [[package]]
 name = "loopback"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "serde_json",
  "socket2",
@@ -1837,9 +1837,9 @@ dependencies = [
 
 [[package]]
 name = "thinkthen"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "clap_complete",
  "clap_mangen",
@@ -1871,7 +1871,7 @@ dependencies = [
 
 [[package]]
 name = "thinkthen-ffi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "cbindgen",
  "jsonschema",
@@ -1885,7 +1885,7 @@ dependencies = [
 
 [[package]]
 name = "thinkthen-node"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "log",
  "loopback",
@@ -1899,7 +1899,7 @@ dependencies = [
 
 [[package]]
 name = "thinkthen-python"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "log",
  "loopback",

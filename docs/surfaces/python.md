@@ -153,6 +153,8 @@ Every answer is read through `.answer`. A result itself cannot be iterated, inde
 
 A list of strings also works, `choices=["billing", "shipping", "other"]`, and the answer is then a `str`.
 
+When each record supplies its own candidate list, pass `choices_field="/candidates"` (with optional `none_of_the_above="other"` or `{"name": "other", "description": "..."}`) to `tt.choose`, `tt.choose_stream`, or `tt.ChooseQuestion` instead of `choices=`. Dynamic candidates return `str` answers and validate per record so malformed candidate arrays yield a record-level failure without aborting a stream.
+
 ## Many records
 
 Each one-record function has a `_stream` form that takes many records and gives one result per record, in order. Each result carries your own record as `.item`.
@@ -551,7 +553,7 @@ with tt.Client(model="...", batch=16, retry=tt.RetryPolicy(max_retries=5)) as cl
     )
 ```
 
-The options are `backend`, `url`, `model`, `api_key`, `batch` and `retry`. Times in `tt.RetryPolicy` are in seconds. Keep the key in the environment, not in your code.
+The options are `backend`, `url`, `model`, `api_key`, `batch`, `max_requests`, `retry`, `timeout`, `allow_shell` and `allow_routines`. Times in `tt.RetryPolicy` and `timeout=` (per-attempt timeout in seconds, not retried) are in seconds. Keep the key in the environment, not in your code. Stream and one-record calls also accept `distinct="exact"`, `distinct="window"`, or a positive integer window size for whole-call stateless deduplication, plus `max_asks_per_record` to cap asks per record.
 
 ## Usage
 
@@ -579,7 +581,11 @@ Calling `stop.cancel()` from another thread stops the call, which raises `tt.Can
 
 `client.call(request)` runs any operation the library offers, from a dictionary that names it, and yields each result as plain JSON values. `{"operation": "describe"}` lists the operations with the schema of each request and result, and the error codes; `tt.describe()` gives the same report without a client. An operation added to the library is callable this way the day it lands, before it has a typed helper.
 
-A side-question rule saved by `thinkthen experiment freeze` answers as its main question does. A yes/no rule decides: `client.decide(tt.Rule.load("refund.rule.json"), text)` or `client.decide_stream(rule, texts)`. A choice rule chooses: `client.choose(rule, text)` or `client.choose_stream(rule, texts)`. Giving a rule to the other function raises `tt.UsageError` with the code `usage.option`. Through the general call, `{"operation": "ask", "rule": ..., "records": [...]}` serves whichever the rule holds, and `"function": "choose"` asks the library to refuse any other kind. The client must use the backend and model the rule was fitted for.
+A side-question rule saved by `thinkthen experiment freeze` answers as its main question does. A yes/no rule decides: `client.decide(tt.Rule.load("refund.rule.json"), text)` or `client.decide_stream(rule, texts)`. A choice rule chooses: `client.choose(rule, text)` or `client.choose_stream(rule, texts)`. Giving a rule to the other function raises `tt.UsageError` with the code `usage.option`. Through the general call, `{"operation": "ask", "rule": ..., "records": [...]}` serves whichever the rule holds, and `"function": "choose"` asks the library to refuse any other kind. The client must use the backend and model the rule was fitted for. Fitted rule results also carry `result.rule` (`tt.RuleMetadata` with `main`, `sides`, `combined_probability` and `triggered_hard_stops`).
+
+## Routines
+
+Tier 1 declarative routines can be discovered, inspected and run through `tt.list_routines(tag=...)`, `tt.describe_routine(ref)` and `tt.Routine.load(ref)`. Pass either an installed pack identifier such as `"std:dq/phi-leak"` or an explicit local JSON file path such as `"./my-check.json"`. Loaded routines expose `.id`, `.routine_hash`, `.description`, `.disclosed_fields`, `.answer_type`, `.row_cardinality`, `.supports_unsure`, `.max_asks_per_record` and `.service_identity`. Call `routine.run(record, client=...)` for one record (keeping the single-record exception and `result.unsure` / `result.answer` / `result.rule` / `result.source` contract, with `routine_id`, `routine_hash` and `service_identity` on `result.source`) or `routine.run(records, distinct="window", client=...)` / `routine.run_stream(records, ...)` for collections. Installed packs and local routines allow Tier 1 declarative steps only (never shell steps), and `client.call({"operation": "routine", ...})` requires explicit `Client(allow_routines=True)`.
 
 ## Errors
 

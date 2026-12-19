@@ -165,7 +165,7 @@ fn literal_text_finishes_while_standard_input_is_still_open() {
 }
 
 #[test]
-fn function_help_lists_text_without_adding_it_to_saved_runs() {
+fn function_help_lists_text_including_saved_runs() {
     for function in [
         "decide",
         "choose",
@@ -177,6 +177,7 @@ fn function_help_lists_text_without_adding_it_to_saved_runs() {
         "recognize",
         "relate",
         "annotate",
+        "run",
     ] {
         let output = support::command()
             .args([function, "--help"])
@@ -190,6 +191,4 @@ fn function_help_lists_text_without_adding_it_to_saved_runs() {
             "{function}"
         );
     }
-    let output = support::command().args(["run", "--help"]).output().unwrap();
-    assert!(!String::from_utf8(output.stdout).unwrap().contains("--text"));
 }

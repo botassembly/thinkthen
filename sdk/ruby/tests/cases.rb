@@ -228,7 +228,7 @@ def normalized_contract(value)
     value.each_with_object({}) do |(key, item), result|
       next if key == "message" && value["code"].is_a?(String)
       if key == "source" && item.is_a?(Hash) && item.key?("question_identity")
-        item = item.reject { |name, _| %w[backend model question_identity].include?(name) }
+        item = item.reject { |name, _| %w[backend model question_identity service_identity].include?(name) }
         next if item.empty?
       end
       result[key] = normalized_contract(item)

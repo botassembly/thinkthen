@@ -125,7 +125,10 @@ def check(root=ROOT):
     c_template = (root / 'sdk/c/cmake/thinkthen-c.pc.in').read_text()
     if re.search(r'^Version: (.+)$', c_template, re.MULTILINE)[1] != '@PROJECT_VERSION@':
         raise ValueError('C pkg-config version must use its configured workspace version')
-    if [path.name for path in (root / 'extensions/postgres').glob('thinkthen--*.sql')] != [f'thinkthen--{expected}.sql']:
+    pg_sql = sorted(path.name for path in (root / 'extensions/postgres').glob('thinkthen--*.sql'))
+    install_scripts = [name for name in pg_sql if re.fullmatch(r'thinkthen--' + VERSION + r'\.sql', name)]
+    upgrade_scripts = [name for name in pg_sql if re.fullmatch(r'thinkthen--' + VERSION + r'--' + VERSION + r'\.sql', name)]
+    if install_scripts != [f'thinkthen--{expected}.sql'] or len(install_scripts) + len(upgrade_scripts) != len(pg_sql):
         raise ValueError('PostgreSQL SQL filename differs from the release version')
     source_versions(root, expected)
 

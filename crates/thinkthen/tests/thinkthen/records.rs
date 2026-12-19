@@ -91,8 +91,9 @@ fn records_go_out_in_the_requests_the_batch_size_predicts() {
 
 #[test]
 fn the_batch_never_changes_the_wire_questions() {
+    let server = Loopback::refunds().unwrap();
     let sent = |batch| {
-        let server = Loopback::refunds().unwrap();
+        let before = server.requests().len();
         let records = (1..=300).map(|n| {
             let topic = if n % 3 == 0 { "refund" } else { "parcel" };
             Record::text(format!("{topic} {n}"))
@@ -101,6 +102,7 @@ fn the_batch_never_changes_the_wire_questions() {
         let mut wire: Vec<String> = server
             .requests()
             .iter()
+            .skip(before)
             .flat_map(questions)
             .map(|question| question.to_string())
             .collect();

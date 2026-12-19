@@ -59,6 +59,48 @@ value!(RecognizeDetail,"Complete typed name-recognition detail.",{[pieces:Vec<Pi
 value!(LabelDetail,"Probability for every named label.",{[labels:BTreeMap<String,Probability>]=>"The probability for each label."});
 value!(LevelDetail,"Probabilities in the question's level order.",{[levels:Vec<Probability>]=>"The ordered level probabilities."});
 value!(PairDetail,"Recognized names and complete probabilities for allowed relation pairs.",{[names:Vec<Name>]=>"Every recognized name, including names without accepted relations.",[pairs:Vec<Relation>]=>"The evaluated relation pairs."});
+value!(ServiceIdentity,"Stable, non-secret identity of the service and model that answered.",{[adapter_path:String]=>"The wire adapter path, such as /v1/systemone or stub.",[address_digest:String]=>"The SHA-256 digest of the normalized base address.",[model:String]=>"The resolved model identifier."});
+
+/// Execution metadata emitted by a fitted side-question rule on a result row.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuleMetadata {
+    /// The main question's yes probability, when available.
+    pub(crate) main: Option<Probability>,
+    /// Each side question's yes probability, keyed by question name.
+    pub(crate) sides: BTreeMap<String, Probability>,
+    /// The rule's combined sigmoid probability, or null when a weighted question failed.
+    pub(crate) combined_probability: Option<Probability>,
+    /// Hard stops that triggered for this record, in rule order.
+    #[serde(default)]
+    pub(crate) triggered_hard_stops: Vec<String>,
+}
+
+impl RuleMetadata {
+    /// The main question's yes probability, when available.
+    #[must_use]
+    pub const fn main(&self) -> Option<Probability> {
+        self.main
+    }
+    /// Each side question's yes probability, keyed by question name.
+    #[must_use]
+    pub const fn sides(&self) -> &BTreeMap<String, Probability> {
+        &self.sides
+    }
+    /// The rule's combined sigmoid probability, or `None` when a weighted question failed.
+    #[must_use]
+    pub const fn combined_probability(&self) -> Option<Probability> {
+        self.combined_probability
+    }
+    /// Hard stops that triggered for this record, in rule order.
+    #[must_use]
+    pub fn triggered_hard_stops(&self) -> &[String] {
+        &self.triggered_hard_stops
+    }
+}
+
+impl Eq for ServiceIdentity {}
 
 impl From<crate::core::Span> for Span {
     fn from(v: crate::core::Span) -> Self {

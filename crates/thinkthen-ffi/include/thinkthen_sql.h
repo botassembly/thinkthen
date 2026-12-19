@@ -95,9 +95,20 @@
 #define THINKTHEN_SQL_COLUMN_ID_JSON 10
 
 /**
+ * Optional fitted side-rule execution metadata, as JSON.
+ */
+#define THINKTHEN_SQL_COLUMN_RULE 11
+
+/**
  * A database extension's call for one statement; free it with thinkthen_sql_call_free.
  */
 typedef struct thinkthen_sql_call thinkthen_sql_call;
+
+/**
+ * An admitted Tier 1 routine snapshot for a database extension; free it with
+ * thinkthen_sql_routine_free.
+ */
+typedef struct thinkthen_sql_routine thinkthen_sql_routine;
 
 /**
  * A database's interrupt check: returns nonzero to stop the call. It must not throw,
@@ -494,6 +505,71 @@ int32_t thinkthen_sql_settings_from_arguments(const struct thinkthen_sql_argumen
  * Call this once, after every other use of call has returned.
  */
 THINKTHEN_API void thinkthen_sql_call_free(struct thinkthen_sql_call *call);
+
+/**
+ * Load, lock-verify and snapshot one Tier 1 routine from the operator-only SQL routines
+ * directory.
+ *
+ * When routines_dir is NULL and dir_len is 0, reads THINKTHEN_SQL_ROUTINES from the process
+ * environment; otherwise uses routines_dir (for example PostgreSQL's superuser-only
+ * thinkthen.routines_dir). Enforces absolute paths, directory ownership, non-world-writable
+ * permissions, mandatory thinkthen.lock.json, read-once O_NOFOLLOW loading, canonical
+ * containment, SHA-256 verification and Tier 1 admission. The caller owns *out and frees it
+ * with thinkthen_sql_routine_free.
+ * Pointers and threads:
+ * Any thread may call this. routines_dir is NULL with dir_len 0 or points to dir_len readable
+ * UTF-8 bytes (or NUL-terminated when THINKTHEN_NUL_TERMINATED). routine_id points to id_len
+ * readable UTF-8 bytes. out is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_sql_routine_open(const char *routines_dir,
+                                   size_t dir_len,
+                                   const char *routine_id,
+                                   size_t id_len,
+                                   struct thinkthen_sql_routine **out,
+                                   thinkthen_error *error);
+
+/**
+ * Describe an admitted routine snapshot as JSON for typed SQL bind-time schema construction.
+ *
+ * Writes a JSON object with id, routine_hash, answer_type, row_cardinality, scalar_text and
+ * optional step_functions into *out. Free *out with thinkthen_buffer_free.
+ * Pointers and threads:
+ * Any thread may call this while routine is live. out is writable and empty. error is NULL or
+ * initialized with THINKTHEN_ERROR_INIT.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_sql_routine_describe(const struct thinkthen_sql_routine *routine,
+                                       thinkthen_buffer *out,
+                                       thinkthen_error *error);
+
+/**
+ * Open a database call that executes an admitted Tier 1 routine snapshot over streamed rows.
+ *
+ * Uses the client's current authorized backend/model and a fresh per-call request allowance
+ * from THINKTHEN_SQL_MAX_REQUESTS. distinct is NULL or a SQL cell holding NULL, a boolean,
+ * "window", "exact" or a positive integer window size. max_asks_per_record is 0 to use the
+ * routine's governed cap or a positive integer not exceeding it. The caller owns *out and
+ * frees it with thinkthen_sql_call_free.
+ * Pointers and threads:
+ * Any thread may call this while client and routine are live. distinct is NULL or points to a
+ * readable thinkthen_sql_cell. out is writable. error is NULL or initialized with
+ * THINKTHEN_ERROR_INIT.
+ */
+THINKTHEN_API THINKTHEN_NODISCARD
+int32_t thinkthen_sql_call_open_routine(const thinkthen_client *client,
+                                        const struct thinkthen_sql_routine *routine,
+                                        const struct thinkthen_sql_cell *distinct,
+                                        int64_t max_asks_per_record,
+                                        struct thinkthen_sql_call **out,
+                                        thinkthen_error *error);
+
+/**
+ * Free an admitted SQL routine snapshot. NULL is ignored.
+ * Pointers and threads:
+ * Call this once, after every other use of routine has returned.
+ */
+THINKTHEN_API void thinkthen_sql_routine_free(struct thinkthen_sql_routine *routine);
 
 #ifdef __cplusplus
 }  // extern "C"

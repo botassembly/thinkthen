@@ -61,7 +61,7 @@ Plain `zig build` works on Windows, with no `-Dtarget` flag and no Visual Studio
 
 ```powershell
 $release = "https://github.com/botassembly/thinkthen/releases/download"
-$archive = "v0.3.0/thinkthen-zig-0.3.0-windows-x86_64.zip"
+$archive = "v0.3.1/thinkthen-zig-0.3.1-windows-x86_64.zip"
 zig fetch --save=thinkthen "$release/$archive"
 zig build
 .\zig-out\bin\example.exe

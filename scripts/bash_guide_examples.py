@@ -1,5 +1,6 @@
 """Run the literal ideal Bash guide with shared scenario/assertion support."""
 import csv
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,6 +74,12 @@ def prepare_fits(index, examples, source, folder, env, messages):
         if index == 34:
             shutil.copy2(folder / 'messages.jsonl', folder / 'new-messages.jsonl')
             env['THINKTHEN_MODEL'] = json.loads((folder / 'form-run.json').read_text())['model']
+            rule_path = folder / 'fitted.json'
+            rule_data = json.loads(rule_path.read_text())
+            rule_data['service_identity']['address_digest'] = 'sha256:' + hashlib.sha256(
+                env['THINKTHEN_BASE_URL'].rstrip('/').encode()
+            ).hexdigest()
+            rule_path.write_text(json.dumps(rule_data))
     if index in (36, 38):
         # Each run may freeze its held-out part once, so it keeps its own state folder.
         env['XDG_STATE_HOME'] = str(folder / 'state')

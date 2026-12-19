@@ -35,7 +35,8 @@ public final class OptionCases {
                     : execute(client, sample.get("equivalent_request"));
                 ConsumerCases.equal(actual, expected, sample.get("name").asText());
                 if (!sample.has("expected_error")) {
-                    ConsumerCases.equal(actual, sample.get("request").path("question").path("function").asText().equals("filter") ? ConformanceCases.expectedFilter(sample.get("request"),sample.get("expected")) : sample.get("expected"), "canonical option results retain source identity");
+                    var expectedRows = ConsumerCases.expectedRows(sample.get("expected"));
+                    ConsumerCases.equal(actual, sample.get("request").path("question").path("function").asText().equals("filter") ? ConformanceCases.expectedFilter(sample.get("request"),expectedRows) : expectedRows, "canonical option results retain source identity");
                     if (!sample.get("request").path("question").path("function").asText().equals("filter")) ConsumerCases.equal(actual.size(), sample.get("expected").size(), "option rows");
                 }
             }

@@ -4,7 +4,7 @@ description: Shared function options and the complete current help for audit, di
 goal: Someone writing a command or a script finds the option they need, what it does, and the environment variable that sets it.
 reader: A ThinkThen user or agent setting an option on the command line or in a script's environment
 kind: reference
-verified: 2026-11-03
+verified: 2026-12-16
 head:
   - tag: title
     content: "Options: shared function settings and offline command help"
@@ -25,7 +25,28 @@ Each function's own options, such as `--threshold` for decide or `--choice` for 
 
 ## On-or-off options
 
-`--in-place`, `--details`, `--json`, `--quiet` and `--verbose` are off unless you give them. On the command line, the option alone turns it on, and `--json=false` turns it off. `--json`, `--quiet` and `--verbose` can also come from a variable, which takes `true` or `false`, such as `THINKTHEN_JSON=true`. `--in-place` and `--details` have no variable.
+`--in-place`, `--details`, `--distinct`, `--check`, `--json`, `--quiet` and `--verbose` are off unless you give them. On the command line, the option alone turns it on, and `--json=false` turns it off. `--check`, `--json`, `--quiet` and `--verbose` can also come from a variable, which takes `true` or `false`, such as `THINKTHEN_JSON=true`. `--in-place`, `--details` and `--distinct` have no variable.
+
+## Execution, routine and function options
+
+These options control timeouts, stateless deduplication, per-item ask caps, dynamic choices, sentence splitting and shell consent across commands:
+
+| Option | Where it applies | What it does | Variable |
+| --- | --- | --- | --- |
+| `--timeout SECONDS` | Global (every online command) | Per-attempt time limit in seconds (default `120`). Timed-out attempts are not retried, avoiding duplicate billing on an uncertain timeout. | `THINKTHEN_TIMEOUT` |
+| `--distinct` | Functions and `run` | Deduplicate identical ask inputs across the call (exact mode; fails cleanly on limit overflow while keeping completed CLI/SDK outputs). Refused on `rank`. | none |
+| `--distinct-window N` | Functions and `run` | Deduplicate identical ask inputs with a bounded LRU window of `N` keys. | none |
+| `--max-asks-per-record N` | Functions and `run` | Maximum asks permitted for one item across rounds before failing with `record.too-large`. Direct calls are uncapped by default; routines and SQL apply governed defaults. | none |
+| `--text TEXT` | Functions and `run` | Judge one inline text without reading a file or standard input. Conflicts with files and `--from`. | none |
+| `--check` | `decide`, `choose`, `find`, `filter`, `run` | Return the verdict as an exit code (`0` yes/match, `1` no/no match, `3` not sure, `6` failed). | `THINKTHEN_CHECK` |
+| `--choices-field POINTER` | `choose` | JSON Pointer to a per-item array of 2 to 32 candidate strings or `{"name", "description"}` objects. Mutually exclusive with `--choice`. | `THINKTHEN_CHOICES_FIELD` |
+| `--none-of-the-above LABEL` | `choose` | Fallback choice automatically appended to each item's candidates. | `THINKTHEN_NONE_OF_THE_ABOVE` |
+| `--by UNIT` | `find` | Unit to select: `line` (default) or `sentence`. | `THINKTHEN_BY` |
+| `--allow-shell` | `run` (local toolboxes) | Opt-in host consent to execute declared shell steps in a local toolbox. Off by default and never permitted in Tier 1 routines. | none |
+| `--dry-run` | `run` (routines) | Preview item count, distinct count (with `--distinct`), worst-case asks and a rough high dollar cost estimate from configured prices without sending any request. | none |
+| `--save-run PATH` | Functions and single-step `run` | Write run metadata and expected IDs so `thinkthen audit` and `thinkthen diff` can grade or compare outputs. | none |
+
+`thinkthen run <routine>` also accepts CSV, TSV and Excel table options (`--column`, `--into`, `--details`, `--in-place`). Use `thinkthen routine` (`add`, `init`, `verify`, `lock`, `list`, `describe`) to install, author and inspect Tier 1 declarative routines; see [Routines](/command-line/routines/).
 
 ## How ThinkThen picks the input format
 
@@ -49,13 +70,13 @@ These tables reproduce the current help, including inherited global flags, and l
 
 ### experiment
 
-[Run a side-question experiment](/command-line/guide/#run-a-side-question-experiment) from one JSON file. Experiment accepts, and its help lists, only the inherited `--backend`, `--model`, `--url`, `--batch`, `--max-requests`, `--usage`, `--quiet` and `--color`.
+[Run a side-question experiment](/command-line/guide/#run-a-side-question-experiment) from one JSON file. Experiment accepts, and its help lists, only the inherited `--backend`, `--model`, `--url`, `--batch`, `--max-requests`, `--timeout`, `--usage`, `--quiet` and `--color`.
 
 <FunctionOptions name="experiment" scope="command" />
 
 ### route
 
-[Route between backends](/command-line/guide/#route-records-between-backends) with a rule saved by `thinkthen experiment freeze`. Route accepts the inherited `--batch`, `--max-requests`, `--usage`, `--quiet` and `--color`.
+[Route between backends](/command-line/guide/#route-records-between-backends) with a rule saved by `thinkthen experiment freeze`. Route accepts the inherited `--batch`, `--max-requests`, `--timeout`, `--usage`, `--quiet` and `--color`.
 
 <FunctionOptions name="route" scope="command" />
 

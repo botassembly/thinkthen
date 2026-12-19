@@ -528,7 +528,15 @@ SELECT thinkthen_set('batch', 16);
 
 The settings are `backend`, `model`, `batch`, `max_retries`, `initial_backoff_ms` (the first wait before a retry) and `attempt_timeout_ms` (the time limit for one attempt). Both times are in milliseconds. `thinkthen_set` takes one setting at a time. A setting lasts for the connection and never changes a statement that is already running. `max_retries` goes from 0 to 3.
 
-SQL can't set a key or a service address. Both come only from the environment of the SQLite process, so no query can read a key or send your records somewhere else.
+SQL can't set a key, a service address, a request limit, or a routines directory. All of them come only from the environment of the SQLite process, so no query can read a key or send your records somewhere else. Set `THINKTHEN_SQL_MAX_REQUESTS` to an unsigned integer to cap backend send attempts per SQL statement invocation; each statement gets a fresh counter, and hitting the limit ends the statement with `local.request-limit` (saving nothing in a failed statement).
+
+## Routines and dynamic choices
+
+`thinkthen_run(source_sql, routine_id [, params])` runs a lock-verified Tier 1 declarative routine from the operator-only directory named in `THINKTHEN_SQL_ROUTINES` (an absolute path owned by root or the database process user, not world-writable, and containing a mandatory `thinkthen.lock.json`). Missing or tampered lockfiles fail closed with `usage.not-allowed`. `thinkthen_run` returns native SQLite scalars in `answer` (`0` and `1` integers for yes/no answers so `WHERE answer` matches true rows directly, native numbers and strings, and JSON text only for structured answers), plus a `rule` column for fitted side-question metadata. `thinkthen_call` always refuses `"operation": "routine"`.
+
+`thinkthen_choose` also accepts per-record dynamic candidate lists via `WHERE record_column = 'note' AND choices_column = 'candidates'` (assembling the JSON record automatically from a column of JSON arrays) or pre-packed JSON records via `WHERE field = '/text' AND choices_field = '/candidates'` (with optional `none_of_the_above`).
+
+Nested `thinkthen_*` calls inside `source_sql` are refused with `usage.not-allowed` (while sibling `JOIN`s of separate `thinkthen_*` calls work as usual).
 
 ## Cancel
 

@@ -32,7 +32,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
     emit(directory, "contract", &registry, check)?;
     // What a layer reads from describe: each operation's request and result schemas.
-    let mut describe = thinkthen::call(
+    let mut describe = thinkthen::Allowed::default().routines(true).call(
         r#"{"operation": "describe"}"#,
         || thinkthen::Settings::default().engine(|_| None),
         thinkthen::Language::C,

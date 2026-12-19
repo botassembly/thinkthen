@@ -39,14 +39,6 @@
     },
     "license": "MIT OR Apache-2.0"
   },
-  "base64-0.22.1": {
-    "checksum": "72b3254f16251a8381aa12e40e3c4d2f0199f8c6508fbecb9d91f575e0fbb8c6",
-    "files": {
-      "LICENSE-APACHE": "a60eea817514531668d7e00765731449fe14d059d3249e0bc93b36de45f759f2",
-      "LICENSE-MIT": "0dd882e53de11566d50f8e8e2d5a651bcf3fabee4987d70f306233cf39094ba7"
-    },
-    "license": "MIT OR Apache-2.0"
-  },
   "base64-0.23.1": {
     "checksum": "ac07cdecf99051d9a5238b80f35af32cdeba5b336e55d957b318b50137e18da5",
     "files": {

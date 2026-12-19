@@ -33,6 +33,13 @@ from ._questions import (
     TagQuestion as TagQuestion,
     Toolbox as Toolbox,
 )
+from ._routines import (
+    Routine as Routine,
+    RoutineDescription as RoutineDescription,
+    RoutineSummary as RoutineSummary,
+    describe_routine as describe_routine,
+    list_routines as list_routines,
+)
 from ._runtime import Cancel as Cancel, describe as describe
 from ._streams import (
     AsyncCallStream as AsyncCallStream,
@@ -57,6 +64,7 @@ from ._types import (
     DecideOutcome as DecideOutcome,
     DecideRow as DecideRow,
     Descriptions,
+    Distinct as Distinct,
     Failed as Failed,
     FailedRowsWarning as FailedRowsWarning,
     FilterOutcome as FilterOutcome,
@@ -70,6 +78,7 @@ from ._types import (
     LevelDetail as LevelDetail,
     Name as Name,
     NoAnswer as NoAnswer,
+    NoneOfTheAbove as NoneOfTheAbove,
     Outcome as Outcome,
     PieceDetail as PieceDetail,
     RankRow as RankRow,
@@ -85,8 +94,10 @@ from ._types import (
     RelationRule as RelationRule,
     RetryPolicy as RetryPolicy,
     RowError as RowError,
+    RuleMetadata as RuleMetadata,
     ScoreOutcome as ScoreOutcome,
     ScoreRow as ScoreRow,
+    ServiceIdentity as ServiceIdentity,
     SetupError as SetupError,
     Source as Source,
     Span as Span,
@@ -122,6 +133,8 @@ def decide(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> DecideRow: ...
@@ -135,6 +148,8 @@ def decide(
     yes_means: str | None = None,
     no_means: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> DecideRow: ...
@@ -148,6 +163,8 @@ def decide_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[DecideRow]: ...
@@ -161,6 +178,8 @@ def decide_stream(
     yes_means: str | None = None,
     no_means: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[DecideRow]: ...
@@ -176,6 +195,8 @@ def filter(
     records: Iterable[T],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> KeptStream[T]: ...
@@ -189,6 +210,8 @@ def filter(
     yes_means: str | None = None,
     no_means: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> KeptStream[T]: ...
@@ -203,6 +226,8 @@ def choose(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> ChooseRow[_Label]: ...
@@ -216,6 +241,8 @@ def choose(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> ChooseRow[_Label]: ...
@@ -229,9 +256,26 @@ def choose(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> ChooseRow[_Label]: ...
+@overload
+def choose(
+    question: str,
+    record: Record,
+    *,
+    choices_field: str,
+    none_of_the_above: NoneOfTheAbove | None = None,
+    threshold: float | None = None,
+    field: str | None = None,
+    name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
+    cancel: Cancel | None = None,
+    client: Client | None = None,
+) -> ChooseRow[str]: ...
 def choose(*args: Any, client: Client | None = None, **kwargs: Any) -> Any:
     return (default_client() if client is None else client).choose(*args, **kwargs)
 
@@ -242,6 +286,8 @@ def choose_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[ChooseRow[_Label]]: ...
@@ -255,6 +301,8 @@ def choose_stream(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[ChooseRow[_Label]]: ...
@@ -268,9 +316,26 @@ def choose_stream(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[ChooseRow[_Label]]: ...
+@overload
+def choose_stream(
+    question: str,
+    records: Iterable[Record],
+    *,
+    choices_field: str,
+    none_of_the_above: NoneOfTheAbove | None = None,
+    threshold: float | None = None,
+    field: str | None = None,
+    name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
+    cancel: Cancel | None = None,
+    client: Client | None = None,
+) -> RowStream[ChooseRow[str]]: ...
 def choose_stream(*args: Any, client: Client | None = None, **kwargs: Any) -> Any:
     return (default_client() if client is None else client).choose_stream(
         *args, **kwargs
@@ -283,6 +348,8 @@ def tag(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> TagRow[_Label]: ...
@@ -296,6 +363,8 @@ def tag(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> TagRow[_Label]: ...
@@ -309,6 +378,8 @@ def tag(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> TagRow[_Label]: ...
@@ -322,6 +393,8 @@ def tag_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[TagRow[_Label]]: ...
@@ -335,6 +408,8 @@ def tag_stream(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[TagRow[_Label]]: ...
@@ -348,6 +423,8 @@ def tag_stream(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[TagRow[_Label]]: ...
@@ -361,6 +438,8 @@ def score(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> ScoreRow: ...
@@ -373,6 +452,8 @@ def score(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> ScoreRow: ...
@@ -386,6 +467,8 @@ def score_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[ScoreRow]: ...
@@ -398,6 +481,8 @@ def score_stream(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[ScoreRow]: ...
@@ -413,6 +498,7 @@ def rank(
     records: Iterable[T],
     *,
     name: str | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[RankRow[T]]: ...
@@ -426,6 +512,7 @@ def rank(
     field: str | None = None,
     descriptions: Descriptions[_Label] | None = None,
     name: str | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[RankRow[T]]: ...
@@ -439,6 +526,8 @@ def find(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> FindRow: ...
@@ -450,6 +539,8 @@ def find(
     threshold: float | None = None,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> FindRow: ...
@@ -463,6 +554,8 @@ def find_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[FindRow]: ...
@@ -474,6 +567,8 @@ def find_stream(
     threshold: float | None = None,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[FindRow]: ...
@@ -487,6 +582,8 @@ def recognize(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RecognizeRow: ...
@@ -498,6 +595,8 @@ def recognize(
     threshold: float | None = None,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RecognizeRow: ...
@@ -511,6 +610,8 @@ def recognize_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[RecognizeRow]: ...
@@ -522,6 +623,8 @@ def recognize_stream(
     threshold: float | None = None,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[RecognizeRow]: ...
@@ -537,6 +640,8 @@ def relate(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RelateRow: ...
@@ -548,6 +653,8 @@ def relate(
     threshold: float | None = None,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RelateRow: ...
@@ -561,6 +668,8 @@ def relate_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[RelateRow]: ...
@@ -572,6 +681,8 @@ def relate_stream(
     threshold: float | None = None,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[RelateRow]: ...
@@ -587,6 +698,8 @@ def annotate(
     record: Record,
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> AnnotateRow: ...
@@ -597,6 +710,8 @@ def annotate(
     *,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> AnnotateRow: ...
@@ -610,6 +725,8 @@ def annotate_stream(
     records: Iterable[Record],
     *,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[AnnotateRow]: ...
@@ -620,6 +737,8 @@ def annotate_stream(
     *,
     field: str | None = None,
     name: str | None = None,
+    distinct: Distinct | None = None,
+    max_asks_per_record: int | None = None,
     cancel: Cancel | None = None,
     client: Client | None = None,
 ) -> RowStream[AnnotateRow]: ...
@@ -654,6 +773,7 @@ __all__ = [
     "DecideOutcome",
     "DecideQuestion",
     "DecideRow",
+    "Distinct",
     "Failed",
     "FailedRowsWarning",
     "FilterOutcome",
@@ -671,6 +791,7 @@ __all__ = [
     "Name",
     "NoAnswer",
     "NonAnnotateQuestion",
+    "NoneOfTheAbove",
     "Outcome",
     "PieceDetail",
     "RankQuestion",
@@ -688,12 +809,17 @@ __all__ = [
     "RelationName",
     "RelationRule",
     "RetryPolicy",
+    "Routine",
+    "RoutineDescription",
+    "RoutineSummary",
     "RowError",
     "RowStream",
     "Rule",
+    "RuleMetadata",
     "ScoreOutcome",
     "ScoreQuestion",
     "ScoreRow",
+    "ServiceIdentity",
     "SetupError",
     "Source",
     "Span",
@@ -718,8 +844,10 @@ __all__ = [
     "decide",
     "decide_stream",
     "describe",
+    "describe_routine",
     "find",
     "find_stream",
+    "list_routines",
     "rank",
     "recognize",
     "recognize_stream",

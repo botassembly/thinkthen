@@ -26,6 +26,7 @@
     "thinkthen_sql_call_free": "duckdb, postgres, sqlite",
     "thinkthen_sql_call_open_json": "duckdb, postgres, sqlite",
     "thinkthen_sql_call_open_question": "duckdb, postgres, sqlite",
+    "thinkthen_sql_call_open_routine": "duckdb, postgres, sqlite",
     "thinkthen_sql_call_poll": "duckdb, postgres, sqlite",
     "thinkthen_sql_call_poll_json": "duckdb, postgres, sqlite",
     "thinkthen_sql_call_refuse_zero_bytes": "postgres",
@@ -36,6 +37,9 @@
     "thinkthen_sql_client_open": "duckdb, sqlite",
     "thinkthen_sql_client_open_with_policy": "postgres",
     "thinkthen_sql_question_from_arguments": "duckdb, postgres, sqlite",
+    "thinkthen_sql_routine_describe": "duckdb, sqlite",
+    "thinkthen_sql_routine_free": "duckdb, postgres, sqlite",
+    "thinkthen_sql_routine_open": "duckdb, postgres, sqlite",
     "thinkthen_sql_row_cell": "duckdb, postgres, sqlite",
     "thinkthen_sql_settings_from_arguments": "duckdb, postgres, sqlite",
     "thinkthen_version": "sqlite: a SQL function's own name, not a call into the library"

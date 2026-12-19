@@ -32,6 +32,46 @@ macro_rules! function_set {
             pub(crate) fn replace_id(&mut self, id: Option<RecordId>) {
                 match self { $(Self::$variant(row) => row.id = id,)+ }
             }
+            pub(crate) fn stamp_routine(&mut self, routine_id: &str, routine_hash: &str) {
+                match self {
+                    $(Self::$variant(row) => {
+                        row.source.routine_id = Some(routine_id.to_owned());
+                        row.source.routine_hash = Some(routine_hash.to_owned());
+                    },)+
+                }
+            }
+            pub(crate) fn at_position(self, position: NonZeroU64) -> Self {
+                match self { $(Self::$variant(row) => Self::$variant(row.at_position(position)),)+ }
+            }
+            pub(crate) fn with_record_id(mut self, id: Option<RecordId>) -> Self {
+                match &mut self { $(Self::$variant(row) => row.id = id,)+ }
+                self
+            }
+            pub(crate) fn into_annotation_entry(self) -> Result<(AnnotationEntry, Option<RuleMetadata>), Error> {
+                match self {
+                    $(Self::$member(row) => {
+                        let (outcome, rule) = row.into_outcome_and_rule();
+                        Ok((AnnotationEntry::$member(outcome), rule))
+                    },)+
+                    _ => Err(mismatch()),
+                }
+            }
+            pub(crate) fn failed_row_for(
+                function: FunctionName,
+                position: NonZeroU64,
+                id: Option<RecordId>,
+                source: Source,
+                error: Error,
+            ) -> Self {
+                match function {
+                    $(FunctionName::$variant => Self::$variant(Row::new(
+                        position,
+                        id,
+                        source,
+                        Outcome::Failed { error },
+                    )),)+
+                }
+            }
             /// The failed result or first failed form entry, in question-name order.
             #[must_use]
             pub fn failure(&self) -> Option<&Error> {
@@ -87,7 +127,7 @@ macro_rules! function_set {
         impl<'de> serde::Deserialize<'de> for AnnotationEntry {
             fn deserialize<D:serde::Deserializer<'de>>(d:D)->Result<Self,D::Error>{
                 Ok(match RawEntry::deserialize(d)? {$(RawEntry::$member(outcome)=>{
-                    shape::validate::<questions::$member>(&outcome).map_err(serde::de::Error::custom)?;
+                    shape::validate_entry::<questions::$member>(&outcome).map_err(serde::de::Error::custom)?;
                     Self::$member(outcome)
                 },)+})
             }

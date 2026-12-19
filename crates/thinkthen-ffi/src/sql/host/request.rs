@@ -5,11 +5,13 @@ use thinkthen::{Error, layer::SQL_COLUMNS};
 // Hosts validate additional input-column collisions when binding their physical schema.
 pub(crate) fn validate_table(request: &thinkthen::Request) -> Result<(), Error> {
     if let thinkthen::Question::Annotate(question) = request.question() {
-        // The last entry is the id as JSON, a value a database reads, not a column it gives.
-        let columns = SQL_COLUMNS
-            .split_last()
-            .map_or(&[][..], |(_, columns)| columns);
-        question.validate_table_columns(columns, &[])?;
+        // Skip id_json and rule, which are not annotate result column names.
+        let columns: Vec<&str> = SQL_COLUMNS
+            .iter()
+            .copied()
+            .filter(|&column| column != "id_json" && column != "rule")
+            .collect();
+        question.validate_table_columns(&columns, &[])?;
     }
     Ok(())
 }

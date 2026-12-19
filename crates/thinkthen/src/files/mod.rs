@@ -13,6 +13,8 @@ pub(crate) mod new_output;
 #[cfg(feature = "command")]
 mod operation;
 #[cfg(feature = "command")]
+pub(crate) mod packs;
+#[cfg(feature = "command")]
 pub(crate) mod recovery;
 #[cfg(feature = "command")]
 pub(crate) mod review_table;

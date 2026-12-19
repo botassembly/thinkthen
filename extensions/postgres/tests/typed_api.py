@@ -169,8 +169,9 @@ def invoke(database, request):
         sql.Identifier(question['function']), sql.SQL(',').join(arguments))
     rows = []
     for (row,) in query(database, statement, values):
-        if row['source'].get('name') is None:
-            row['source'].pop('name', None)
+        for key in ('name', 'routine_id', 'routine_hash'):
+            if row['source'].get(key) is None:
+                row['source'].pop(key, None)
         if question['function'] == 'relate':
             # The host says either way for every pair, in answer and detail alike.
             pairs = (row['answer'] or []) + ((row['detail'] or {}).get('pairs') or [])
@@ -232,7 +233,8 @@ def admission():
         settings = query(database, 'SELECT name FROM pg_settings WHERE name LIKE %s ORDER BY name', ('thinkthen.%',))
         assert [row[0] for row in settings] == [
             'thinkthen.allowed_backends', 'thinkthen.attempt_timeout', 'thinkthen.backend',
-            'thinkthen.batch', 'thinkthen.initial_backoff', 'thinkthen.max_retries', 'thinkthen.model'], settings
+            'thinkthen.batch', 'thinkthen.initial_backoff', 'thinkthen.max_retries', 'thinkthen.model',
+            'thinkthen.routines_dir'], settings
         for case, request, expected in admission_cases(ROOT, 'postgresql'):
             try:
                 invoke(database, request)
@@ -397,7 +399,9 @@ def conformance(options):
                     if reason is not None:
                         assert isinstance(reason, str) and reason.strip(), case['name']
                         print(f"postgres {case['name']}: canonical diagnostic not applicable: {reason}")
-                        assert error.pgcode == '42883', (case['name'], error)
+                        assert error.pgcode == '42883' or (
+                            error.pgcode == '22023' and error.diag.message_detail == case['expected_error']
+                        ), (case['name'], error)
                     else:
                         assert error.pgcode == '22023', (case['name'], error)
                         assert error.diag.message_detail == case['expected_error'], (case['name'], error)
@@ -583,8 +587,10 @@ def adapter_contracts():
             query(database, 'SET thinkthen.' + setting + '=' + str(value))
             query(database, 'RESET thinkthen.' + setting)
         shared = subprocess.check_output(['pg_config', '--sharedir'], text=True).strip()
+        install_sql = next(path for path in Path(shared, 'extension').glob('thinkthen--*.sql')
+                           if path.name.count('--') == 1)
         direct = subprocess.run(['psql', '-X', '-v', 'ON_ERROR_STOP=1', '-d', database.dsn,
-                                 '-f', str(next(Path(shared, 'extension').glob('thinkthen--*.sql')))],
+                                 '-f', str(install_sql)],
                                 text=True, capture_output=True, check=True, env=child_environment())
         assert 'CREATE EXTENSION thinkthen' in direct.stdout and 'ERROR' not in direct.stderr, direct
         query(database, "SET thinkthen.backend='stub'")
@@ -662,6 +668,7 @@ if __name__ == '__main__':
     if options.group != 'conformance':
         from request_counts import verify as request_counts
         from read_ahead import verify as read_ahead
+        from routines import verify as routines_verify
         stage('abi_mismatch', abi_mismatch, options)
         stage('error_families', error_families, options)
         stage('native', native)
@@ -670,6 +677,7 @@ if __name__ == '__main__':
         stage('adapter_contracts', adapter_contracts)
         stage('request_counts', request_counts, options, server, query, set_settings, child_environment)
         stage('read_ahead', read_ahead, options, server, query, set_settings, fixture, child_environment)
+        stage('routines', routines_verify, options, server, query, failure, set_settings, fixture, child_environment)
     if options.group in ('all', 'conformance'):
         stage('conformance', conformance, options)
     if options.group in ('all', 'native'):

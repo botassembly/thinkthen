@@ -39,7 +39,9 @@ pub(crate) fn select_as<'a>(
 /// in the same order.
 pub(crate) fn expect_domain(question: &SimpleQuestion, labels: &[&str]) -> Result<(), Error> {
     let saved = match question {
-        SimpleQuestion::Choose(question) => &question.inner.options,
+        SimpleQuestion::Choose(question) => {
+            question.inner.static_options().ok_or_else(no_domain)?
+        }
         SimpleQuestion::Tag(question) => &question.inner.labels,
         SimpleQuestion::Score(question) => &question.inner.levels,
         SimpleQuestion::Rank(question) => &question.inner.levels,

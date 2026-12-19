@@ -15,7 +15,7 @@ use crate::core::{
 /// A JSON Pointer, as RFC 6901 defines it. It names the field inside each record.
 ///
 /// The empty pointer, the default, names the whole record.
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Pointer {
     text: String,
     tokens: Vec<String>,
@@ -61,6 +61,12 @@ impl Pointer {
     }
     pub(crate) fn leaf(&self) -> Option<&str> {
         self.tokens.last().map(String::as_str)
+    }
+    pub(crate) fn tokens(&self) -> &[String] {
+        &self.tokens
+    }
+    pub(crate) fn as_str(&self) -> &str {
+        &self.text
     }
 }
 
@@ -153,6 +159,7 @@ pub(crate) struct Record {
     pub(crate) id: Option<Id>,
     pub(crate) field: Result<String, Error>,
     structured: Option<Box<RawValue>>,
+    root: Option<Box<RawValue>>,
     pub(crate) image: Option<super::image::Image>,
 }
 
@@ -162,6 +169,7 @@ impl Record {
             id: None,
             field: Ok(image.reference().to_owned()),
             structured: None,
+            root: None,
             image: Some(image),
         }
     }
@@ -171,6 +179,7 @@ impl Record {
             id: None,
             field: Err(error),
             structured: None,
+            root: None,
             image: None,
         }
     }
@@ -182,6 +191,7 @@ impl Record {
             id: None,
             field: Ok(text.into()),
             structured: None,
+            root: None,
             image: None,
         }
     }
@@ -200,6 +210,7 @@ impl Record {
                 id: None,
                 field: Err(Error::new(ErrorKind::Record, "the record is not JSON")),
                 structured: None,
+                root: None,
                 image: None,
             };
         };
@@ -231,8 +242,26 @@ impl Record {
                 .map(|id| Id(IdKind::Given(id.to_owned()))),
             field,
             structured,
+            root: None,
             image: None,
         }
+    }
+
+    /// Like [`Self::json`], while retaining the full root JSON document for
+    /// secondary pointers such as dynamic `choices_field`.
+    #[must_use]
+    pub(crate) fn json_with_root(line: &str, on: &Pointer) -> Self {
+        let mut record = Self::json(line, on);
+        record.root = serde_json::from_str::<Box<RawValue>>(line).ok();
+        record
+    }
+
+    /// Like [`Self::json_fields`], while retaining the full root JSON document.
+    #[must_use]
+    pub(crate) fn json_fields_with_root(line: &str, pointers: &[Pointer]) -> Self {
+        let mut record = Self::json_fields(line, pointers);
+        record.root = serde_json::from_str::<Box<RawValue>>(line).ok();
+        record
     }
 
     /// Build named field with the same pointer admission as one selection.
@@ -292,6 +321,32 @@ impl Record {
         let text = text_of(selected)?;
         validate_field(&text, selected.get().starts_with(['{', '[']))?;
         Ok(text)
+    }
+
+    /// Borrow the retained root JSON document, falling back to a root-level
+    /// structured field (such as in `annotate`).
+    #[must_use]
+    pub(crate) fn root_json(&self) -> Option<&RawValue> {
+        self.root.as_deref().or(self.structured.as_deref())
+    }
+
+    /// Select a raw JSON value at `on` within this record's root JSON document.
+    ///
+    /// # Errors
+    /// Returns `record.missing` when the record has no JSON root, the pointer
+    /// finds nothing, or the selected value is JSON `null`.
+    pub(crate) fn raw_at(&self, on: &Pointer) -> Result<&RawValue, Error> {
+        let root = self.root_json();
+        let selected = root
+            .and_then(|record| select(record, on))
+            .ok_or_else(|| missing(root, on))?;
+        if selected.get() == "null" {
+            return Err(Error::from_contract(
+                Code::RecordMissing,
+                format!("the record holds null at {on}"),
+            ));
+        }
+        Ok(selected)
     }
 }
 
@@ -370,11 +425,25 @@ impl AdmittedRecord {
     pub(crate) fn text(text: impl Into<String>) -> Self {
         Self(Record::text(text))
     }
+
+    /// An admitted text field that retains a copy of its enclosing JSON root
+    /// so member functions (such as dynamic `choose`) can read sibling pointers.
+    pub(crate) fn with_text_and_root(text: impl Into<String>, root: Option<Box<RawValue>>) -> Self {
+        let mut record = Record::text(text);
+        record.root = root;
+        Self(record)
+    }
 }
 
 impl serde::Serialize for Pointer {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         serializer.serialize_str(&self.text)
+    }
+}
+impl<'de> serde::Deserialize<'de> for Pointer {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let text = <String as serde::Deserialize>::deserialize(deserializer)?;
+        text.parse().map_err(serde::de::Error::custom)
     }
 }
 impl schemars::JsonSchema for Pointer {

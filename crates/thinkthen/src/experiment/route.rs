@@ -83,7 +83,11 @@ pub(super) fn run(
     }
     let needed = step.needed();
     let table = crate::config::load()?;
-    let template = engine.map(|engine| Settings::default().batch(engine.batch_setting()));
+    let template = engine.map(|engine| {
+        Settings::default()
+            .batch(engine.batch_setting())
+            .retry(engine.retry_setting())
+    });
     let supplied = route
         .correct
         .as_deref()
@@ -146,7 +150,12 @@ pub(super) fn run(
             spec.records(),
             candidate.as_ref(),
         )?;
-        let manifest = spec.manifest(&route.question, saved.backend, saved.model.clone())?;
+        let manifest = spec.manifest(
+            &route.question,
+            saved.backend,
+            saved.model.clone(),
+            saved.service_identity.clone(),
+        )?;
         let model = saved.model.clone();
         let cost_key = saved.cost_key(&manifest)?;
         let what = format!("backend {name}");
@@ -201,7 +210,12 @@ pub(super) fn run(
     let policy_form = match &route.policy {
         Policy::Tree { form, depth } => {
             let mut saved = Saved::read(&step.work, "capabilities", form, spec.records(), engine)?;
-            let manifest = spec.manifest(form, saved.backend, saved.model.clone())?;
+            let manifest = spec.manifest(
+                form,
+                saved.backend,
+                saved.model.clone(),
+                saved.service_identity.clone(),
+            )?;
             let model = saved.model.clone();
             let cost_key = saved.cost_key(&manifest)?;
             // The rule pays for its whole capability form on every record, so

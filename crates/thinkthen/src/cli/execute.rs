@@ -31,6 +31,9 @@ pub(super) fn invocation(
     if function == "route" {
         return super::route::run(args, cancel, account);
     }
+    if function == "routine" {
+        return super::routine::run(args, cancel);
+    }
     if function == "review" {
         return super::review::run(args, cancel);
     }
@@ -62,14 +65,21 @@ pub(super) fn invocation(
     }
     let (input, target) = if function == "run" {
         let (target, files) = super::saved_run::target(args)?;
-        (Input::from_files(function, args, files)?, Some(target))
+        let input = if args.get_one::<String>("text").is_some() {
+            Input::resolve(function, args)?
+        } else {
+            Input::from_files(function, args, files)?
+        };
+        (input, Some(target))
     } else {
         (Input::resolve(function, args)?, None)
     };
-    if output.check {
+    if output.check && function != "run" {
         input.check(function)?;
     }
-    super::table::validate(&input, args, output.json)?;
+    if target.is_none() {
+        super::table::validate(&input, args, output.json)?;
+    }
     if !output.quiet
         && input.sources.iter().any(|(path, _)| path == "-")
         && io::stdin().is_terminal()
@@ -78,13 +88,6 @@ pub(super) fn invocation(
             io::stderr().lock(),
             "reading standard input; press Ctrl-D to end"
         );
-    }
-    if target.is_some() && !input.table() && options::explicit(args, "into").is_some() {
-        return Err(options::usage(
-            "into",
-            "a direct function call",
-            "saved run",
-        ));
     }
     if let Some(target) = target {
         return super::saved_run::run(args, &target, input, &output, cancel, account);
@@ -295,6 +298,12 @@ impl Completion {
             _ => false,
         };
     }
+    pub(super) const fn rows(&self) -> u64 {
+        self.rows
+    }
+    pub(super) const fn failed(&self) -> u64 {
+        self.failed
+    }
     pub(super) fn summarize(&self, quiet: bool) {
         super::table::report_counts(self.unsure, self.failed, quiet);
     }
@@ -325,7 +334,7 @@ pub(super) fn report_failure(row: &AnyRow, origin: &str) {
     }
 }
 
-fn record_key(id: &crate::RecordId) -> String {
+pub(super) fn record_key(id: &crate::RecordId) -> String {
     match id {
         crate::RecordId::Integer(value) => value.to_string(),
         crate::RecordId::Unsigned(value) => value.to_string(),

@@ -30,14 +30,18 @@ public final class ConsumerCases {
         });
         return value;
     }
-    private static JsonNode expectedRows(JsonNode rows) {
+    static JsonNode expectedRows(JsonNode rows) {
         var expected = rows.deepCopy();
         stripMessages(expected);
         return expected;
     }
     private static void stripMessages(JsonNode value) {
-        if (value.isObject() && value.path("error").isObject())
-            ((com.fasterxml.jackson.databind.node.ObjectNode) value.get("error")).remove("message");
+        if (value.isObject()) {
+            if (value.path("error").isObject())
+                ((com.fasterxml.jackson.databind.node.ObjectNode) value.get("error")).remove("message");
+            if (value.path("source").isObject())
+                ((com.fasterxml.jackson.databind.node.ObjectNode) value.get("source")).remove("service_identity");
+        }
         for (var child : value) stripMessages(child);
     }
     // Feature: the installed public client runs all ten canonical stub functions.

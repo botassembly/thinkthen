@@ -147,7 +147,7 @@ function normalize(value) {
   return Object.fromEntries(Object.entries(value).flatMap(([key, child]) => {
     if (key === "message" && typeof value.code === "string") return [];
     if (key === "source" && child && "questionIdentity" in child) {
-      child = Object.fromEntries(Object.entries(child).filter(([name]) => !["backend", "model", "questionIdentity"].includes(name)));
+      child = Object.fromEntries(Object.entries(child).filter(([name]) => !["backend", "model", "questionIdentity", "service_identity"].includes(name)));
       if (!Object.keys(child).length) return [];
     }
     return [[key, normalize(child)]];

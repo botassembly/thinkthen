@@ -18,7 +18,7 @@ pub(super) fn capture(body: &mut ureq::Body) -> (Vec<u8>, bool) {
 pub(super) fn clean(body: &[u8], key: &str) -> String {
     let text: String = String::from_utf8_lossy(body)
         .chars()
-        .filter(|ch| !ch.is_control() && !matches!(ch, '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'))
+        .filter(|ch| !crate::core::ask::is_unsafe_display_char(*ch))
         .collect();
     let key: String = key.chars().filter(|ch| !ch.is_control()).collect();
     let mut text = text.replace(&key, MASK);

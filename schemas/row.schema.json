@@ -37,6 +37,29 @@
               "type": "object"
             },
             {
+              "description": "An accepted boolean answer decided by a rule hard stop, without a linear probability.",
+              "properties": {
+                "answer": {
+                  "description": "The function's typed answer.",
+                  "type": "boolean"
+                },
+                "detail": {
+                  "$ref": "#/$defs/NoDetail",
+                  "description": "The function's complete detail."
+                },
+                "probability": false,
+                "status": {
+                  "const": "answered",
+                  "type": "string"
+                }
+              },
+              "required": [
+                "status",
+                "answer"
+              ],
+              "type": "object"
+            },
+            {
               "description": "A result inside a threshold band, without an answer key.",
               "properties": {
                 "detail": {
@@ -1271,6 +1294,30 @@
           "type": "object"
         },
         {
+          "description": "An accepted boolean answer decided by a rule hard stop, without a linear row probability.",
+          "properties": {
+            "answer": {
+              "description": "The function's typed answer.",
+              "type": "boolean"
+            },
+            "detail": {
+              "$ref": "#/$defs/NoDetail",
+              "description": "The function's complete detail."
+            },
+            "probability": false,
+            "status": {
+              "const": "answered",
+              "type": "string"
+            }
+          },
+          "required": [
+            "status",
+            "answer",
+            "rule"
+          ],
+          "type": "object"
+        },
+        {
           "description": "A result inside a threshold band, without an answer key.",
           "properties": {
             "detail": {
@@ -1353,6 +1400,9 @@
           "format": "uint64",
           "minimum": 1,
           "type": "integer"
+        },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
         },
         "source": {
           "$ref": "#/$defs/Source"
@@ -1456,6 +1506,9 @@
           "format": "uint64",
           "minimum": 1,
           "type": "integer"
+        },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
         },
         "source": {
           "$ref": "#/$defs/Source"
@@ -1583,6 +1636,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
+        },
         "source": {
           "$ref": "#/$defs/Source"
         }
@@ -1686,6 +1742,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
+        },
         "source": {
           "$ref": "#/$defs/Source"
         }
@@ -1786,6 +1845,9 @@
           "format": "uint64",
           "minimum": 1,
           "type": "integer"
+        },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
         },
         "source": {
           "$ref": "#/$defs/Source"
@@ -1920,6 +1982,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
+        },
         "source": {
           "$ref": "#/$defs/Source"
         }
@@ -2023,6 +2088,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
+        },
         "source": {
           "$ref": "#/$defs/Source"
         }
@@ -2125,6 +2193,9 @@
           "format": "uint64",
           "minimum": 1,
           "type": "integer"
+        },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
         },
         "source": {
           "$ref": "#/$defs/Source"
@@ -2234,6 +2305,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
+        },
         "source": {
           "$ref": "#/$defs/Source"
         }
@@ -2336,6 +2410,9 @@
           "minimum": 1,
           "type": "integer"
         },
+        "rule": {
+          "$ref": "#/$defs/RuleMetadata"
+        },
         "source": {
           "$ref": "#/$defs/Source"
         }
@@ -2348,9 +2425,77 @@
       "type": "object",
       "unevaluatedProperties": false
     },
+    "RuleMetadata": {
+      "additionalProperties": false,
+      "description": "Execution metadata emitted by a fitted side-question rule on a result row.",
+      "properties": {
+        "combined_probability": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Probability"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The rule's combined sigmoid probability, or null when a weighted question failed."
+        },
+        "main": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Probability"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The main question's yes probability, when available."
+        },
+        "sides": {
+          "additionalProperties": {
+            "$ref": "#/$defs/Probability"
+          },
+          "description": "Each side question's yes probability, keyed by question name.",
+          "type": "object"
+        },
+        "triggered_hard_stops": {
+          "default": [],
+          "description": "Hard stops that triggered for this record, in rule order.",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "sides"
+      ],
+      "type": "object"
+    },
     "ScoreFunction": {
       "const": "score",
       "type": "string"
+    },
+    "ServiceIdentity": {
+      "additionalProperties": false,
+      "description": "Stable, non-secret identity of the service and model that answered.",
+      "properties": {
+        "adapter_path": {
+          "type": "string"
+        },
+        "address_digest": {
+          "type": "string"
+        },
+        "model": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "adapter_path",
+        "address_digest",
+        "model"
+      ],
+      "type": "object"
     },
     "Source": {
       "additionalProperties": false,
@@ -2367,6 +2512,17 @@
         },
         "question_identity": {
           "type": "string"
+        },
+        "routine_hash": {
+          "description": "Content digest (`sha256:...`) of the routine definition when produced by a routine.",
+          "type": "string"
+        },
+        "routine_id": {
+          "description": "Canonical routine identifier when this row was produced by a routine.",
+          "type": "string"
+        },
+        "service_identity": {
+          "$ref": "#/$defs/ServiceIdentity"
         }
       },
       "required": [

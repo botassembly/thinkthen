@@ -55,13 +55,13 @@ impl AnswerOption {
 
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[serde(untagged)]
-pub(super) enum OptionWire {
+pub(crate) enum OptionWire {
     Name(String),
     Described(DescribedOption),
 }
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(super) struct DescribedOption {
+pub(crate) struct DescribedOption {
     name: String,
     description: String,
 }

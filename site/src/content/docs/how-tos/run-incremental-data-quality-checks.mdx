@@ -1,0 +1,426 @@
+---
+title: Run incremental data quality checks
+sidebar:
+  label: Run incremental data quality checks
+description: Check only unseen values across repeated runs using your own SQL tables, pandas or Polars joins, stateless distinct options, and request caps.
+goal: The reader sets up misses-only incremental data quality checks in SQLite, DuckDB, PostgreSQL, pandas or Polars so previously checked values cost nothing on later runs.
+reader: A data engineer or analyst running recurring data quality checks over growing tables without paying twice for unchanged values
+kind: how-to
+verified: 2026-12-16
+---
+
+At the end, your recurring data quality checks send only new or changed values to the model while reusing earlier answers from a table you own, with zero hidden cache state and clear request caps.
+
+## Within-run duplicates vs across-run history
+
+Two separate mechanisms work together to keep data quality costs predictable:
+
+1. **Inside a single call:** Stateless `--distinct` and `--distinct-window` (or `distinct="window"` in Python and `distinct_mode` in SQL) collapse duplicate inputs within that one invocation. Nothing is written to disk, and failed inner answers are never reused.
+2. **Across repeated runs:** Store completed answers in a lookup table you control, keyed by `(input_hash, routine_hash, service_identity, model)`. Before each run, select only items absent from that table.
+
+Every result's `source` attaches `routine_hash`, `service_identity` and `model`; `thinkthen routine describe <id> --json` always exposes `routine_hash` and shows `service_identity` only for fitted-rule routines. What notices a change to the routine, model or service depends on the recipe: pandas and Polars read the current routine hash, model and service from `tt.Routine` and `tt.Client().settings` on each run; SQLite and DuckDB compare against the values you supply; and PostgreSQL notices a change only after a new input is judged or you update or delete its active key in `dq_active_keys`. Keeping all three in the key lets old answers stay auditable while new inputs are judged cleanly without clearing a hidden cache.
+
+Only store `answered` and `unsure` outcomes in your lookup table. Leave `failed` items out (or log them in a separate table) so transient service errors are automatically retried on the next run.
+
+## SQLite: misses-only check with `WHERE NOT EXISTS`
+
+Start SQLite with `THINKTHEN_SQL_ROUTINES` pointing to your locked routines directory and `THINKTHEN_SQL_MAX_REQUESTS` set as a per-statement guardrail ([SQLite guide](/sdks/sqlite/)). Create a results table keyed by content hash, routine hash and model:
+
+```sql
+CREATE TABLE IF NOT EXISTS dq_phi_results (
+  input_hash TEXT NOT NULL,
+  routine_hash TEXT NOT NULL,
+  service_identity TEXT NOT NULL,
+  model TEXT NOT NULL,
+  status TEXT NOT NULL,
+  has_phi INTEGER,
+  probability REAL,
+  checked_at TEXT DEFAULT CURRENT_TIMESTAMP,
+  PRIMARY KEY (input_hash, routine_hash, service_identity, model)
+);
+```
+
+Select only unseen items inside `source_sql`, enable bounded-window deduplication with `distinct_mode = 'window'` so duplicates inside the new batch are judged once, and save only non-failed outcomes:
+
+```sql
+INSERT OR REPLACE INTO dq_phi_results (
+  input_hash, routine_hash, service_identity, model,
+  status, has_phi, probability
+)
+SELECT
+  id AS input_hash,
+  source ->> '$.routine_hash' AS routine_hash,
+  json(source -> '$.service_identity') AS service_identity,
+  source ->> '$.model' AS model,
+  status,
+  answer AS has_phi,
+  probability
+FROM thinkthen_run(
+  'SELECT n.input_hash AS id, MIN(n.body) AS record
+   FROM incoming_notes n
+   WHERE NOT EXISTS (
+     SELECT 1 FROM dq_phi_results r
+     WHERE r.input_hash = n.input_hash
+       AND r.routine_hash = ?
+       AND r.service_identity = ?
+       AND r.model = ?
+   )
+   GROUP BY n.input_hash
+   LIMIT 2000',
+  'std:dq/phi-leak'
+)
+WHERE params = '["sha256:<routine_hash>", "{\"adapter_path\":\"/v1/systemone\",\"address_digest\":\"sha256:<address_digest>\",\"model\":\"jev-1.14.0\"}", "jev-1.14.0"]'
+  AND distinct_mode = 'window'
+  AND max_asks_per_record = 8
+  AND status <> 'failed';
+```
+
+In SQLite, `answer` for a yes-or-no routine is a native `1` or `0` integer, so downstream queries filter directly with `WHERE has_phi` and route `status = 'unsure'` to human review.
+
+## DuckDB: misses-only check with native types
+
+In DuckDB, `thinkthen_run` passes caller columns through beside native typed answers. Alias any `id` column as `item_id` so it does not collide with the generated `id` column, and put `WHERE NOT EXISTS` plus `LIMIT` inside the input subquery:
+
+```sql
+CREATE TABLE IF NOT EXISTS dq_phi_results (
+  input_hash VARCHAR NOT NULL,
+  routine_hash VARCHAR NOT NULL,
+  service_identity VARCHAR NOT NULL,
+  model VARCHAR NOT NULL,
+  status VARCHAR NOT NULL,
+  has_phi BOOLEAN,
+  probability DOUBLE,
+  PRIMARY KEY (input_hash, routine_hash, service_identity, model)
+);
+
+INSERT INTO dq_phi_results
+SELECT
+  item_hash AS input_hash,
+  source.routine_hash AS routine_hash,
+  source.service_identity.address_digest AS service_identity,
+  source.model AS model,
+  CAST(status AS VARCHAR) AS status,
+  answer AS has_phi,
+  probability
+FROM thinkthen_run(
+  (
+    SELECT n.input_hash AS item_hash, ANY_VALUE(n.body) AS body
+    FROM incoming_notes n
+    WHERE NOT EXISTS (
+      SELECT 1 FROM dq_phi_results r
+      WHERE r.input_hash = n.input_hash
+        AND r.routine_hash = 'sha256:<routine_hash>'
+        AND r.service_identity = 'sha256:<address_digest>'
+        AND r.model = 'jev-1.14.0'
+    )
+    GROUP BY n.input_hash
+    LIMIT 2000
+  ),
+  'std:dq/phi-leak',
+  record := 'body',
+  distinct_mode := 'window',
+  max_asks_per_record := 8
+)
+WHERE status <> 'failed';
+```
+
+After inserting, join `incoming_notes` to `dq_phi_results` on `input_hash` and filter on the current `(routine_hash, service_identity, model)` key so stored answers from two models or services never repeat a note. You can query that join as many times as you like at zero model cost.
+
+## PostgreSQL: stage results outside write transactions
+
+In PostgreSQL, avoid calling `thinkthen.run` inside a long-running write transaction that holds locks on production tables while waiting for network replies. Instead, run `thinkthen.run` into a temporary staging table first, read `(r.source).routine_hash`, `((r.source).service_identity).address_digest` and `(r.source).model` straight from the returned `source` column so no digest or model is hardcoded, and merge completed results in one fast `INSERT ... ON CONFLICT` statement:
+
+```sql
+CREATE TABLE IF NOT EXISTS dq_phi_results (
+  input_hash text NOT NULL,
+  routine_hash text NOT NULL,
+  service_identity text NOT NULL,
+  model text NOT NULL,
+  status thinkthen.status NOT NULL,
+  has_phi boolean,
+  probability double precision,
+  checked_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (input_hash, routine_hash, service_identity, model)
+);
+
+-- Tracks the currently deployed (routine_hash, service_identity, model) key.
+CREATE TABLE IF NOT EXISTS dq_active_keys (
+  routine_id text PRIMARY KEY,
+  routine_hash text NOT NULL,
+  service_identity text NOT NULL,
+  model text NOT NULL,
+  updated_at timestamptz NOT NULL DEFAULT now()
+);
+
+-- Step 1: evaluate misses into a staging table (no lock on dq_phi_results)
+CREATE TEMP TABLE dq_phi_stage AS
+SELECT
+  r.id #>> '{}' AS input_hash,
+  (r.source).routine_id AS routine_id,
+  (r.source).routine_hash AS routine_hash,
+  ((r.source).service_identity).address_digest AS service_identity,
+  (r.source).model AS model,
+  r.status,
+  (r.answer)::boolean AS has_phi,
+  r.probability
+FROM thinkthen.run(
+  $$
+  SELECT n.input_hash AS id, min(n.body) AS record
+  FROM incoming_notes n
+  WHERE NOT EXISTS (
+    SELECT 1
+    FROM dq_phi_results r
+    JOIN dq_active_keys a
+      ON a.routine_id = 'std:dq/phi-leak'
+     AND a.routine_hash = r.routine_hash
+     AND a.service_identity = r.service_identity
+     AND a.model = r.model
+    WHERE r.input_hash = n.input_hash
+  )
+  GROUP BY n.input_hash
+  LIMIT 2000
+  $$,
+  'std:dq/phi-leak',
+  distinct_mode => 'window',
+  max_asks_per_record => 8
+) AS r;
+
+-- Step 2: fast upsert of completed outcomes and the active provenance key
+INSERT INTO dq_phi_results (
+  input_hash, routine_hash, service_identity, model,
+  status, has_phi, probability
+)
+SELECT
+  input_hash,
+  routine_hash,
+  service_identity,
+  model,
+  status,
+  has_phi,
+  probability
+FROM dq_phi_stage
+WHERE status <> 'failed'
+ON CONFLICT (input_hash, routine_hash, service_identity, model) DO UPDATE
+SET status = EXCLUDED.status,
+    has_phi = EXCLUDED.has_phi,
+    probability = EXCLUDED.probability,
+    checked_at = now();
+
+INSERT INTO dq_active_keys (
+  routine_id, routine_hash, service_identity, model
+)
+SELECT DISTINCT routine_id, routine_hash, service_identity, model
+FROM dq_phi_stage
+WHERE status <> 'failed'
+ON CONFLICT (routine_id) DO UPDATE
+SET routine_hash = EXCLUDED.routine_hash,
+    service_identity = EXCLUDED.service_identity,
+    model = EXCLUDED.model,
+    updated_at = now();
+```
+
+On the very first run, `dq_active_keys` is empty, so every item is treated as a miss and Step 2 saves the active `(routine_hash, service_identity, model)` tuple directly from `r.source`. Whenever you deploy a new pack, switch service addresses or upgrade the model, derive the new active key from `thinkthen.lock.json` (`thinkthen routine describe std:dq/phi-leak --json`) and a one-item probe—or delete that routine's entry from `dq_active_keys`—so `WHERE NOT EXISTS` immediately treats existing inputs as misses instead of silently reusing stale answers. Older answers remain auditable in `dq_phi_results` under their original key.
+
+Remember that `thinkthen.run` requires its own `GRANT EXECUTE`, runs under invoker security, checks `thinkthen.allowed_backends`, and loads only lock-verified routines from `thinkthen.routines_dir` (or `THINKTHEN_SQL_ROUTINES`). If a statement fails or is cancelled, PostgreSQL discards the entire statement and returns no output, so chunking batches (for example 1,000 to 2,000 unseen keys per call) protects both work and spend.
+
+## pandas: left-anti-join misses-only loop
+
+Compute a stable hash of each normalized text, pick only unseen entries with a left-anti-join, run `df.thinkthen.run(...)` with `distinct="window"` and `details=True`, and update your stored lookup Parquet or CSV file:
+
+```python
+import hashlib
+from urllib.parse import urlsplit, urlunsplit
+import pandas as pd
+import thinkthen as tt
+import thinkthen.pandas
+
+routine = tt.Routine.load("std:dq/phi-leak")
+routine_hash = routine.routine_hash
+
+
+def hash_text(text: str) -> str:
+    return hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
+
+
+incoming = pd.DataFrame(
+    {"note_id": [1, 2, 3], "body": ["Note A", "Note B", "Note A"]}
+)
+incoming["input_hash"] = incoming["body"].map(hash_text)
+
+# Load existing results (or start empty on the first run)
+cache = pd.DataFrame(
+    columns=[
+        "input_hash",
+        "routine_hash",
+        "service_identity",
+        "model",
+        "status",
+        "answer",
+        "probability",
+    ]
+)
+
+with tt.Client() as client:
+    settings = client.settings
+    model = settings.model
+    parts = urlsplit(settings.url or "")
+    service_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", "")).rstrip("/")
+    service_identity = f"{settings.backend}:{service_url}"
+
+    # Find unseen unique hashes for this routine, service and model (left-anti-join)
+    current = cache.loc[
+        (cache["routine_hash"] == routine_hash)
+        & (cache["service_identity"] == service_identity)
+        & (cache["model"] == model)
+    ]
+    unique_incoming = incoming.drop_duplicates("input_hash")[["input_hash", "body"]]
+    merged = unique_incoming.merge(
+        current[["input_hash"]],
+        on="input_hash",
+        how="left",
+        indicator=True,
+    )
+    misses = merged.loc[merged["_merge"] == "left_only", ["input_hash", "body"]]
+
+    if not misses.empty:
+        checked = misses.thinkthen.run(
+            routine,
+            field="/body",
+            distinct="window",
+            max_asks_per_record=8,
+            details=True,
+            client=client,
+        )
+        completed = checked.loc[checked["status"] != "failed"].copy()
+        if not completed.empty:
+            new_entries = pd.DataFrame(
+                {
+                    "input_hash": misses.loc[completed.index, "input_hash"].to_numpy(),
+                    "routine_hash": routine_hash,
+                    "service_identity": service_identity,
+                    "model": [src.model for src in completed["source"]],
+                    "status": completed["status"].astype("string").to_numpy(),
+                    "answer": completed["answer"].to_numpy(),
+                    "probability": completed["probability"].to_numpy(),
+                }
+            )
+            cache = pd.concat([cache, new_entries], ignore_index=True)
+
+enriched = incoming.merge(
+    cache.loc[
+        (cache["routine_hash"] == routine_hash)
+        & (cache["service_identity"] == service_identity)
+        & (cache["model"] == model)
+    ],
+    on="input_hash",
+    how="left",
+)
+```
+
+## Polars: `anti` join misses-only loop
+
+Polars supports `how="anti"` joins directly, making misses-only enrichment concise and explicit:
+
+```python
+import hashlib
+from urllib.parse import urlsplit, urlunsplit
+import polars as pl
+import thinkthen as tt
+import thinkthen.polars
+
+routine = tt.Routine.load("std:dq/phi-leak")
+routine_hash = routine.routine_hash
+
+incoming = pl.DataFrame(
+    {"note_id": [1, 2, 3], "body": ["Note A", "Note B", "Note A"]}
+).with_columns(
+    pl.col("body")
+    .map_elements(
+        lambda s: hashlib.sha256(s.strip().encode("utf-8")).hexdigest(),
+        return_dtype=pl.String,
+    )
+    .alias("input_hash")
+)
+
+cache = pl.DataFrame(
+    schema={
+        "input_hash": pl.String,
+        "routine_hash": pl.String,
+        "service_identity": pl.String,
+        "model": pl.String,
+        "status": pl.String,
+        "answer": pl.Boolean,
+        "probability": pl.Float64,
+    }
+)
+
+with tt.Client() as client:
+    settings = client.settings
+    model = settings.model
+    parts = urlsplit(settings.url or "")
+    service_url = urlunsplit((parts.scheme, parts.netloc, parts.path, "", "")).rstrip("/")
+    service_identity = f"{settings.backend}:{service_url}"
+
+    current_key = (
+        (pl.col("routine_hash") == routine_hash)
+        & (pl.col("service_identity") == service_identity)
+        & (pl.col("model") == model)
+    )
+
+    misses = (
+        incoming.select("input_hash", "body")
+        .unique(subset=["input_hash"], keep="first")
+        .join(
+            cache.filter(current_key).select("input_hash"),
+            on="input_hash",
+            how="anti",
+        )
+    )
+
+    if misses.height > 0:
+        checked = misses.thinkthen.run(
+            routine,
+            field="/body",
+            distinct="window",
+            max_asks_per_record=8,
+            details=True,
+            client=client,
+        )
+        completed = misses.with_columns(
+            checked.get_column("status").cast(pl.String).alias("status"),
+            checked.get_column("answer").alias("answer"),
+            checked.get_column("probability").alias("probability"),
+            checked.get_column("source").struct.field("model").alias("model"),
+        ).filter(pl.col("status") != "failed")
+        new_entries = completed.select(
+            "input_hash",
+            pl.lit(routine_hash).alias("routine_hash"),
+            pl.lit(service_identity).alias("service_identity"),
+            "model",
+            "status",
+            "answer",
+            "probability",
+        )
+        cache = pl.concat([cache, new_entries], how="vertical")
+
+enriched = incoming.join(
+    cache.filter(current_key),
+    on="input_hash",
+    how="left",
+)
+```
+
+## Spend and safety controls
+
+Combine these controls on every scheduled data quality job so a sudden input spike cannot surprise you:
+
+- **`--distinct` vs `--distinct-window N`:** Caller `--distinct` (and Python `distinct="exact"`) deduplicates across the whole call and stops cleanly with an error if the retained memory or key cap (128 MiB / 100,000 keys by default) is reached, keeping already-emitted CLI/SDK answers. `--distinct-window N` (and `distinct="window"` / SQL `distinct_mode = 'window'`) uses a fixed-memory LRU window that never aborts mid-run—always prefer bounded-window mode in SQL, where any statement error discards all results.
+- **`--max-requests N` and `THINKTHEN_SQL_MAX_REQUESTS`:** Caps total HTTP send attempts (including retries and multi-step requests). In SQLite, DuckDB and PostgreSQL, `THINKTHEN_SQL_MAX_REQUESTS` gives each SQL statement invocation a fresh counter rather than sharing one limit across an entire server connection.
+- **`--max-asks-per-record N`:** Bounds how many model asks a single input can trigger across rounds before allocating ask vectors (refusing oversized inputs with `record.too-large`). Routines and SQL enforce governed defaults automatically (32 asks, or 512 for token-level `recognize` and `relate`); direct primitive calls stay uncapped unless you pass the flag.
+- **`--timeout SECONDS` (`THINKTHEN_TIMEOUT`, default `120`):** Sets the per-attempt time limit in seconds. Timed-out attempts are never retried automatically, avoiding duplicate billing when a slow server reply is uncertain.
+- **`--usage`:** Prints observed attempts, retries, bytes, input/output tokens and configured dollar cost to standard error so scheduled jobs can log spend per batch.
+
+## Next
+
+- [Routines](/command-line/routines/) covers installing, authoring, verifying and locking Tier 1 routines.
+- [Build local dedupe and match workflows](/how-tos/build-local-dedupe-and-match-workflows/) shows local multi-step workflows for deduplication, catalog matching and long-document pinpointing.

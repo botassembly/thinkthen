@@ -25,12 +25,22 @@ _RELATION = pl.Struct(
         "either": pl.Boolean,
     }
 )
+_SERVICE_IDENTITY = pl.Struct(
+    {
+        "adapter_path": pl.String,
+        "address_digest": pl.String,
+        "model": pl.String,
+    }
+)
 _SOURCE = pl.Struct(
     {
         "question_identity": pl.String,
         "backend": pl.Enum([item.value for item in Backend]),
         "model": pl.String,
         "name": pl.String,
+        "service_identity": _SERVICE_IDENTITY,
+        "routine_id": pl.String,
+        "routine_hash": pl.String,
     }
 )
 _CODE = pl.Enum(list(CODES))
@@ -104,13 +114,19 @@ def _shape(
         "relate": pl.List(_RELATION),
     }
     if function == "annotate":
-        answers[function] = pl.Struct(
-            {
-                name: pl.Struct(
-                    _shape(value["function"], child=True, domain=choice_domain(value))
-                )
-                for name, value in (questions or {}).items()
-            }
+        answers[function] = (
+            pl.Struct(
+                {
+                    name: pl.Struct(
+                        _shape(
+                            value["function"], child=True, domain=choice_domain(value)
+                        )
+                    )
+                    for name, value in questions.items()
+                }
+            )
+            if questions
+            else pl.Null
         )
     result = {
         "function": pl.Enum([item.value for item in Function]),
@@ -145,6 +161,7 @@ def _project(value: dict[str, Any], *, child: bool = False) -> dict[str, Any]:
     function = value["function"]
     if not child:
         value["id"] = _identity(value.get("id"))
+        value.pop("rule", None)
     detail = value.get("detail")
     if detail is not None:
         if function in {"tag", "choose"}:
@@ -205,6 +222,9 @@ class _ColumnResults(_PolarsNamespace[pl.DataFrame, K], Generic[K]):
             [positions.get(index) for index in range(len(self._value))], dtype=pl.Int64
         )
         if function == "annotate":
+            definitions = annotation_definitions(question, rows)
+            if not definitions:
+                return pl.DataFrame()
             answers = outcomes.struct.field("answer")
             return pl.DataFrame(
                 [
@@ -212,7 +232,7 @@ class _ColumnResults(_PolarsNamespace[pl.DataFrame, K], Generic[K]):
                     .struct.field("answer")
                     .gather(order)
                     .alias(name)
-                    for name in annotation_definitions(question, rows)
+                    for name in definitions
                 ]
             )
         name = self._value.name if isinstance(self._value, pl.Series) else "answer"
@@ -235,12 +255,19 @@ class _ColumnResults(_PolarsNamespace[pl.DataFrame, K], Generic[K]):
             children = outcomes.struct.field("answer")
             result = result.drop("answer")
             columns = []
+            parent_status = outcomes.struct.field("status")
+            null_status = pl.Series(
+                [None] * len(parent_status), dtype=parent_status.dtype
+            )
+            failed_parent_status = parent_status.zip_with(
+                parent_status == Status.FAILED.value, null_status
+            )
             for name in annotation_definitions(question, rows):
                 child = children.struct.field(name)
                 for field in ("answer", "status", "probability", "detail"):
                     value = child.struct.field(field)
                     if field == "status":
-                        value = value.fill_null(outcomes.struct.field("status"))
+                        value = value.fill_null(failed_parent_status)
                     columns.append(
                         value.alias(name if field == "answer" else name + "_" + field)
                     )
@@ -251,8 +278,18 @@ class _ColumnResults(_PolarsNamespace[pl.DataFrame, K], Generic[K]):
                         .fill_null(errors.struct.field(field))
                         .alias(name + "_error_" + field)
                     )
-            result = result.hstack(columns)
+            if columns:
+                result = result.hstack(columns)
         return result
+
+    def _kept_pipeline(self, function: str, rows: list[Any]) -> pl.DataFrame:
+        detailed = self._frame(function, rows, None)
+        columns = (
+            ["position", "id", *annotation_definitions(None, rows)]
+            if function == "annotate"
+            else ["position", "id", "answer"]
+        )
+        return detailed.select(columns)
 
 
 @pl.api.register_series_namespace("thinkthen")

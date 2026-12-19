@@ -22,6 +22,9 @@ pub struct QuestionBuilder {
     entries: BTreeMap<String, questions::AnnotatableQuestion>,
     threshold: Option<Threshold>,
     field: Option<Pointer>,
+    choices_field: Option<Pointer>,
+    none_of_the_above: Option<questions::AnswerOption>,
+    find_unit: crate::core::FindUnit,
     top: Option<crate::core::RankLimit>,
 }
 impl QuestionBuilder {
@@ -53,6 +56,9 @@ impl QuestionBuilder {
             entries: BTreeMap::new(),
             threshold: None,
             field: None,
+            choices_field: None,
+            none_of_the_above: None,
+            find_unit: crate::core::FindUnit::Line,
             top: None,
         })
     }
@@ -78,6 +84,9 @@ impl QuestionBuilder {
             entries: BTreeMap::new(),
             threshold: None,
             field: question.field_override().cloned(),
+            choices_field: None,
+            none_of_the_above: None,
+            find_unit: crate::core::FindUnit::Line,
             top: None,
         };
         macro_rules! predicate {
@@ -97,10 +106,18 @@ impl QuestionBuilder {
                 draft.yes = q.inner.yes.clone();
                 draft.no = q.inner.no.clone();
             }
-            Question::Find(q) => predicate!(q),
+            Question::Find(q) => {
+                predicate!(q);
+                draft.find_unit = q.find_unit();
+            }
             Question::Choose(q) => {
                 predicate!(q);
-                draft.items = q.inner.options.clone();
+                if let Some(options) = q.inner.static_options() {
+                    draft.items = options.to_vec();
+                } else {
+                    draft.choices_field = q.choices_field().cloned();
+                    draft.none_of_the_above = q.none_of_the_above_option().cloned();
+                }
             }
             Question::Tag(q) => {
                 predicate!(q);
@@ -346,13 +363,21 @@ impl QuestionBuilder {
                 value.inner.no = self.no.clone();
                 finish!(Filter, value)
             }
-            FunctionName::Choose => finish!(
-                Choose,
-                cut!(questions::Choose::with_options(
-                    &self.text,
-                    self.items.clone()
-                )?)
-            ),
+            FunctionName::Choose => {
+                let value = if let Some(choices_field) = &self.choices_field {
+                    let mut q = questions::Choose::dynamic(&self.text, choices_field.clone())?;
+                    if let Some(fallback) = &self.none_of_the_above {
+                        q = q.none_of_the_above(fallback.clone())?;
+                    }
+                    cut!(q)
+                } else {
+                    cut!(questions::Choose::with_options(
+                        &self.text,
+                        self.items.clone()
+                    )?)
+                };
+                finish!(Choose, value)
+            }
             FunctionName::Tag => finish!(
                 Tag,
                 cut!(questions::Tag::with_options(
@@ -369,7 +394,10 @@ impl QuestionBuilder {
                 value.top = self.top;
                 finish!(Rank, value)
             }
-            FunctionName::Find => finish!(Find, cut!(questions::Find::new(&self.text)?)),
+            FunctionName::Find => finish!(
+                Find,
+                cut!(questions::Find::new(&self.text)?.unit(self.find_unit))
+            ),
             FunctionName::Recognize => finish!(
                 Recognize,
                 cut!(questions::Recognize::new(

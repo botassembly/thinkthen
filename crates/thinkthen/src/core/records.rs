@@ -183,6 +183,12 @@ impl Record {
             _ => None,
         }
     }
+    pub(crate) fn admission_error(&self) -> Option<&Error> {
+        match &self.input {
+            Input::Failed(error) => Some(error),
+            _ => None,
+        }
+    }
     /// Retain literal text without interpreting it as JSON.
     #[must_use]
     pub fn text(text: impl Into<String>) -> Self {
@@ -343,6 +349,18 @@ impl Record {
                 super::Record::json_fields(raw.get(), &self.selection)
             }
             Input::Json(raw) => super::Record::json(raw.get(), pointer),
+            Input::Failed(error) => super::Record::failed((**error).clone()),
+        }
+    }
+
+    pub(crate) fn prepare_with_root(&self, pointer: &Pointer) -> super::Record {
+        match &self.input {
+            Input::Text(text) => super::Record::text(text),
+            Input::Image(image) => super::Record::image(image.clone()),
+            Input::Json(raw) if self.selection.len() > 1 => {
+                super::Record::json_fields_with_root(raw.get(), &self.selection)
+            }
+            Input::Json(raw) => super::Record::json_with_root(raw.get(), pointer),
             Input::Failed(error) => super::Record::failed((**error).clone()),
         }
     }

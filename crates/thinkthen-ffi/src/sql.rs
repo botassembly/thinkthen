@@ -123,6 +123,12 @@ pub const THINKTHEN_SQL_COLUMN_SOURCE: u32 = 8;
 pub const THINKTHEN_SQL_COLUMN_DETAIL: u32 = 9;
 /// The record's id as JSON, for a database whose id column has one type.
 pub const THINKTHEN_SQL_COLUMN_ID_JSON: u32 = 10;
+/// Optional fitted side-rule execution metadata, as JSON.
+pub const THINKTHEN_SQL_COLUMN_RULE: u32 = 11;
+/// An admitted Tier 1 routine snapshot for a database extension; free it with
+/// thinkthen_sql_routine_free.
+#[derive(Debug)]
+pub struct SqlRoutineHandle(pub(crate) std::sync::Arc<thinkthen::Routine>);
 /// One database row's input for thinkthen_sql_call_send_chunk; copied before return.
 #[repr(C)]
 #[derive(Debug)]
@@ -177,12 +183,16 @@ pub unsafe extern "C" fn thinkthen_sql_client_open_with_policy(
             } else {
                 Some(text(allowed, allowed_len)?)
             };
+            let request_limit = layer::sql_request_limit(&|name| std::env::var(name).ok())?;
             let engine = crate::engine(layer::sql_settings_with_policy(
                 text(settings, len)?,
                 policy,
                 |name| std::env::var(name).ok(),
             )?)?;
-            out.write(Box::into_raw(Box::new(ClientHandle::sql(engine))));
+            out.write(Box::into_raw(Box::new(ClientHandle::sql(
+                engine,
+                request_limit,
+            ))));
             Ok(THINKTHEN_OK)
         })
     }
@@ -212,8 +222,12 @@ pub unsafe extern "C" fn thinkthen_sql_client_open(
     unsafe {
         operation(error, || {
             writable(out)?.write(ptr::null_mut());
+            let request_limit = layer::sql_request_limit(&|name| std::env::var(name).ok())?;
             let engine = crate::engine(layer::sql_settings(text(settings, len)?)?)?;
-            out.write(Box::into_raw(Box::new(ClientHandle::sql(engine))));
+            out.write(Box::into_raw(Box::new(ClientHandle::sql(
+                engine,
+                request_limit,
+            ))));
             Ok(THINKTHEN_OK)
         })
     }
@@ -243,8 +257,10 @@ pub unsafe extern "C" fn thinkthen_sql_call_open_question(
         operation(error, || {
             writable(out)?.write(ptr::null_mut());
             let request = named_request(question, name)?;
+            let client = live(client)?;
+            let engine = layer::sql_call_engine(&client.0, client.4);
             out.write(Box::into_raw(Box::new(SqlHandle::new(
-                Driven::Ask(Box::new(SqlCall::open(&live(client)?.0, &request)?)),
+                Driven::Ask(Box::new(SqlCall::open(&engine, &request)?)),
                 crate::row::Domain::from_question(request.question()),
                 request.records().len() as u64,
             ))));
@@ -284,6 +300,7 @@ pub unsafe extern "C" fn thinkthen_sql_call_open_json(
         operation(error, || {
             writable(out)?.write(ptr::null_mut());
             let client = live(client)?;
+            let engine = layer::sql_call_engine(&client.0, client.4);
             // A database's own results come back in as it wrote them, read within the limit.
             let request = layer::sql_request(client.3.sized(text(data, len)?)?);
             // A thread the call runs on, as a route or an audit does, counts for the client's
@@ -292,7 +309,7 @@ pub unsafe extern "C" fn thinkthen_sql_call_open_json(
                 .3
                 .call(
                     &request,
-                    || Ok(client.0.clone()),
+                    || Ok(engine),
                     client.1,
                     thinkthen::OffsetUnit::CodePoints,
                 )?
@@ -917,6 +934,159 @@ pub unsafe extern "C" fn thinkthen_sql_call_free(call: *mut SqlHandle) {
         if !call.is_null() {
             // SAFETY: caller transfers this unique allocation.
             drop(unsafe { Box::from_raw(call) });
+        }
+    });
+}
+/// Load, lock-verify and snapshot one Tier 1 routine from the operator-only SQL routines
+/// directory.
+///
+/// When routines_dir is NULL and dir_len is 0, reads THINKTHEN_SQL_ROUTINES from the process
+/// environment; otherwise uses routines_dir (for example PostgreSQL's superuser-only
+/// thinkthen.routines_dir). Enforces absolute paths, directory ownership, non-world-writable
+/// permissions, mandatory thinkthen.lock.json, read-once O_NOFOLLOW loading, canonical
+/// containment, SHA-256 verification and Tier 1 admission. The caller owns *out and frees it
+/// with thinkthen_sql_routine_free.
+/// # Safety
+/// Any thread may call this. routines_dir is NULL with dir_len 0 or points to dir_len readable
+/// UTF-8 bytes (or NUL-terminated when THINKTHEN_NUL_TERMINATED). routine_id points to id_len
+/// readable UTF-8 bytes. out is writable. error is NULL or initialized with THINKTHEN_ERROR_INIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_sql_routine_open(
+    routines_dir: *const u8,
+    dir_len: usize,
+    routine_id: *const u8,
+    id_len: usize,
+    out: *mut *mut SqlRoutineHandle,
+    error: *mut HostError,
+) -> i32 {
+    // SAFETY: caller lends counted inputs and exclusive outputs.
+    unsafe {
+        operation(error, || {
+            writable(out)?.write(ptr::null_mut());
+            let explicit_dir = if routines_dir.is_null() && dir_len == 0 {
+                None
+            } else {
+                Some(text(routines_dir, dir_len)?)
+            };
+            let id = text(routine_id, id_len)?;
+            let current_uid = process_effective_uid();
+            let routine = layer::sql_load_routine(explicit_dir, id, current_uid, &|name| {
+                std::env::var(name).ok()
+            })?;
+            out.write(Box::into_raw(Box::new(SqlRoutineHandle(routine))));
+            Ok(THINKTHEN_OK)
+        })
+    }
+}
+#[cfg(unix)]
+fn process_effective_uid() -> Option<u32> {
+    unsafe extern "C" {
+        fn geteuid() -> u32;
+    }
+    // SAFETY: geteuid is a standard POSIX query with no preconditions.
+    Some(unsafe { geteuid() })
+}
+#[cfg(not(unix))]
+const fn process_effective_uid() -> Option<u32> {
+    None
+}
+/// Describe an admitted routine snapshot as JSON for typed SQL bind-time schema construction.
+///
+/// Writes a JSON object with id, routine_hash, answer_type, row_cardinality, scalar_text and
+/// optional step_functions into *out. Free *out with thinkthen_buffer_free.
+/// # Safety
+/// Any thread may call this while routine is live. out is writable and empty. error is NULL or
+/// initialized with THINKTHEN_ERROR_INIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_sql_routine_describe(
+    routine: *const SqlRoutineHandle,
+    out: *mut Buffer,
+    error: *mut HostError,
+) -> i32 {
+    // SAFETY: caller lends live handle and exclusive outputs.
+    unsafe {
+        operation(error, || {
+            writable(out)?.write(Buffer::default());
+            let routine = live(routine)?;
+            let json = layer::sql_routine_describe_json(&routine.0)?;
+            out.write(Buffer::new(json));
+            Ok(THINKTHEN_OK)
+        })
+    }
+}
+/// Open a database call that executes an admitted Tier 1 routine snapshot over streamed rows.
+///
+/// Uses the client's current authorized backend/model and a fresh per-call request allowance
+/// from THINKTHEN_SQL_MAX_REQUESTS. distinct is NULL or a SQL cell holding NULL, a boolean,
+/// "window", "exact" or a positive integer window size. max_asks_per_record is 0 to use the
+/// routine's governed cap or a positive integer not exceeding it. The caller owns *out and
+/// frees it with thinkthen_sql_call_free.
+/// # Safety
+/// Any thread may call this while client and routine are live. distinct is NULL or points to a
+/// readable thinkthen_sql_cell. out is writable. error is NULL or initialized with
+/// THINKTHEN_ERROR_INIT.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_sql_call_open_routine(
+    client: *const ClientHandle,
+    routine: *const SqlRoutineHandle,
+    distinct: *const SqlCell,
+    max_asks_per_record: i64,
+    out: *mut *mut SqlHandle,
+    error: *mut HostError,
+) -> i32 {
+    // SAFETY: caller retains live handles and grants exclusive outputs.
+    unsafe {
+        operation(error, || {
+            writable(out)?.write(ptr::null_mut());
+            let client = live(client)?;
+            let routine = live(routine)?;
+            let distinct = if distinct.is_null() {
+                layer::SqlDistinct::Default
+            } else {
+                let raw = &*distinct;
+                let cell = match raw.kind {
+                    THINKTHEN_SQL_NULL => layer::SqlCell::Null,
+                    THINKTHEN_SQL_TEXT => {
+                        layer::SqlCell::Text(text(raw.text.data, raw.text.len)?.to_owned())
+                    }
+                    THINKTHEN_SQL_JSON => {
+                        layer::SqlCell::Json(text(raw.text.data, raw.text.len)?.to_owned())
+                    }
+                    THINKTHEN_SQL_INTEGER => layer::SqlCell::Integer(raw.integer),
+                    THINKTHEN_SQL_REAL => layer::SqlCell::Real(raw.real),
+                    THINKTHEN_SQL_BOOLEAN => layer::SqlCell::Boolean(raw.boolean != 0),
+                    _ => return Err(layer::abi_error()),
+                };
+                layer::sql_routine_distinct(&cell)?
+            };
+            let max_asks = layer::sql_routine_max_asks(max_asks_per_record)?;
+            let engine = layer::sql_call_engine(&client.0, client.4);
+            let (routine, distinct_override) = match distinct {
+                layer::SqlDistinct::Default => (routine.0.clone(), None),
+                layer::SqlDistinct::Disabled => {
+                    (layer::sql_routine_without_distinct(&routine.0), None)
+                }
+                layer::SqlDistinct::Enabled(mode) => (routine.0.clone(), Some(mode)),
+            };
+            let call = SqlCall::open_routine(&engine, routine, distinct_override, max_asks)?;
+            out.write(Box::into_raw(Box::new(SqlHandle::new(
+                Driven::Ask(Box::new(call)),
+                crate::row::Domain::default(),
+                0,
+            ))));
+            Ok(THINKTHEN_OK)
+        })
+    }
+}
+/// Free an admitted SQL routine snapshot. NULL is ignored.
+/// # Safety
+/// Call this once, after every other use of routine has returned.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn thinkthen_sql_routine_free(routine: *mut SqlRoutineHandle) {
+    let _ = crate::exports::guarded(|| {
+        if !routine.is_null() {
+            // SAFETY: caller transfers this unique allocation.
+            drop(unsafe { Box::from_raw(routine) });
         }
     });
 }

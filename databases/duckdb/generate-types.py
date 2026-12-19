@@ -59,6 +59,7 @@ lines = ['// Generated at build time from the engine contract.',
          'LogicalType StatusType() { return ' + enum([v['name'] for v in contract['statuses']]) + '.WithAlias("thinkthen_status"); }',
          'LogicalType CodeType() { return ' + enum([v['name'] for v in contract['codes']]) + '.WithAlias("thinkthen_error_code"); }',
          'LogicalType SourceType() { return ' + native(schema['$defs']['Source']) + '; }',
+         'LogicalType RuleType() { return ' + native(schema['$defs']['RuleMetadata']) + '; }',
          'LogicalType AnswerType(const string &function) {']
 rows = []
 for ref in schema['oneOf']:

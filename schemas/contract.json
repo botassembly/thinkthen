@@ -1,5 +1,5 @@
 {
-  "abi_version": 393217,
+  "abi_version": 393218,
   "backends": [
     {
       "name": "systemone",
@@ -395,7 +395,7 @@
       "value": 3
     }
   ],
-  "package_version": "0.3.0",
+  "package_version": "0.3.1",
   "record_kinds": [
     {
       "name": "text",

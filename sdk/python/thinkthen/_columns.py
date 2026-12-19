@@ -6,6 +6,7 @@ import json
 import warnings
 from abc import ABC, abstractmethod
 from collections.abc import Iterable, Mapping
+from pathlib import Path
 from typing import Any, Generic, Literal, TypeVar, cast, overload
 
 from ._client import Client, default_client
@@ -23,11 +24,14 @@ from ._questions import (
     TagQuestion,
     Toolbox,
 )
+from ._routines import ANSWER_TYPE_FUNCTION, Routine
 from ._runtime import Cancel, normalize, report
 from ._types import (
     ChoiceInput,
+    Distinct,
     Failed,
     FailedRowsWarning,
+    NoneOfTheAbove,
     RelationRule,
     Strings,
     Threshold,
@@ -49,17 +53,19 @@ def annotation_definitions(question: object, rows: list[Any]) -> dict[str, Any]:
     }
 
 
-def choice_domain(question: object) -> list[str]:
+def choice_domain(question: object) -> list[str] | None:
     definition = (
         json.loads(question._definition)
         if isinstance(question, ChooseQuestion)
         else question
     )
     if not isinstance(definition, Mapping):
-        return []
+        return None
+    choices = definition.get("choices")
+    if not choices:
+        return None
     return [
-        value["name"] if isinstance(value, Mapping) else str(value)
-        for value in definition.get("choices", [])
+        value["name"] if isinstance(value, Mapping) else str(value) for value in choices
     ]
 
 
@@ -152,6 +158,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
     @abstractmethod
     def _kept(self, rows: list[Any]) -> K: ...
     @abstractmethod
+    def _kept_pipeline(self, function: str, rows: list[Any]) -> D: ...
+    @abstractmethod
     def _read_failures(self) -> list[dict[str, Any]]: ...
     @abstractmethod
     def _write_failures(self, value: Any, entries: list[dict[str, Any]]) -> None: ...
@@ -240,6 +248,73 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
             warnings.warn(failed_rows_warning(rows, entries), stacklevel=3)
         return result
 
+    def run(
+        self,
+        routine: Routine | str | Path,
+        *,
+        field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
+        routines_dir: str | Path | None = None,
+        client: Client | None = None,
+        cancel: Cancel | None = None,
+        details: bool = False,
+        errors: Literal["raise", "coerce"] = "raise",
+    ) -> Any:
+        """Run an admitted Tier 1 routine across this Series or DataFrame."""
+        if errors not in {"raise", "coerce"}:
+            raise ValueError('errors must be "raise" or "coerce"')
+        loaded = (
+            routine
+            if isinstance(routine, Routine)
+            else Routine.load(routine, routines_dir=routines_dir)
+        )
+        with loaded.run_stream(
+            list(self._records()),
+            field=field,
+            distinct=distinct,
+            max_asks_per_record=max_asks_per_record,
+            cancel=cancel,
+            client=client,
+            convert=lambda value: normalize(value, self._missing),
+        ) as stream:
+            rows = sorted(stream.to_list(), key=lambda row: row.position)
+        is_pure_filter = (
+            loaded.row_cardinality == "filter"
+            and loaded.answer_type == "boolean"
+            and not loaded.supports_unsure
+        )
+        function = (
+            rows[0].function.value
+            if rows
+            else "filter"
+            if is_pure_filter
+            else ANSWER_TYPE_FUNCTION.get(loaded.answer_type, "decide")
+        )
+        if not details and errors == "raise":
+            try:
+                for row in rows:
+                    row.raise_if_failed()
+            except Failed as error:
+                cast(Any, error).outcomes = self._frame(function, rows, None)
+                raise
+        result: Any
+        if details:
+            result = self._frame(function, rows, None)
+        elif loaded.row_cardinality == "filter":
+            if is_pure_filter:
+                result = self._kept(rows)
+            else:
+                surviving = [row for row in rows if not row.failed]
+                result = self._kept_pipeline(function, surviving)
+        else:
+            result = self._answers(function, rows, None)
+        entries = failure_entries(function, rows)
+        self._write_failures(result, entries)
+        if entries and not details:
+            warnings.warn(failed_rows_warning(rows, entries), stacklevel=2)
+        return result
+
     @overload
     def decide(
         self,
@@ -247,6 +322,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         threshold: Threshold | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -260,6 +337,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         threshold: Threshold | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -273,6 +352,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         threshold: Threshold | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -293,6 +374,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -305,6 +388,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
                 question,
                 threshold=threshold,
                 field=field,
+                distinct=distinct,
+                max_asks_per_record=max_asks_per_record,
                 client=client,
                 name=name,
                 cancel=cancel,
@@ -317,8 +402,12 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         question: ChooseQuestion | str,
         *,
         choices: ChoiceInput[Any] | None = None,
+        choices_field: str | None = None,
+        none_of_the_above: NoneOfTheAbove | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -331,8 +420,12 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         question: ChooseQuestion | str,
         *,
         choices: ChoiceInput[Any] | None = None,
+        choices_field: str | None = None,
+        none_of_the_above: NoneOfTheAbove | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -345,8 +438,12 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         question: ChooseQuestion | str,
         *,
         choices: ChoiceInput[Any] | None = None,
+        choices_field: str | None = None,
+        none_of_the_above: NoneOfTheAbove | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -369,6 +466,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         labels: ChoiceInput[Any] | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -383,6 +482,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         labels: ChoiceInput[Any] | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -397,6 +498,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         labels: ChoiceInput[Any] | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -418,6 +521,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         levels: ChoiceInput[Any] | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -431,6 +536,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         levels: ChoiceInput[Any] | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -444,6 +551,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         levels: ChoiceInput[Any] | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -466,6 +575,7 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         levels: ChoiceInput[Any] | None = None,
         top: int | None = None,
         field: str | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -480,6 +590,7 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         levels: ChoiceInput[Any] | None = None,
         top: int | None = None,
         field: str | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -494,6 +605,7 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         levels: ChoiceInput[Any] | None = None,
         top: int | None = None,
         field: str | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -515,6 +627,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -528,6 +642,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -541,6 +657,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -563,6 +681,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         kinds: Strings | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -577,6 +697,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         kinds: Strings | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -591,6 +713,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         kinds: Strings | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -613,6 +737,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         rules: list[RelationRule] | tuple[RelationRule, ...] | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -627,6 +753,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         rules: list[RelationRule] | tuple[RelationRule, ...] | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -641,6 +769,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         rules: list[RelationRule] | tuple[RelationRule, ...] | None = None,
         threshold: float | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -662,6 +792,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         toolbox: AnnotationQuestions | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -675,6 +807,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         toolbox: AnnotationQuestions | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,
@@ -688,6 +822,8 @@ class ColumnMethods(ABC, Generic[A, D, K, F]):
         *,
         toolbox: AnnotationQuestions | None = None,
         field: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         client: Client | None = None,
         name: str | None = None,
         cancel: Cancel | None = None,

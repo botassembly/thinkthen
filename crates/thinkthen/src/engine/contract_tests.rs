@@ -26,6 +26,7 @@ fn a_panic_while_collecting_rows_ends_the_call_as_a_fault() {
             records,
             |_| panic!("the row consumer failed"),
             String::new(),
+            None,
         ))
     });
     let error = result

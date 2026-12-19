@@ -44,14 +44,19 @@ impl Annotate {
         limits: crate::core::Limits,
         answers: &[Result<AskAnswer, Error>],
     ) -> Vec<Entry<'_>> {
+        let replay_limits = limits.with_max_asks_per_record(None);
         let mut entries: Vec<_> = self
             .questions
             .iter()
             .map(|(name, question)| {
                 let prepared = field(question, record.record()).and_then(|text| {
+                    let member = crate::core::AdmittedRecord::with_text_and_root(
+                        text,
+                        record.record().root_json().map(ToOwned::to_owned),
+                    );
                     question
-                        .try_asks_record(&crate::core::AdmittedRecord::text(&text), limits)
-                        .map(|asks| (crate::core::AdmittedRecord::text(text), asks))
+                        .try_asks_record(&member, replay_limits)
+                        .map(|asks| (member, asks))
                 });
                 let (text, pending, error) = match prepared {
                     Ok((text, asks)) => (text, asks, None),
@@ -92,7 +97,7 @@ impl Annotate {
                             &entry.text,
                             &entry.history,
                         ),
-                        limits,
+                        replay_limits,
                     ) {
                         Ok(asks) => entry.pending = asks,
                         Err(error) => entry.error = Some(error),
@@ -155,17 +160,36 @@ impl Function for Annotate {
         record: &crate::core::AdmittedRecord,
         limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
-        Ok(self
-            .questions
-            .iter()
-            .flat_map(|(_, question)| {
-                field(question, record.record())
-                    .and_then(|text| {
-                        question.try_asks_record(&crate::core::AdmittedRecord::text(text), limits)
-                    })
-                    .unwrap_or_default()
-            })
-            .collect())
+        let mut all = Vec::new();
+        for (_, question) in &self.questions {
+            let Ok(text) = field(question, record.record()) else {
+                continue;
+            };
+            let member = crate::core::AdmittedRecord::with_text_and_root(
+                text,
+                record.record().root_json().map(ToOwned::to_owned),
+            );
+            let member_limits = match limits.remaining_asks(all.len()) {
+                Some(0) => limits.with_max_asks_per_record(std::num::NonZeroUsize::new(1)),
+                Some(remaining) => {
+                    limits.with_max_asks_per_record(std::num::NonZeroUsize::new(remaining))
+                }
+                None => limits,
+            };
+            match question.try_asks_record(&member, member_limits) {
+                Ok(asks) => {
+                    limits.check_asks(all.len(), asks.len())?;
+                    all.extend(asks);
+                }
+                Err(error) if error.is_ask_cap() => {
+                    return Err(limits
+                        .max_asks_per_record
+                        .map_or(error, |cap| crate::core::Limits::asks_exceeded(cap.get())));
+                }
+                Err(_) => {}
+            }
+        }
+        Ok(all)
     }
 
     fn followup_record(
@@ -175,8 +199,12 @@ impl Function for Annotate {
         let question = context.question();
         let record = context.record();
         let answers = context.answers();
-        Ok(question
-            .route(record, limits, answers)
+        let entries = question.route(record, limits, answers);
+        let next_count = entries
+            .iter()
+            .fold(0usize, |acc, entry| acc.saturating_add(entry.pending.len()));
+        limits.check_asks(answers.len(), next_count)?;
+        Ok(entries
             .into_iter()
             .flat_map(|entry| entry.pending)
             .collect())

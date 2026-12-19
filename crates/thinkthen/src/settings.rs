@@ -261,6 +261,10 @@ pub struct Settings {
     max_requests: Option<u64>,
     /// An explicit policy; unset takes the configuration file's, then the default.
     retry: Option<Retry>,
+    /// An explicit per-attempt timeout override; preserves other retry fields.
+    attempt_timeout_ms: Option<NonZeroU64>,
+    /// Whether this client runs in a governed host (such as SQL) with default per-record ask caps.
+    governed: bool,
 }
 #[derive(Debug, Clone)]
 struct Selection {
@@ -337,6 +341,8 @@ impl Settings {
             batch: Some(batch),
             max_requests,
             retry: Some(retry),
+            attempt_timeout_ms: None,
+            governed: false,
         }
     }
     /// Admit canonical settings without resolving environment variables.
@@ -490,6 +496,35 @@ impl Settings {
         self.retry = Some(retry);
         self
     }
+    /// Admit a command's per-attempt timeout in seconds without replacing other retry fields.
+    #[cfg(feature = "command")]
+    pub(crate) fn attempt_timeout_seconds(mut self, text: Option<String>) -> Result<Self, Error> {
+        if let Some(text) = text {
+            let value = text.parse::<f64>().map_err(|_| {
+                settings_error(crate::core::diagnostic::requirement(
+                    "timeout",
+                    "a positive number of seconds",
+                    &format!("`{}`", crate::escape_diagnostic(&text)),
+                ))
+            })?;
+            let millis = seconds_to_millis(value).map_err(|received| {
+                settings_error(crate::core::diagnostic::requirement(
+                    "timeout",
+                    "seconds that come to whole milliseconds",
+                    received,
+                ))
+            })?;
+            let timeout = NonZeroU64::new(millis).ok_or_else(|| {
+                settings_error(crate::core::diagnostic::requirement(
+                    "timeout",
+                    "a positive duration",
+                    "zero",
+                ))
+            })?;
+            self.attempt_timeout_ms = Some(timeout);
+        }
+        Ok(self)
+    }
     #[cfg(feature = "layer")]
     pub(crate) fn sql_selection(
         mut self,
@@ -524,7 +559,7 @@ impl Settings {
         Self::from_input(input, Some(Arc::new(table)))
     }
     #[cfg(feature = "layer")]
-    pub(crate) fn sql_retry_limit(self) -> Result<Self, Error> {
+    pub(crate) fn sql_retry_limit(mut self) -> Result<Self, Error> {
         // The process owner's configuration file may raise it; a SQL caller may not.
         let limit = Retry::default().max_retries;
         if self.retry.is_some_and(|retry| retry.max_retries > limit) {
@@ -534,6 +569,7 @@ impl Settings {
                 "an increased retry count",
             )));
         }
+        self.governed = true;
         Ok(self)
     }
     /// Resolve only this backend's environment and create its reusable engine.
@@ -559,8 +595,13 @@ impl Settings {
             None if backend.backend_name() == BackendName::Stub => Batch::default(),
             None => Batch::resolve(None, &variable)?,
         };
-        let retry = self.retry.or(table.retry()).unwrap_or_default().policy()?;
+        let mut retry = self.retry.or(table.retry()).unwrap_or_default();
+        if let Some(timeout_ms) = self.attempt_timeout_ms {
+            retry.attempt_timeout_ms = timeout_ms;
+        }
+        let retry = retry.policy()?;
         let mut engine = Engine::new(backend, table).batch(batch).retry_policy(retry);
+        engine.governed = self.governed;
         engine.variables = Arc::new(variable);
         engine.account = crate::usage::Account::new(self.max_requests);
         // A route on this client shares its totals, so its price goes on the record too.

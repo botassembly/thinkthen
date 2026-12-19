@@ -1,29 +1,31 @@
 #!/usr/bin/env python3
-"""Run a command whose configuration, state and cache folders are fresh and hold no ThinkThen files.
+"""Run a command whose configuration, state, data and cache folders are fresh and hold no ThinkThen files.
 
 Usage: test_home.py [--broken-outside] COMMAND [ARG ...]
 
 Tests must not read the developer's configuration file
-(~/.config/thinkthen/config.json), freeze-lock state (~/.local/state/thinkthen) or
-loader cache (~/.cache/thinkthen), or their results depend on the machine. Every
+(~/.config/thinkthen/config.json), freeze-lock state (~/.local/state/thinkthen),
+installed routine packs (~/.local/share/thinkthen) or loader cache
+(~/.cache/thinkthen), or their results depend on the machine. Every
 gate stage runs through this (scripts/gate-stage); run a lone test the same way,
 such as `scripts/test_home.py cargo test -p thinkthen --test thinkthen decide::`.
 
-The command gets XDG_CONFIG_HOME, XDG_STATE_HOME and XDG_CACHE_HOME set to new
-folders in a new temporary folder. Each new folder links to every entry of the real
-one except the `thinkthen` folder the library and the language loaders use, so git,
-Go, uv and the other tools keep their settings and caches, and a test that writes
-ThinkThen files writes them in the new folder. HOME stays as it is: the build
-scripts find their tools under it and hand it to containers by path. A test harness
-that gives a child process its own environment passes these three variables on, or
-sets its own (scripts/test-home-test checks the lists). A bare `cargo test` reads
-them under target/test-home when they are unset (.cargo/config.toml). The temporary
-folder is deleted when the command ends.
+The command gets XDG_CONFIG_HOME, XDG_STATE_HOME, XDG_DATA_HOME and
+XDG_CACHE_HOME set to new folders in a new temporary folder. Each new folder
+links to every entry of the real one except the `thinkthen` folder the library
+and the language loaders use, so git, Go, uv and the other tools keep their
+settings and caches, and a test that writes ThinkThen files writes them in the
+new folder. HOME stays as it is: the build scripts find their tools under it
+and hand it to containers by path. A test harness that gives a child process
+its own environment passes these four variables on, or sets its own
+(scripts/test-home-test checks the lists). A bare `cargo test` reads them under
+target/test-home when they are unset (.cargo/config.toml). The temporary folder
+is deleted when the command ends.
 
 --broken-outside is the proof that nothing reads past these folders. It runs the
 command with HOME set to a new home, under target/, that links to every entry of the real one,
-holding instead a broken configuration file, a freeze-lock state file and a loader
-cache file:
+holding instead a broken configuration file, a freeze-lock state file, a data
+folder file and a loader cache file:
 `scripts/test_home.py --broken-outside scripts/interface-source-gate` must pass.
 """
 import os
@@ -39,10 +41,16 @@ from contextlib import contextmanager
 # loaders' native caches use under the configuration, state and cache folders.
 NAME = 'thinkthen'
 # Each variable a test reads ThinkThen files through, and its folder under HOME.
-FOLDERS = {'XDG_CONFIG_HOME': '.config', 'XDG_STATE_HOME': '.local/state', 'XDG_CACHE_HOME': '.cache'}
+FOLDERS = {
+    'XDG_CONFIG_HOME': '.config',
+    'XDG_STATE_HOME': '.local/state',
+    'XDG_CACHE_HOME': '.cache',
+    'XDG_DATA_HOME': '.local/share',
+}
 BROKEN = {
     '.config/thinkthen/config.json': '{ "backend": ',
     '.local/state/thinkthen/frozen': 'not a folder\n',
+    '.local/share/thinkthen': 'not a folder\n',
     '.cache/thinkthen': 'not a folder\n',
     'Library/Caches/thinkthen': 'not a folder\n',
 }
@@ -98,7 +106,7 @@ def broken_outside():
     parent.mkdir(exist_ok=True)
     with scratch(parent) as home:
         # Folders rebuilt entry by entry, so ThinkThen's entries can be replaced.
-        rebuilt = {'.local': ('state',), 'Library': ('Caches',)}
+        rebuilt = {'.local': ('state', 'share'), 'Library': ('Caches',)}
         link_entries(real, home, skip={'.config', '.cache', *rebuilt})
         for folder, children in rebuilt.items():
             if folder == '.local' or (real / folder).is_dir():

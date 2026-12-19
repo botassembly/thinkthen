@@ -16,9 +16,17 @@ fn policy(function: FunctionName) -> (bool, bool) {
 
 pub(super) fn validate<F: Function>(
     outcome: &Outcome<F::Answer, F::Detail>,
+    rule: Option<&RuleMetadata>,
 ) -> Result<(), &'static str> {
     let (probability, unsure) = policy(F::NAME);
     match outcome {
+        Outcome::Answered {
+            probability: None, ..
+        } if F::NAME == FunctionName::Decide
+            && rule.is_some_and(|meta| !meta.triggered_hard_stops.is_empty()) =>
+        {
+            Ok(())
+        }
         Outcome::Answered {
             probability: value, ..
         } if value.is_some() != probability => {
@@ -27,6 +35,23 @@ pub(super) fn validate<F: Function>(
         Outcome::Unsure { .. } if !unsure => Err("the function cannot return not sure"),
         _ => Ok(()),
     }
+}
+
+pub(super) fn validate_entry<F: Function>(
+    outcome: &Outcome<F::Answer, F::Detail>,
+) -> Result<(), &'static str> {
+    if F::NAME == FunctionName::Decide
+        && matches!(
+            outcome,
+            Outcome::Answered {
+                probability: None,
+                ..
+            }
+        )
+    {
+        return Ok(());
+    }
+    validate::<F>(outcome, None)
 }
 
 pub(super) fn saved_item(schema: &mut schemars::Schema) {
@@ -93,8 +118,71 @@ pub(super) fn outcome_schema<F: Function>(g: &mut schemars::SchemaGenerator) -> 
     schema
 }
 
+pub(super) fn row_outcome_schema<F: Function>(
+    g: &mut schemars::SchemaGenerator,
+) -> schemars::Schema {
+    let mut schema = outcome_schema::<F>(g);
+    if F::NAME == FunctionName::Decide
+        && let Some(branches) = schema
+            .ensure_object()
+            .get_mut("oneOf")
+            .and_then(serde_json::Value::as_array_mut)
+    {
+        let hard_stop = serde_json::json!({
+            "description": "An accepted boolean answer decided by a rule hard stop, without a linear row probability.",
+            "properties": {
+                "answer": {
+                    "description": "The function's typed answer.",
+                    "type": "boolean"
+                },
+                "detail": {
+                    "$ref": "#/$defs/NoDetail",
+                    "description": "The function's complete detail."
+                },
+                "probability": false,
+                "status": {
+                    "const": "answered",
+                    "type": "string"
+                }
+            },
+            "required": ["status", "answer", "rule"],
+            "type": "object"
+        });
+        branches.insert(1, hard_stop);
+    }
+    schema
+}
+
 pub(super) fn entry_schema<F: Function>(g: &mut schemars::SchemaGenerator) -> schemars::Schema {
     let mut schema = outcome_schema::<F>(g);
+    if F::NAME == FunctionName::Decide
+        && let Some(branches) = schema
+            .ensure_object()
+            .get_mut("oneOf")
+            .and_then(serde_json::Value::as_array_mut)
+    {
+        let hard_stop = serde_json::json!({
+            "description": "An accepted boolean answer decided by a rule hard stop, without a linear probability.",
+            "properties": {
+                "answer": {
+                    "description": "The function's typed answer.",
+                    "type": "boolean"
+                },
+                "detail": {
+                    "$ref": "#/$defs/NoDetail",
+                    "description": "The function's complete detail."
+                },
+                "probability": false,
+                "status": {
+                    "const": "answered",
+                    "type": "string"
+                }
+            },
+            "required": ["status", "answer"],
+            "type": "object"
+        });
+        branches.insert(1, hard_stop);
+    }
     if let Some(branches) = schema
         .ensure_object()
         .get_mut("oneOf")

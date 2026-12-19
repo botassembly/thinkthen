@@ -9,7 +9,9 @@ verified: 2026-11-03
 import Example from '../../../components/Example.astro';
 import ExampleFile from '../../../components/ExampleFile.astro';
 
-A toolbox is a JSON file of saved questions. `thinkthen run` asks a saved question by its name, and a toolbox can also pass the answers on to your own commands.
+A toolbox is a local JSON file of saved questions. `thinkthen run` asks a saved question by its name, and a local toolbox can also pass answers on to your own commands.
+
+To share verified, zero-shell checks across teams, Python, pandas, Polars and SQL, use [Routines](/command-line/routines/) instead. Installed routine packs are 100% declarative and never allow shell steps; local toolboxes with shell steps are trusted local code execution and stay on your machine.
 
 This toolbox saves two questions, `refunds` and `topic`:
 
@@ -51,7 +53,7 @@ An entry can list steps. Each step reads the answers of the step before it, one 
 
 <Example id="run-chain" />
 
-A shell step runs only with `--allow-shell`. It names a program and its words, such as `["jq", "-c", "..."]`, and ThinkThen runs it as written, with no shell in between. To use shell syntax, name the shell: `["sh", "-c", "..."]`. A shell step that fails stops the run with its own exit code.
+A shell step is off by default and runs only with affirmative host consent (`--allow-shell` on the command line, or `allow_shell=True` in a local SDK client). It names a program and its words, such as `["jq", "-c", "..."]`, and ThinkThen runs it as written, with no shell in between. To use shell syntax, name the shell: `["sh", "-c", "..."]`. A shell step that fails stops the run with its own exit code.
 
 **Read a toolbox before you add `--allow-shell`.** A shell step can run any program on your computer, so whoever wrote the toolbox decides what runs. A bare `thinkthen run NAME` uses the toolbox of the folder you are in, so in a folder you didn't write, such as a cloned project, read its `thinkthen.json` or `thinkthen/` folder first, or name the toolbox file you have read.
 
@@ -89,4 +91,5 @@ Every question names its `function`, and every question takes an optional `field
 
 ## Next
 
-[Agents](/command-line/agents/) shows how an AI agent calls ThinkThen.
+- [Routines](/command-line/routines/) shows how to install, author and lock pure declarative checks for teams, Python and SQL.
+- [Agents](/command-line/agents/) shows how an AI agent calls ThinkThen.

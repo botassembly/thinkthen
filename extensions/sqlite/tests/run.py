@@ -1,6 +1,8 @@
 """Exercise the installed extension through an ordinary SQLite C host."""
 
+import hashlib
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -52,9 +54,9 @@ def engine_id(value):
 
 class Host:
     surface = "sqlite"
-    def __init__(self, url=None):
+    def __init__(self, url=None, extra_env=None):
         self.url = url
-        env = environment()
+        env = environment(**(extra_env or {}))
         if url:
             env.update(THINKTHEN_TEST_LOOPBACK_URL=url, THINKTHEN_API_KEY="loopback-test-key", OPENAI_API_KEY="loopback-test-key")
         self.process = subprocess.Popen([CONSUMER, EXTENSION], stdin=subprocess.PIPE,
@@ -520,3 +522,237 @@ with fixture(LOOPBACK,case) as (server,url),Host(url) as host:
     rows=host.ok("SELECT t.id FROM (SELECT 1 n UNION ALL SELECT 2) q LEFT JOIN thinkthen_decide(\"SELECT 7 AS id, CASE thinkthen_set('model','changed-model') WHEN 1 THEN 'x' END AS record\",'Ready?') t ON 1=1")
     assert rows==[[7],[7]],rows
     assert command(server,'count')=='2'
+
+
+def write_locked_routines(root, definitions):
+    entries = {}
+    for routine_id, rel_path, spec in definitions:
+        target = root / rel_path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        payload = json.dumps(spec, sort_keys=True).encode('utf-8')
+        target.write_bytes(payload)
+        digest = 'sha256:' + hashlib.sha256(payload).hexdigest()
+        entries[routine_id] = {'path': rel_path, 'sha256': digest}
+    (root / 'thinkthen.lock.json').write_text(json.dumps({'schema_version': 1, 'routines': entries}, sort_keys=True))
+
+
+PHI_ROUTINE = {
+    'schema_version': 1,
+    'name': 'dq/phi-leak',
+    'description': 'Detect identifying patient data in text.',
+    'tags': ['dq'],
+    'input': {'text_field': '/text', 'required_fields': ['/text'], 'optional_fields': []},
+    'distinct': True,
+    'step': {
+        'question': {
+            'function': 'decide',
+            'question': 'Contains personal data?',
+            'field': '/text',
+        }
+    },
+}
+
+NO_DISTINCT_PHI_ROUTINE = {
+    **PHI_ROUTINE,
+    'name': 'dq/phi-no-distinct',
+    'distinct': False,
+}
+
+MULTI_ROUTINE = {
+    'schema_version': 1,
+    'name': 'dq/triage',
+    'description': 'Flag and classify a record.',
+    'tags': ['dq'],
+    'input': {'text_field': '/text', 'required_fields': ['/text'], 'optional_fields': []},
+    'steps': [
+        {
+            'name': 'flag',
+            'question': {
+                'function': 'decide',
+                'question': 'Flag this record?',
+                'field': '/text',
+            },
+        },
+        {
+            'name': 'category',
+            'when': {'step': 'flag', 'answer': True},
+            'question': {
+                'function': 'choose',
+                'question': 'Which category?',
+                'choices': ['billing', 'shipping'],
+                'field': '/text',
+            },
+        },
+    ],
+}
+
+# Feature: governed Tier 1 thinkthen_run, dynamic choices_column, re-entrancy guards, and per-call request limits.
+with tempfile.TemporaryDirectory(prefix='thinkthen-sqlite-routines-') as scratch:
+    routines_dir = Path(scratch) / 'routines'
+    routines_dir.mkdir(mode=0o755)
+    write_locked_routines(routines_dir, [
+        ('std:dq/phi-leak', 'std/dq/phi-leak.json', PHI_ROUTINE),
+        ('std:dq/phi-no-distinct', 'std/dq/phi-no-distinct.json', NO_DISTINCT_PHI_ROUTINE),
+        ('std:dq/triage', 'std/dq/triage.json', MULTI_ROUTINE),
+    ])
+    case_file = Path(scratch) / 'phi-replies.json'
+    case_file.write_text(json.dumps({
+        'replies': [
+            {'criterion': 'billing', 'distribution': {'billing': 0.9, 'shipping': 0.1}},
+            {'contains': 'Patient Jane', 'probability': 0.92},
+            {'contains': 'Benign', 'probability': 0.08},
+            {'probability': 0.9},
+        ]
+    }))
+    with fixture(LOOPBACK, case_file) as (server, url), Host(url, {'THINKTHEN_SQL_ROUTINES': str(routines_dir)}) as host:
+        host.configure({'backend': 'openai', 'retry': {'max_retries': 0}})
+        host.ok('CREATE TABLE notes(id INTEGER PRIMARY KEY, body TEXT)')
+        host.ok("INSERT INTO notes VALUES (1, 'Patient Jane Doe'), (2, 'Benign clinical note')")
+        # Boolean routine returns native SQLite integer 1/0 (never JSON text "true") so WHERE answer works.
+        all_rows = host.ok(
+            "SELECT id, typeof(answer), answer, status FROM thinkthen_run('SELECT id, body AS record FROM notes ORDER BY id', 'std:dq/phi-leak')"
+        )
+        assert all_rows == [[1, 'integer', 1, 'answered'], [2, 'integer', 0, 'answered']], all_rows
+        matched = host.ok(
+            "SELECT id, answer FROM thinkthen_run('SELECT id, body AS record FROM notes ORDER BY id', 'std:dq/phi-leak') WHERE answer"
+        )
+        assert matched == [[1, 1]], matched
+        # Parameterized source_sql via 3rd positional params argument works cleanly.
+        param_rows = host.ok(
+            "SELECT id, answer FROM thinkthen_run('SELECT id, body AS record FROM notes WHERE id = ?', 'std:dq/phi-leak', '[2]')"
+        )
+        assert param_rows == [[2, 0]], param_rows
+        # Multi-step gated routine returns structured JSON answer and includes rule column.
+        multi = host.ok(
+            "SELECT id, answer, detail, rule FROM thinkthen_run('SELECT id, body AS record FROM notes WHERE id = 1', 'std:dq/triage')"
+        )
+        assert len(multi) == 1 and json.loads(multi[0][1]) == {'flag': True, 'category': 'billing'}, multi
+        assert multi[0][3] is None, multi
+        # thinkthen_call still refuses operation "routine" even when THINKTHEN_SQL_ROUTINES is set.
+        host.general_failure({'operation': 'routine', 'action': 'list'}, 'usage.not-allowed')
+        # Sibling JOIN of two thinkthen_run calls succeeds.
+        joined = host.ok(
+            "SELECT a.id, a.answer, b.answer FROM "
+            "thinkthen_run('SELECT id, body AS record FROM notes ORDER BY id', 'std:dq/phi-leak') a "
+            "JOIN thinkthen_run('SELECT id, body AS record FROM notes ORDER BY id', 'std:dq/phi-leak') b "
+            "ON a.id = b.id ORDER BY a.id"
+        )
+        assert joined == [[1, 1, 1], [2, 0, 0]], joined
+        # Recursive thinkthen_run and thinkthen_decide inside source_sql are refused with usage.not-allowed, then connection recovers.
+        for nested in (
+            "SELECT * FROM thinkthen_run('SELECT id, record FROM thinkthen_run(''SELECT id, body AS record FROM notes'', ''std:dq/phi-leak'')', 'std:dq/phi-leak')",
+            "SELECT * FROM thinkthen_decide('SELECT id, record FROM thinkthen_decide(''SELECT id, body AS record FROM notes'', ''Ready?'')', 'Ready?')",
+        ):
+            refused = host.sql(nested)
+            assert refused['code'] == ERROR and 'usage.not-allowed' in refused['message'] and not refused['rows'], refused
+        assert host.ok("SELECT id, answer FROM thinkthen_run('SELECT id, body AS record FROM notes WHERE id = 1', 'std:dq/phi-leak')") == [[1, 1]]
+        # Dynamic thinkthen_choose with native record_column + choices_column and with field + choices_field.
+        host.ok('CREATE TABLE items(id INTEGER PRIMARY KEY, note TEXT, candidates TEXT)')
+        host.ok("""INSERT INTO items VALUES
+            (1, 'Double charged on invoice', '["billing","shipping"]'),
+            (2, 'Package stuck in transit', '[{"name":"shipping","description":"delivery"},{"name":"billing","description":"invoices"}]')""")
+        dyn = host.ok(
+            "SELECT id, answer, status FROM thinkthen_choose('SELECT id, note, candidates FROM items ORDER BY id', 'Which team?') "
+            "WHERE record_column = 'note' AND choices_column = 'candidates'"
+        )
+        assert len(dyn) == 2 and all(row[2] == 'answered' and row[1] in ('billing', 'shipping') for row in dyn), dyn
+        packed = host.ok(
+            "SELECT id, answer, status FROM thinkthen_choose('SELECT id, json_object(''text'', note, ''candidates'', json(candidates)) AS record FROM items ORDER BY id', 'Which team?') "
+            "WHERE field = '/text' AND choices_field = '/candidates'"
+        )
+        assert len(packed) == 2 and all(row[2] == 'answered' and row[1] in ('billing', 'shipping') for row in packed), packed
+
+        # distinct_mode = TRUE / 1 uses the 100k default bounded window (not a 1-key LRU),
+        # and distinct_mode = FALSE / 0 explicitly disables deduplication even when the routine declares distinct: true.
+        host.configure({'backend': 'openai', 'batch': 1, 'retry': {'max_retries': 0}})
+        host.ok('CREATE TABLE alternating(id INTEGER PRIMARY KEY, body TEXT)')
+        host.ok(
+            "INSERT INTO alternating VALUES "
+            "(1, 'Patient Jane'), (2, 'Benign note'), (3, 'Patient Jane'), (4, 'Benign note')"
+        )
+        alt_sql = 'SELECT id, body AS record FROM alternating ORDER BY id'
+
+        before = int(command(server, 'count'))
+        rows = host.ok(
+            "SELECT id, answer FROM thinkthen_run(?, 'std:dq/phi-no-distinct') WHERE distinct_mode = TRUE",
+            [alt_sql],
+        )
+        assert rows == [[1, 1], [2, 0], [3, 1], [4, 0]], rows
+        assert int(command(server, 'count')) - before == 2, 'distinct_mode = TRUE must use 100k bounded window (2 requests, not 4)'
+
+        before = int(command(server, 'count'))
+        rows = host.ok(
+            "SELECT id, answer FROM thinkthen_run(?, 'std:dq/phi-no-distinct') WHERE distinct_mode = 1",
+            [alt_sql],
+        )
+        assert rows == [[1, 1], [2, 0], [3, 1], [4, 0]], rows
+        assert int(command(server, 'count')) - before == 2, 'distinct_mode = 1 must use 100k bounded window'
+
+        before = int(command(server, 'count'))
+        rows = host.ok(
+            "SELECT id, answer FROM thinkthen_run(?, 'std:dq/phi-leak') WHERE distinct_mode = FALSE",
+            [alt_sql],
+        )
+        assert rows == [[1, 1], [2, 0], [3, 1], [4, 0]], rows
+        assert int(command(server, 'count')) - before == 4, 'distinct_mode = FALSE must disable routine distinct: true'
+
+        before = int(command(server, 'count'))
+        rows = host.ok(
+            "SELECT id, answer FROM thinkthen_run(?, 'std:dq/phi-leak') WHERE distinct_mode = 0",
+            [alt_sql],
+        )
+        assert rows == [[1, 1], [2, 0], [3, 1], [4, 0]], rows
+        assert int(command(server, 'count')) - before == 4, 'distinct_mode = 0 must disable routine distinct: true'
+
+        before = int(command(server, 'count'))
+        bad_distinct = host.sql(
+            "SELECT id, answer FROM thinkthen_run(?, 'std:dq/phi-leak') WHERE distinct_mode = -1",
+            [alt_sql],
+        )
+        assert bad_distinct['code'] == ERROR and 'usage.argument' in bad_distinct['message'] and not bad_distinct['rows'], bad_distinct
+        assert int(command(server, 'count')) == before, 'negative distinct_mode must fail closed with 0 requests'
+
+    # Fail-closed checks: missing lockfile, tampered routine file, world-writable dir, relative path.
+    unlocked_dir = Path(scratch) / 'unlocked'
+    unlocked_dir.mkdir(mode=0o755)
+    (unlocked_dir / 'std' / 'dq').mkdir(parents=True)
+    (unlocked_dir / 'std' / 'dq' / 'phi-leak.json').write_text(json.dumps(PHI_ROUTINE))
+    with Host(extra_env={'THINKTHEN_SQL_ROUTINES': str(unlocked_dir)}) as host:
+        host.configure({'backend': 'stub'})
+        missing = host.sql("SELECT * FROM thinkthen_run('SELECT ''alpha'' AS record', 'std:dq/phi-leak')")
+        assert missing['code'] == ERROR and 'usage.not-allowed' in missing['message'], missing
+
+    tampered_dir = Path(scratch) / 'tampered'
+    tampered_dir.mkdir(mode=0o755)
+    write_locked_routines(tampered_dir, [('std:dq/phi-leak', 'std/dq/phi-leak.json', PHI_ROUTINE)])
+    (tampered_dir / 'std' / 'dq' / 'phi-leak.json').write_text(json.dumps({**PHI_ROUTINE, 'description': 'Tampered!'}))
+    with Host(extra_env={'THINKTHEN_SQL_ROUTINES': str(tampered_dir)}) as host:
+        host.configure({'backend': 'stub'})
+        tampered = host.sql("SELECT * FROM thinkthen_run('SELECT ''alpha'' AS record', 'std:dq/phi-leak')")
+        assert tampered['code'] == ERROR and 'usage.not-allowed' in tampered['message'], tampered
+
+    writable_dir = Path(scratch) / 'writable'
+    writable_dir.mkdir(mode=0o755)
+    write_locked_routines(writable_dir, [('std:dq/phi-leak', 'std/dq/phi-leak.json', PHI_ROUTINE)])
+    os.chmod(writable_dir, 0o777)
+    try:
+        with Host(extra_env={'THINKTHEN_SQL_ROUTINES': str(writable_dir)}) as host:
+            host.configure({'backend': 'stub'})
+            bad_perm = host.sql("SELECT * FROM thinkthen_run('SELECT ''alpha'' AS record', 'std:dq/phi-leak')")
+            assert bad_perm['code'] == ERROR and 'usage.not-allowed' in bad_perm['message'], bad_perm
+    finally:
+        os.chmod(writable_dir, 0o755)
+
+    with Host(extra_env={'THINKTHEN_SQL_ROUTINES': 'relative/routines'}) as host:
+        host.configure({'backend': 'stub'})
+        rel = host.sql("SELECT * FROM thinkthen_run('SELECT ''alpha'' AS record', 'std:dq/phi-leak')")
+        assert rel['code'] == ERROR and 'usage.settings' in rel['message'], rel
+
+    # Fresh per-call THINKTHEN_SQL_MAX_REQUESTS: two 1-request statements succeed on same connection; 2-request statement fails.
+    with fixture(LOOPBACK, case_file) as (server, url), Host(url, {'THINKTHEN_SQL_MAX_REQUESTS': '1'}) as host:
+        host.configure({'backend': 'openai', 'batch': 1, 'retry': {'max_retries': 0}})
+        assert len(host.ok("SELECT * FROM thinkthen_decide('SELECT ''Patient Jane'' AS record', 'Ready?')")) == 1
+        assert len(host.ok("SELECT * FROM thinkthen_decide('SELECT ''Benign'' AS record', 'Ready?')")) == 1
+        exhausted = host.sql("SELECT * FROM thinkthen_decide('SELECT ''a'' AS record UNION ALL SELECT ''b'' AS record', 'Ready?')")
+        assert exhausted['code'] == ERROR and 'local.request-limit' in exhausted['message'], exhausted
+print('SQLite routines, dynamic choices_column, re-entrancy guards and per-call request limits pass')

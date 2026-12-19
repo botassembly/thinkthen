@@ -174,6 +174,7 @@ pub struct ClientHandle(
     pub(crate) thinkthen::Language,
     pub(crate) thinkthen::OffsetUnit,
     pub(crate) thinkthen::Allowed,
+    pub(crate) Option<u64>,
 );
 impl ClientHandle {
     /// A client for C, whose general calls count text positions in UTF-8 bytes and may run
@@ -184,18 +185,21 @@ impl ClientHandle {
             thinkthen::Language::C,
             thinkthen::OffsetUnit::Utf8,
             thinkthen::Allowed::default(),
+            None,
         )
     }
     /// A client a database opened for its users' statements: its general calls speak SQL and
     /// count text positions in characters, as its question calls do, and run within
     /// [`thinkthen::Allowed::serving`], so they touch no file, start no program and ask only
-    /// this backend, so they run no fitted route.
-    pub(crate) fn sql(engine: Engine) -> Self {
+    /// this backend, so they run no fitted route. `request_limit` is applied freshly to each
+    /// individual SQL statement invocation.
+    pub(crate) fn sql(engine: Engine, request_limit: Option<u64>) -> Self {
         Self(
             engine,
             thinkthen::Language::Sql,
             thinkthen::OffsetUnit::CodePoints,
             thinkthen::Allowed::serving(),
+            request_limit,
         )
     }
 }

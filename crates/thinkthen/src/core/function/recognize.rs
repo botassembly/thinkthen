@@ -140,7 +140,30 @@ struct Piece {
     mark: bool,
 }
 
+const HONORIFICS: [&str; 6] = ["Dr", "Mr", "Mrs", "Ms", "Prof", "St"];
+const TRAILING_ABBREVIATIONS: [&str; 22] = [
+    "Inc", "Corp", "Ltd", "Co", "Jr", "Sr", "Bros", "Dept", "Univ", "Assn", "Assoc", "Mfg", "Intl",
+    "Natl", "Rev", "Hon", "Mt", "Ft", "Ave", "Blvd", "Rd", "No",
+];
+
+fn is_honorific(text: &str) -> bool {
+    HONORIFICS
+        .iter()
+        .any(|honorific| text.eq_ignore_ascii_case(honorific))
+}
+
+fn is_abbreviation(text: &str) -> bool {
+    is_honorific(text)
+        || TRAILING_ABBREVIATIONS
+            .iter()
+            .any(|abbreviation| text.eq_ignore_ascii_case(abbreviation))
+}
+
 fn pieces(field: &str) -> Vec<Piece> {
+    pieces_bounded(field, None).unwrap_or_default()
+}
+
+fn pieces_bounded(field: &str, max_pieces: Option<usize>) -> Result<Vec<Piece>, Error> {
     use unicode_general_category::{GeneralCategory as Category, get_general_category};
 
     let mut result: Vec<Piece> = Vec::new();
@@ -188,15 +211,27 @@ fn pieces(field: &str) -> Vec<Piece> {
             category,
             Category::NonspacingMark | Category::EnclosingMark | Category::Format
         );
+        let honorific_period = ch == '.'
+            && !field
+                .get(byte + ch.len_utf8()..)
+                .is_some_and(|rest| rest.starts_with('.'))
+            && result.last().is_some_and(|piece| {
+                piece.end == offset && !piece.mark && is_honorific(&piece.text)
+            });
         if let Some(piece) = result.last_mut()
             && piece.end == offset
-            && (joiner || (word && !separate))
+            && (joiner || honorific_period || (word && !separate))
         {
             piece.text.push(ch);
             piece.end = offset + 1;
             piece.byte_end = byte + ch.len_utf8();
             piece.letter_or_digit |= letter_or_digit;
         } else {
+            if let Some(cap) = max_pieces
+                && result.len() >= cap
+            {
+                return Err(crate::core::Limits::asks_exceeded(cap));
+            }
             result.push(Piece {
                 text: ch.to_string(),
                 start: offset,
@@ -212,7 +247,7 @@ fn pieces(field: &str) -> Vec<Piece> {
             word = !separate;
         }
     }
-    result
+    Ok(result)
 }
 
 #[expect(
@@ -300,6 +335,148 @@ fn complete_brackets(pieces: &[Piece], first: usize, last: usize, limit: usize) 
     end
 }
 
+fn is_trailing_abbreviation_period(pieces: &[Piece], first: usize, last: usize) -> bool {
+    if last == first {
+        return false;
+    }
+    let Some(dot) = pieces.get(last) else {
+        return false;
+    };
+    let Some(prev) = pieces.get(last - 1) else {
+        return false;
+    };
+    if dot.text != "." || prev.mark || !prev.letter_or_digit || prev.byte_end != dot.byte_start {
+        return false;
+    }
+    if is_abbreviation(&prev.text) {
+        return true;
+    }
+    // Dotted initialisms such as U.S., D.C., M.D., Ph.D.
+    last >= first + 2
+        && pieces
+            .get(last - 2)
+            .is_some_and(|before| before.text == "." && before.byte_end == prev.byte_start)
+}
+
+fn matched_brackets(pieces: &[Piece], first: usize, last: usize) -> (bool, bool) {
+    let mut stack: Vec<(usize, char)> = Vec::new();
+    let mut first_matched = false;
+    let mut last_matched = false;
+    for (offset, piece) in pieces.iter().enumerate().skip(first).take(last - first + 1) {
+        for ch in piece.text.chars() {
+            match ch {
+                '(' => stack.push((offset, ')')),
+                '[' => stack.push((offset, ']')),
+                '{' => stack.push((offset, '}')),
+                ')' | ']' | '}' => {
+                    if stack.last().is_some_and(|&(_, closer)| closer == ch)
+                        && let Some((open, _)) = stack.pop()
+                    {
+                        if open == first {
+                            first_matched = true;
+                        }
+                        if offset == last {
+                            last_matched = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    (first_matched, last_matched)
+}
+
+fn is_stray_trailing_mark(text: &str) -> bool {
+    matches!(
+        text,
+        "." | ","
+            | ";"
+            | ":"
+            | "?"
+            | "("
+            | "["
+            | "{"
+            | ")"
+            | "]"
+            | "}"
+            | "\""
+            | "'"
+            | "\u{2018}"
+            | "\u{2019}"
+            | "\u{201c}"
+            | "\u{201d}"
+            | "\u{00ab}"
+            | "\u{00bb}"
+            | "-"
+            | "\u{2013}"
+            | "\u{2014}"
+            | "/"
+            | "\\"
+    )
+}
+
+fn trim_span(
+    pieces: &[Piece],
+    weights: &[[f64; 5]],
+    mut span: decode::Span,
+    pre_bracket_last: usize,
+) -> Option<decode::Span> {
+    let original = (span.first, span.last);
+    loop {
+        if span.first > span.last {
+            return None;
+        }
+        let (first_matched, last_matched) = matched_brackets(pieces, span.first, span.last);
+        let trim_leading = pieces.get(span.first).is_some_and(|piece| {
+            piece.mark && !(first_matched && matches!(piece.text.as_str(), "(" | "[" | "{"))
+        });
+        if trim_leading {
+            span.first += 1;
+            continue;
+        }
+        let trim_trailing = pieces.get(span.last).is_some_and(|piece| {
+            if !piece.mark {
+                return false;
+            }
+            if last_matched && matches!(piece.text.as_str(), ")" | "]" | "}") {
+                return false;
+            }
+            if is_trailing_abbreviation_period(pieces, span.first, span.last) {
+                return false;
+            }
+            let touches_prev = span.last > span.first
+                && pieces
+                    .get(span.last - 1)
+                    .is_some_and(|prev| prev.byte_end == piece.byte_start);
+            !touches_prev || is_stray_trailing_mark(&piece.text)
+        });
+        if trim_trailing {
+            if span.last == 0 {
+                return None;
+            }
+            span.last -= 1;
+            continue;
+        }
+        break;
+    }
+    if (span.first, span.last) != original {
+        let support_last = span.last.min(pre_bracket_last);
+        if span.first <= support_last {
+            span.p = weights
+                .get(span.first..=support_last)
+                .into_iter()
+                .flatten()
+                .map(|row| {
+                    let [.., out] = *row;
+                    1.0 - out
+                })
+                .fold(1.0, f64::min);
+        }
+    }
+    Some(span)
+}
+
 fn choices(answers: &[Result<AskAnswer, Error>]) -> Result<Vec<Vec<Probability>>, Error> {
     answers
         .iter()
@@ -313,9 +490,20 @@ fn choices(answers: &[Result<AskAnswer, Error>]) -> Result<Vec<Vec<Probability>>
 }
 
 impl Recognize {
-    pub(crate) fn initial(&self, field: &str) -> Vec<Ask> {
+    pub(crate) fn piece_count(&self, field: &str) -> usize {
+        pieces(field).len()
+    }
+
+    pub(crate) fn initial_bounded(
+        &self,
+        field: &str,
+        limits: crate::core::Limits,
+    ) -> Result<Vec<Ask>, Error> {
         let state: std::sync::Arc<str> = field.into();
-        let pieces = pieces(field);
+        let pieces = pieces_bounded(
+            field,
+            limits.max_asks_per_record.map(std::num::NonZeroUsize::get),
+        )?;
         let target = if self.kinds.is_empty() {
             "a proper name of a particular person, organization, place, product, work, event or other thing".to_owned()
         } else {
@@ -328,7 +516,7 @@ impl Recognize {
                     .join(", ")
             )
         };
-        pieces
+        Ok(pieces
             .iter()
             .enumerate()
             .map(|(i, _)| Ask::Choice {
@@ -344,7 +532,7 @@ impl Recognize {
                     .collect(),
             })
             .map(|ask| ask.with_state(state.clone()))
-            .collect()
+            .collect())
     }
 
     fn decoded(&self, field: &str, answers: &[Result<AskAnswer, Error>]) -> Result<Decoded, Error> {
@@ -361,18 +549,26 @@ impl Recognize {
             })
             .collect::<Vec<_>>();
         let mut spans = join_spans(&pieces, &weights, decode::decode(&weights));
+        let pre_bracket_lasts: Vec<usize> = spans.iter().map(|span| span.last).collect();
         let mut limit = pieces.len();
         for span in spans.iter_mut().rev() {
             span.last = complete_brackets(&pieces, span.first, span.last, limit);
             limit = span.first;
         }
-        spans.retain(|span| {
-            pieces
-                .iter()
-                .skip(span.first)
-                .take(span.last - span.first + 1)
-                .any(|piece| piece.letter_or_digit)
-        });
+        let spans = spans
+            .into_iter()
+            .zip(pre_bracket_lasts)
+            .filter_map(|(span, pre_bracket_last)| {
+                trim_span(&pieces, &weights, span, pre_bracket_last)
+            })
+            .filter(|span| {
+                pieces
+                    .iter()
+                    .skip(span.first)
+                    .take(span.last - span.first + 1)
+                    .any(|piece| piece.letter_or_digit)
+            })
+            .collect();
         Ok((pieces, probabilities, spans))
     }
 
@@ -380,11 +576,13 @@ impl Recognize {
         &self,
         field: &str,
         answers: &[Result<AskAnswer, Error>],
+        limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
         let (pieces, _, spans) = self.decoded(field, answers)?;
         if self.kinds.is_empty() {
             return Ok(Vec::new());
         }
+        limits.check_asks(answers.len(), spans.len())?;
         let state: std::sync::Arc<str> = field.into();
         let mut options = self.kinds.clone();
         options.push(
@@ -492,13 +690,13 @@ impl super::Function for Recognize {
     fn try_asks_record(
         &self,
         record: &crate::core::AdmittedRecord,
-        _limits: crate::core::Limits,
+        limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
-        Ok(self.initial(record.field()))
+        self.initial_bounded(record.field(), limits)
     }
     fn followup_record(
         context: crate::core::FunctionAnswers<'_, Self>,
-        _limits: crate::core::Limits,
+        limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
         let question = context.question();
         let record = context.record();
@@ -507,7 +705,7 @@ impl super::Function for Recognize {
         if answers.len() > pieces(field).len() {
             Ok(Vec::new())
         } else {
-            question.kinds(field, answers)
+            question.kinds(field, answers, limits)
         }
     }
     fn read_record(

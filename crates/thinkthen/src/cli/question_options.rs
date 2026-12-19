@@ -24,10 +24,34 @@ pub(super) fn apply(
         "score" | "rank" => "levels",
         _ => "labels",
     };
-    let labels = question
-        .get_mut(field)
-        .and_then(Value::as_array_mut)
-        .ok_or_else(|| usage("describe", "a label list", "absent list"))?;
+    let Some(labels) = question.get_mut(field).and_then(Value::as_array_mut) else {
+        if function == "choose"
+            && let Some(fallback) = question.get_mut("none_of_the_above")
+        {
+            for description in descriptions {
+                let Some(name) = fallback.as_str().map(str::to_owned) else {
+                    return Err(usage(
+                        "describe",
+                        "one description per label",
+                        "repeated label",
+                    ));
+                };
+                let Some(text) = description
+                    .strip_prefix(&name)
+                    .and_then(|rest| rest.strip_prefix('='))
+                else {
+                    return Err(usage(
+                        "describe",
+                        "LABEL=TEXT for a supplied label",
+                        "unknown label or missing '='",
+                    ));
+                };
+                *fallback = json!({"name": name, "description": text});
+            }
+            return Ok(());
+        }
+        return Err(usage("describe", "a label list", "absent list"));
+    };
     for description in descriptions {
         // Match the longest admitted label, because a label may itself contain '='.
         let selected = labels

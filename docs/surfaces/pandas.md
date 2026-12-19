@@ -132,7 +132,7 @@ Converting a checked cell back to `Topic` lets your own typed function match its
 
 choose can be not sure without an explicit bar: its default bar is 0.5 on the best choice, and every choice can fall below it. `threshold=0.3` moves that bar. Missing categorical cells are detected with `pd.isna()`, not compared with a missing sentinel. A choose cell does not belong in a boolean `if`: a nonempty string is true regardless of which choice it names.
 
-The values `billing`, `shipping` and `other` are what the model reads. Use plain words or short phrases. A list of strings also works and still supplies the categorical domain.
+The values `billing`, `shipping` and `other` are what the model reads. Use plain words or short phrases. A list of strings also works and still supplies the categorical domain. For per-record candidate lists, pass `choices_field="/candidates"` (and optional `none_of_the_above=`) instead of `choices=`; the returned column uses pandas `"string"` dtype rather than a fixed categorical.
 
 ## Many records
 
@@ -441,7 +441,7 @@ Missing Series elements such as `None`, `pd.NA`, NaN and `pd.NaT` fail with `rec
 | Function | Plain output | Missing answer |
 | --- | --- | --- |
 | decide | Series, nullable `boolean` | `pd.NA` |
-| choose | Series, ordered categorical of choice values | pandas categorical missing value |
+| choose | Series, ordered categorical of choice values (or `"string"` for dynamic `choices_field`) | pandas categorical or string missing value |
 | score | Series, nullable `Float64` | `pd.NA` |
 | rank | Series, nullable `Int64` | `pd.NA`, also below `top` |
 | tag, recognize, relate | Object Series of lists | `None` |
@@ -453,7 +453,11 @@ Use `pd.isna()` for scalar missing cells. Do not apply its boolean test to a lis
 
 The details form has `position`, `id`, `function`, `status`, `answer`, `probability`, `source`, `detail`, `item`, `error_code`, `error_message` and `error_http_status`. Status and error code are categorical; position and HTTP status use nullable `Int64`. Error message uses pandas string type. `id`, `source`, `detail` and `item` are object columns. Answer dtype follows the function above. A probability value is available only for functions that have one, and never for a failed judgement; otherwise its column is missing-valued.
 
-Annotation details replace the outer `answer` column with the named question columns and their suffix columns. The remaining parent metadata stays. Object cells hold Python objects, not Polars structs or JSON dictionaries. pandas equality and missing-value operations apply; these tables do not provide scalar result equality or hashing.
+Annotation details replace the outer `answer` column with the named question columns and their suffix columns. The remaining parent metadata stays. In gated multi-step routines (`df.thinkthen.run("std:dq/negated-stored-present", details=True)`), a step skipped for an answered row leaves its answer, `<step>_status`, probability, detail and error cells as missing (`pd.NA` / `None`) rather than inheriting the parent row's status; only a failed parent row propagates `"failed"` to child status and error columns. Object cells hold Python objects, not Polars structs or JSON dictionaries. pandas equality and missing-value operations apply; these tables do not provide scalar result equality or hashing.
+
+### Routines and execution controls
+
+Run any admitted Tier 1 routine across a Series or DataFrame with `.thinkthen.run(routine, field="/clinical_note", distinct="window", max_asks_per_record=..., details=..., errors=...)`, passing a `tt.Routine`, an installed `<pack>:<path>` ID, or a local `.json` path. The accessor reuses `field=` to bind a DataFrame column into the routine's `text_field`, preserves the original index and `id`, keeps plain/details/`errors="coerce"` + `.thinkthen.failures()` semantics, and returns the filtered frame with original IDs for `row_cardinality == "filter"` routines. Table methods also accept `distinct=` and `max_asks_per_record=`, and `tt.Client(timeout=...)` sets the per-attempt timeout in seconds.
 
 To expand list answers without losing empty lists or failures, explode a details frame and keep its metadata:
 

@@ -7,8 +7,9 @@ mod cpp;
 #[path = "headers/requirements.rs"]
 mod requirements;
 /// The types only the database header declares.
-const SQL_TYPES: [&str; 5] = [
+const SQL_TYPES: [&str; 6] = [
     "SqlHandle",
+    "SqlRoutineHandle",
     "SqlInput",
     "SqlCell",
     "SqlArgument",

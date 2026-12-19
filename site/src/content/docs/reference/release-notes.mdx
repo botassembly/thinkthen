@@ -1,23 +1,47 @@
 ---
 title: Release notes
-description: What ThinkThen 0.3.0 holds, from the one general call every language shares to what changed since 0.2, and its known limits before you install it or pay for questions.
-goal: Someone about to install ThinkThen or send it paid questions leaves knowing what 0.3.0 holds, what changed since 0.2 and each known limit, with the step that avoids it.
+description: What ThinkThen 0.3.1 and 0.3.0 hold, from Tier 1 routines, stateless distinct, dynamic choose and sentence-level find to the shared Rust core and known limits.
+goal: Someone about to install or upgrade ThinkThen leaves knowing what 0.3.1 and 0.3.0 hold, what changed, and each known limit with the step that avoids it.
 reader: A developer or reviewer about to install ThinkThen or put it in front of a paid service
 kind: reference
-verified: 2026-12-10
+verified: 2026-12-16
 head:
   - tag: title
-    content: "Release notes: what ThinkThen 0.3.0 holds and its limits"
+    content: "Release notes: what ThinkThen 0.3.1 holds and its limits"
 ---
-Every rule now lives in one Rust core, and each language and database is a thin layer over it. The tested guides describe each layer's calls.
+Every rule lives in one Rust core, and each language and database is a thin layer over it. The tested guides describe each layer's calls.
 
-## One general call
+## 0.3.1
+
+### Tier 1 routines and packs
+
+- **Pure declarative routines (`"operation": "routine"`):** Install and run lock-verified Tier 1 JSON routines (`action: run | list | describe`, interface version `6.2`) with zero `"shell"` steps allowed at admission, exact input disclosure projection (`required_fields`, `optional_fields`, `text_field`), step-level `fields` for multi-field comparisons, scalar auto-binding, optional fitted `rule` steps, sequential or `when`-gated multi-step routines returning `annotate`-shaped maps, admission type-checking on `when.answer`, and cross-step summed `max_asks_per_record` caps.
+- **Offline built-in `std` pack and fail-closed installation:** `thinkthen routine add std` installs the bundled 18-routine `std` pack offline with zero network calls after SHA-256 verification (including four clinical data quality routines: `dq/hedge-stored-definite`, `dq/unit-scale-mismatch`, `dq/diagnosis-specificity`, and gated two-step `dq/negated-stored-present`, paired with synthetic `evals/` runnable via `scripts/eval-pack.py`). Installed packs live under `$XDG_DATA_HOME/thinkthen/packs` (`~/.local/share/thinkthen/packs` on Linux) rather than a temporary cache folder. Custom or updated remote archives use non-redirecting HTTPS with explicit `--sha256` digests (zero `git`), alongside offline local folder and `.zip` installs, user-owned `~/.config/thinkthen/trust.json` and `thinkthen.lock.json`, read-once `O_NOFOLLOW` loading, and explicit `Routines` capability opt-in (off by default in served clients and `client.call`). `thinkthen run <routine>` supports CSV, TSV and Excel table inputs (`--column`, `--into`, `--details`, `--in-place`), `--dry-run` pre-run item/ask/cost preview, and `--save-run` for `thinkthen audit` grading on single-step routines, while keeping local `0.3.0` `./thinkthen.json` toolboxes isolated from pack trust state. See [Routines](/command-line/routines/).
+- **Python, pandas, Polars and SQL routines:** Python gains `tt.list_routines`, `tt.describe_routine`, `tt.Routine.load` and `df.thinkthen.run(..., field=...)` (with skipped gated entries rendered cleanly as missing values in pandas and Polars). SQLite, DuckDB and PostgreSQL gain `thinkthen_run` / `thinkthen.run` from operator-only locked directories (`THINKTHEN_SQL_ROUTINES` / `thinkthen.routines_dir`), returning `source` (`routine_id`, `routine_hash`, `model`, and `service_identity`) on every result, native SQLite `0`/`1` scalars, DuckDB bind-time routine snapshots with execution-time auth checks, PostgreSQL 10-column `thinkthen.run` with real `ALTER EXTENSION thinkthen UPDATE TO '0.3.1'` upgrade (`thinkthen--0.3.0--0.3.1.sql`), `REVOKE EXECUTE ... FROM PUBLIC` (with explicit parameter types for `GRANT EXECUTE ON FUNCTION thinkthen.choose(...)` across static and dynamic overloads), and `thinkthen.call` / `thinkthen_call` refusing routines.
+- **Opt-in shell consent:** Local toolbox `"shell"` steps now default to disabled (`shell = false`) at the core admission boundary, requiring explicit host consent (`--allow-shell` or `allow_shell=True`).
+
+### Data quality, dynamic choose and long-document find
+
+- **Per-item dynamic `choose`:** Pass per-item candidate lists (2 to 32 strings or `{"name", "description"}` objects) with `--choices-field` / `choices_field` and optional `--none-of-the-above` / `none_of_the_above` (an empty `choices_field` array with `none_of_the_above` resolves cleanly to that fallback with zero paid asks), plus native SQL `choices_column` convenience in SQLite, DuckDB and PostgreSQL (including a dynamic PostgreSQL overload). `thinkthen audit` refuses dynamic `choose` runs cleanly.
+- **Long-document `find --by sentence`:** Deterministic, linear-time abbreviation-aware sentence splitting (protecting clinical and measurement abbreviations such as `mg.` and single-letter labels such as `hepatitis B.`) with exact zero-based Unicode scalar offsets and automatic 2-stage overlapping windowing when a document exceeds single-request limits.
+- **Stateless deduplication and execution controls:** Whole-call `--distinct` (exact mode, recursively refusing to cache failed inner entries, flushing before waiter backpressure, bounded to 128 MiB / 100,000 keys), `--distinct-window N` (bounded LRU mode, also used by routine `"distinct": true`), pre-allocation `--max-asks-per-record` (governed defaults on routines and SQL; direct calls uncapped), per-attempt `--timeout` (`THINKTHEN_TIMEOUT`, default `120`s, not retried), and fresh per-statement request limits in SQL via `THINKTHEN_SQL_MAX_REQUESTS`.
+- **SQL re-entrancy protection:** Nested `thinkthen_*` / `thinkthen.*` calls inside `source_sql` are refused cleanly in SQLite and PostgreSQL while sibling `JOIN`s continue to work.
+- **Incremental and local workflow cookbooks:** New guides for [incremental data quality checks](/how-tos/run-incremental-data-quality-checks/) and [local dedupe, match and pinpoint workflows](/how-tos/build-local-dedupe-and-match-workflows/).
+
+### Concurrent reasoning hardening and fixes
+
+- **Fitted rule v2 and safety OR-gates (`hard_stops`):** Fitted `SideRule` and `ChoiceRule` bind to `service_identity` (`adapter_path`, normalized `address_digest`, `model`) rather than mutable local names, evaluate one unified offline and live `sigmoid(score)` function with held-out `check`-set bar fitting, enforce deterministic `hard_stops` safety gates, and report fitted rule metadata in a new optional top-level `rule` field—decoded and tested in Rust, Python, and SQL hosts, and accepted as an additive field across SDK decoders. Version 1 rules are refused with a clear prompt to refit.
+- **Correctness and platform fixes:** Standardized `negligible_weight` reporting in `audit` (never flagging `hard_stops` questions), fixed `recognize` punctuation and honorific span clipping (such as `"Dr. Lin"`), and fixed the Windows R-universe `-lsynchronization` link issue.
+
+## 0.3.0
+
+### One general call
 
 Every operation is one request written as JSON: `ask` for the ten functions, `route`, `experiment`, `audit`, `run`, `diff`, `usage`, `toolbox`, `question`, `labels`, `admit` and `describe`, which lists the others with the error codes and the interface version. Rust code calls `thinkthen::call`, the command reads requests with `thinkthen call`, and each language offers the same call under its own name, taking and returning plain values. The ten typed functions in each language are built on it.
 
 Settings, questions, the default service, environment variables, error classes and every message are checked and written by the core, so the same mistake gives the same code and message in every language.
 
-## What changed since 0.2
+### What changed since 0.2
 
 - The shared C interface lost the functions no language uses, and its major version rose. C and C++ share one set of typed functions, the ones the C guide teaches; the C++ headers wrap that set.
 - Some failures raise a different error type in some languages, the rejected key first. Follow your guide's error table.
@@ -27,7 +51,7 @@ Settings, questions, the default service, environment variables, error classes a
 - Experiment failures have separate codes for the states a caller acts on.
 - The database extensions no longer read the home configuration file. They read one only where the server's administrator names it.
 
-## Language requirements
+### Language requirements
 
 Go requires 1.27 or later. C++ requires C++20 with GCC 13/libstdc++, Clang 20/libc++20, or the documented Windows compiler route. Swift requires 6.3; arrays passed to one-message functions are refused before any request, with the diagnostic naming the collection form.
 
@@ -47,6 +71,7 @@ See the [command guide](/command-line/guide/), [Python](/sdks/python/), [TypeScr
 | DuckDB LIMIT | An outer LIMIT can wait for other questions and pay for answers it never returns. A short LIMIT can stop before later failed results are read, so a successful short result does not prove every input succeeded. | Put LIMIT inside the input subquery. |
 | Cancelling a database query | Cancellation can discard the current statement's results, and does not refund sent requests. Earlier committed chunks remain saved. | Commit each chunk's answers and completed-range marker in the same transaction before starting the next chunk. |
 | Swift arrays in one-message calls | Swift’s generic `Encodable & Sendable` constraint also accepts arrays. The call refuses them before any request. | Use the `records:` form for a collection; keep arrays inside a message when they are part of its data. |
+| SQL routines directory and usage reporting | Each database process configures one operator routines directory (`THINKTHEN_SQL_ROUTINES` or PostgreSQL `thinkthen.routines_dir`), and SQL table results do not carry per-query token or dollar usage totals. | Combine packs under one lock-verified operator directory for SQL, and track per-query token and cost totals in the command line (`--usage`) or language SDKs until Gateway 0.4. |
 | DuckDB version | The extension loads only into DuckDB 2.0.0, with unsigned extensions allowed. | Start DuckDB with `duckdb -unsigned`. [DuckDB](/sdks/duckdb/) shows the steps. |
 | Toolbox shell steps and eval programs | A toolbox, or an experiment's eval program, can run programs on your machine. | ThinkThen runs them only with `--allow-shell`, and passes your key only to a step or eval whose `env` names it. Run only toolboxes and experiment files you have read. |
 | Slow memory leaks | Releases are not tested for memory over long runs on any platform. Each release runs one short engine leak check, and the engine has a check that later calls start no new threads. A slow leak in one SDK or database extension that shows only after hours of use can go uncaught. Older measurements on Linux left memory growth unresolved for C#, Java and TypeScript. | Keep long-running programs bounded, restart them from time to time and watch their memory. The [resource observations](https://github.com/botassembly/thinkthen/blob/main/docs/resource-observations.md) hold the older measurements. |

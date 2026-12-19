@@ -5,6 +5,7 @@ use clap::{Arg, ArgAction, Command};
 fn option(name: &'static str, help: &'static str) -> Arg {
     Arg::new(name).long(name).help(help).value_name(match name {
         "backend" => "NAME".into(),
+        "timeout" => "SECONDS".into(),
         _ => name.to_uppercase(),
     })
 }
@@ -35,6 +36,10 @@ pub(super) fn command() -> Command {
             "Maximum send attempts for this invocation [THINKTHEN_MAX_REQUESTS]",
         ),
         (
+            "timeout",
+            "Per-attempt time limit in seconds; timed-out attempts are not retried [THINKTHEN_TIMEOUT; default: 120]",
+        ),
+        (
             "from",
             "Input framing [THINKTHEN_FROM; default: inferred from FILE]",
         ),
@@ -52,6 +57,9 @@ pub(super) fn command() -> Command {
         let mut arg = option(name, help).global(true).display_order(0);
         if name == "field" {
             arg = arg.action(ArgAction::Append);
+        }
+        if name == "timeout" {
+            arg = arg.allow_hyphen_values(true);
         }
         arg = match name {
             "from" => arg.value_parser(super::options::choices::<super::input::Format>()),
@@ -113,6 +121,7 @@ pub(super) fn command() -> Command {
         .subcommand(super::recover::command())
         .subcommand(super::review::command())
         .subcommand(super::route::command())
+        .subcommand(super::routine::command())
         .subcommand(
             Command::new("completions")
                 .about("Generate shell completions without a backend")
@@ -160,7 +169,8 @@ fn data_command(name: &str) -> Command {
     if let Some(spec) = &spec {
         command = command.about(spec.description);
     } else {
-        command = command.about("Run a saved question or pipeline from a toolbox");
+        command =
+            command.about("Run a Tier 1 routine or a saved question or pipeline from a toolbox");
     }
     command = command
         .arg(option(
@@ -173,19 +183,38 @@ fn data_command(name: &str) -> Command {
                 "Essential ask shared across wordings when saving a run",
             )
             .requires("save-run"),
+        )
+        .arg(switch(
+            "distinct",
+            "Deduplicate identical ask inputs across the call (exact mode; fails on limit overflow)",
+        ))
+        .arg(
+            option(
+                "distinct-window",
+                "Deduplicate identical ask inputs with a bounded LRU window of N keys",
+            )
+            .value_name("N")
+            .allow_hyphen_values(true),
+        )
+        .arg(
+            option(
+                "max-asks-per-record",
+                "Maximum asks permitted per input item across all rounds",
+            )
+            .value_name("N")
+            .allow_hyphen_values(true),
         );
     if name != "run" {
-        command = command
-            .arg(option(
-                "name",
-                "Optional execution identity [THINKTHEN_NAME]",
-            ))
-            .arg(
-                option("text", "Judge this text instead of reading input")
-                    .allow_hyphen_values(true)
-                    .conflicts_with_all(["files", "from"]),
-            );
+        command = command.arg(option(
+            "name",
+            "Optional execution identity [THINKTHEN_NAME]",
+        ));
     }
+    command = command.arg(
+        option("text", "Judge this text instead of reading input")
+            .allow_hyphen_values(true)
+            .conflicts_with_all(["files", "from"]),
+    );
     if !matches!(name, "recognize" | "relate") {
         let question = Arg::new("question");
         let question = if matches!(name, "decide" | "choose") {
@@ -195,12 +224,16 @@ fn data_command(name: &str) -> Command {
         };
         command = command.arg(
             question
-                .help(if matches!(name, "annotate" | "run") {
+                .help(if name == "run" {
+                    "Routine ID (<pack>:<path>), routine file, toolbox path, or saved entry name"
+                } else if name == "annotate" {
                     "Toolbox path or saved entry name"
                 } else {
                     "Question to ask"
                 })
-                .value_name(if matches!(name, "annotate" | "run") {
+                .value_name(if name == "run" {
+                    "TARGET"
+                } else if name == "annotate" {
                     "TOOLBOX"
                 } else {
                     "QUESTION"
@@ -313,13 +346,53 @@ fn data_command(name: &str) -> Command {
         } else {
             (
                 "Combine a fitted side-question rule's questions into each choice; then QUESTION is the first FILE",
-                &["threshold", "choice", "describe", "save-run", "into"],
+                &[
+                    "threshold",
+                    "choice",
+                    "choices-field",
+                    "none-of-the-above",
+                    "describe",
+                    "save-run",
+                    "into",
+                ],
             )
         };
+        command = command
+            .arg(
+                option("rule", help)
+                    .value_name("RULE.json")
+                    .conflicts_with_all(conflicts),
+            )
+            .arg(
+                Arg::new("allow-model-mismatch")
+                    .long("allow-model-mismatch")
+                    .action(ArgAction::SetTrue)
+                    .requires("rule")
+                    .help("Permit running a fitted rule on a different service or model than it was fitted for"),
+            );
+    }
+    if name == "choose" {
+        command = command
+            .arg(
+                option(
+                    "choices-field",
+                    "JSON Pointer to per-item choices array [THINKTHEN_CHOICES_FIELD]",
+                )
+                .value_name("POINTER"),
+            )
+            .arg(
+                option(
+                    "none-of-the-above",
+                    "Fallback choice appended to each item's choices [THINKTHEN_NONE_OF_THE_ABOVE]",
+                )
+                .value_name("LABEL"),
+            );
+    }
+    if name == "find" {
         command = command.arg(
-            option("rule", help)
-                .value_name("RULE.json")
-                .conflicts_with_all(conflicts),
+            option("by", "Unit to select [THINKTHEN_BY; default: line]")
+                .value_name("UNIT")
+                .value_parser(super::options::choices::<super::options::FindBy>()),
         );
     }
     if matches!(name, "choose" | "tag" | "score" | "rank") {
@@ -350,6 +423,10 @@ fn data_command(name: &str) -> Command {
     }
     if name == "run" {
         command = command
+            .arg(switch(
+                "check",
+                "Return the verdict as an exit code [THINKTHEN_CHECK]",
+            ))
             .arg(option(
                 "entry",
                 "Saved entry name; same as NAME after TOOLBOX",
@@ -360,6 +437,12 @@ fn data_command(name: &str) -> Command {
                     "Allow the toolbox to execute its declared shell steps",
                 )
                 .action(ArgAction::SetTrue),
+            )
+            .arg(
+                Arg::new("dry-run")
+                    .long("dry-run")
+                    .action(ArgAction::SetTrue)
+                    .help("Preview item count, worst-case asks, and a rough high cost estimate without calling a model"),
             );
     }
     command

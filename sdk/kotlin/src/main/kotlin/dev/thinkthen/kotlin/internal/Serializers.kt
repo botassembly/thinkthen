@@ -11,6 +11,7 @@ import kotlinx.serialization.encoding.Encoder
 import kotlinx.serialization.json.*
 
 internal val fixedJson: Json = Json { explicitNulls = false }
+internal val rowJson: Json = Json { explicitNulls = false; ignoreUnknownKeys = true }
 
 internal abstract class ContractSerializer<T>(name: String) : KSerializer<T> {
     override val descriptor: SerialDescriptor = buildClassSerialDescriptor(name)

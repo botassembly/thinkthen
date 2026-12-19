@@ -1,5 +1,7 @@
 //! Python's door to the general call: a request in, each result and every error as JSON out.
 
+mod routines;
+
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
@@ -46,24 +48,52 @@ fn row_text(row: &str) -> PyResult<String> {
 /// backend, such as describe. `source` yields `(is_text, text)` for each record
 /// the call asks for, with `text` `None` for a value that is not a record.
 #[pyfunction]
-#[pyo3(signature = (request, client=None, source=None))]
+#[pyo3(signature = (request, client=None, source=None, allow_shell=false, allow_routines=false, routine_files=None, routine_dirs=None, routine_hash=None))]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "PyO3 keyword signature exposes optional routine and shell capabilities"
+)]
 fn call(
     py: Python<'_>,
     request: &str,
     client: Option<&NativeClient>,
     source: Option<Py<PyIterator>>,
+    allow_shell: bool,
+    allow_routines: bool,
+    routine_files: Option<Vec<String>>,
+    routine_dirs: Option<Vec<String>>,
+    routine_hash: Option<String>,
 ) -> PyResult<NativeCall> {
     let engine = client.map(|client| client.engine.clone());
     let mut call = py
-        .detach(|| {
-            thinkthen::call(
-                request,
-                || engine.ok_or_else(thinkthen::layer::abi_error),
-                Language::Python,
-                OffsetUnit::CodePoints,
-            )
+        .detach(|| -> Result<OperationCall, String> {
+            let mut allowed = thinkthen::Allowed::default().shell(allow_shell);
+            if allow_routines {
+                allowed = allowed.routines(true);
+                if routines::request_targets_routines(request) {
+                    let target_id = routines::request_routine_id(request);
+                    let registry = routines::load_registry(
+                        routine_files.as_deref(),
+                        routine_dirs.as_deref(),
+                        target_id.as_deref(),
+                        routine_hash.as_deref(),
+                    )?;
+                    allowed = allowed.routine_registry(registry);
+                }
+            }
+            allowed
+                .call(
+                    request,
+                    || engine.ok_or_else(thinkthen::layer::abi_error),
+                    Language::Python,
+                    OffsetUnit::CodePoints,
+                )
+                .map_err(|failure| {
+                    let failure = failure.for_language(Language::Python);
+                    thinkthen::error_json(&failure, std::iter::empty())
+                })
         })
-        .map_err(error)?;
+        .map_err(Error::new_err)?;
     // The client's settled usage, which its close reads, waits for a closed call's thread.
     if let Some(client) = client {
         call = call.count_for(&client.engine);

@@ -207,7 +207,12 @@ fields!(
     reads,
     either,
     name,
-    field
+    field,
+    choices_field,
+    none_of_the_above,
+    unit,
+    distinct,
+    max_asks_per_record
 );
 
 // The element visitor preserves the failing index even under internally tagged

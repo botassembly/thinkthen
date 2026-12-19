@@ -124,7 +124,7 @@ fn sortedNames(comptime T: type) [@typeInfo(T).@"struct".field_names.len][:0]con
 /// Build a row from the row as the library wrote it (`value`, offsets in bytes) and its
 /// saved form (`identity`, offsets in characters), both already parsed.
 fn read(comptime Q: type, comptime Record: type, arena: A, value: std.json.Value, identity: std.json.Value, saved: []const u8, item: Record) d.Error!Row(Q, Record) {
-    const host = r.Row(Q.function).jsonParseFromValue(arena, value, .{ .allocate = .alloc_if_needed }) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.Internal;
+    const host = r.Row(Q.function).jsonParseFromValue(arena, value, .{ .allocate = .alloc_if_needed, .ignore_unknown_fields = true }) catch |failure| return if (failure == error.OutOfMemory) error.OutOfMemory else error.Internal;
     return convert(Q, Record, arena, host, identity, saved, item);
 }
 fn convert(comptime Q: type, comptime Record: type, arena: A, host: r.Row(Q.function), identity: std.json.Value, saved: []const u8, item: Record) d.Error!Row(Q, Record) {

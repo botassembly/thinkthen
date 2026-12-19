@@ -37,6 +37,7 @@ def shared_rows(rows, backend, model):
             assert source.pop("model") == model, source
             identity = source.pop("question_identity")
             assert len(identity) == 64 and all(c in "0123456789abcdef" for c in identity), source
+            source.pop("service_identity", None)
             if source:
                 row["source"] = source
         if "error" in row:

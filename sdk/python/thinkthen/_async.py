@@ -34,7 +34,9 @@ from ._types import (
     ClientSettings,
     DecideRow,
     Descriptions,
+    Distinct,
     FindRow,
+    NoneOfTheAbove,
     RankRow,
     RecognizeRow,
     Record,
@@ -63,6 +65,9 @@ class AsyncClient:
         batch: int | None = None,
         max_requests: int | None = None,
         retry: RetryPolicy | None = None,
+        timeout: float | None = None,
+        allow_shell: bool = False,
+        allow_routines: bool = False,
     ) -> None:
         self._client = Client(
             backend=backend,
@@ -72,6 +77,9 @@ class AsyncClient:
             batch=batch,
             max_requests=max_requests,
             retry=retry,
+            timeout=timeout,
+            allow_shell=allow_shell,
+            allow_routines=allow_routines,
         )
         self._active: WeakSet[AsyncRowStream[Any] | AsyncCallStream] = WeakSet()
 
@@ -176,6 +184,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> DecideRow: ...
     @overload
@@ -189,6 +199,8 @@ class AsyncClient:
         yes_means: str | None = None,
         no_means: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> DecideRow: ...
     async def decide(self, *args: Any, **options: Any) -> Any:
@@ -201,6 +213,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[DecideRow]: ...
     @overload
@@ -214,6 +228,8 @@ class AsyncClient:
         yes_means: str | None = None,
         no_means: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[DecideRow]: ...
     def decide_stream(self, *args: Any, **options: Any) -> Any:
@@ -226,6 +242,8 @@ class AsyncClient:
         records: Iterable[T] | AsyncIterable[T],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncKeptStream[T]: ...
     @overload
@@ -239,6 +257,8 @@ class AsyncClient:
         yes_means: str | None = None,
         no_means: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncKeptStream[T]: ...
     def filter(self, *args: Any, **options: Any) -> Any:
@@ -253,6 +273,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> ChooseRow[_Label]: ...
     @overload
@@ -266,6 +288,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> ChooseRow[_Label]: ...
     @overload
@@ -279,8 +303,25 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> ChooseRow[_Label]: ...
+    @overload
+    async def choose(
+        self,
+        question: str,
+        record: Record,
+        *,
+        choices_field: str,
+        none_of_the_above: NoneOfTheAbove | None = None,
+        threshold: float | None = None,
+        field: str | None = None,
+        name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
+        cancel: Cancel | None = None,
+    ) -> ChooseRow[str]: ...
     async def choose(self, *args: Any, **options: Any) -> Any:
         return await self._invoke("choose", False, args, options)
 
@@ -291,6 +332,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[ChooseRow[_Label]]: ...
     @overload
@@ -304,6 +347,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[ChooseRow[_Label]]: ...
     @overload
@@ -317,8 +362,25 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[ChooseRow[_Label]]: ...
+    @overload
+    def choose_stream(
+        self,
+        question: str,
+        records: Iterable[Record] | AsyncIterable[Record],
+        *,
+        choices_field: str,
+        none_of_the_above: NoneOfTheAbove | None = None,
+        threshold: float | None = None,
+        field: str | None = None,
+        name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
+        cancel: Cancel | None = None,
+    ) -> AsyncRowStream[ChooseRow[str]]: ...
     def choose_stream(self, *args: Any, **options: Any) -> Any:
         return self._invoke("choose", True, args, options)
 
@@ -329,6 +391,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> TagRow[_Label]: ...
     @overload
@@ -342,6 +406,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> TagRow[_Label]: ...
     @overload
@@ -355,6 +421,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> TagRow[_Label]: ...
     async def tag(self, *args: Any, **options: Any) -> Any:
@@ -367,6 +435,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[TagRow[_Label]]: ...
     @overload
@@ -380,6 +450,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[TagRow[_Label]]: ...
     @overload
@@ -393,6 +465,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[TagRow[_Label]]: ...
     def tag_stream(self, *args: Any, **options: Any) -> Any:
@@ -405,6 +479,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> ScoreRow: ...
     @overload
@@ -417,6 +493,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> ScoreRow: ...
     async def score(self, *args: Any, **options: Any) -> Any:
@@ -429,6 +507,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[ScoreRow]: ...
     @overload
@@ -441,6 +521,8 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[ScoreRow]: ...
     def score_stream(self, *args: Any, **options: Any) -> Any:
@@ -453,6 +535,7 @@ class AsyncClient:
         records: Iterable[T] | AsyncIterable[T],
         *,
         name: str | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RankRow[T]]: ...
     @overload
@@ -466,6 +549,7 @@ class AsyncClient:
         field: str | None = None,
         descriptions: Descriptions[_Label] | None = None,
         name: str | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RankRow[T]]: ...
     def rank(self, *args: Any, **options: Any) -> Any:
@@ -478,6 +562,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> FindRow: ...
     @overload
@@ -489,6 +575,8 @@ class AsyncClient:
         threshold: float | None = None,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> FindRow: ...
     async def find(self, *args: Any, **options: Any) -> Any:
@@ -501,6 +589,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[FindRow]: ...
     @overload
@@ -512,6 +602,8 @@ class AsyncClient:
         threshold: float | None = None,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[FindRow]: ...
     def find_stream(self, *args: Any, **options: Any) -> Any:
@@ -524,6 +616,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> RecognizeRow: ...
     @overload
@@ -535,6 +629,8 @@ class AsyncClient:
         threshold: float | None = None,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> RecognizeRow: ...
     async def recognize(self, *args: Any, **options: Any) -> Any:
@@ -547,6 +643,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RecognizeRow]: ...
     @overload
@@ -558,6 +656,8 @@ class AsyncClient:
         threshold: float | None = None,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RecognizeRow]: ...
     def recognize_stream(self, *args: Any, **options: Any) -> Any:
@@ -570,6 +670,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> RelateRow: ...
     @overload
@@ -581,6 +683,8 @@ class AsyncClient:
         threshold: float | None = None,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> RelateRow: ...
     async def relate(self, *args: Any, **options: Any) -> Any:
@@ -593,6 +697,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RelateRow]: ...
     @overload
@@ -604,6 +710,8 @@ class AsyncClient:
         threshold: float | None = None,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[RelateRow]: ...
     def relate_stream(self, *args: Any, **options: Any) -> Any:
@@ -616,6 +724,8 @@ class AsyncClient:
         record: Record,
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AnnotateRow: ...
     @overload
@@ -626,6 +736,8 @@ class AsyncClient:
         *,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AnnotateRow: ...
     async def annotate(self, *args: Any, **options: Any) -> Any:
@@ -638,6 +750,8 @@ class AsyncClient:
         records: Iterable[Record] | AsyncIterable[Record],
         *,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[AnnotateRow]: ...
     @overload
@@ -648,6 +762,8 @@ class AsyncClient:
         *,
         field: str | None = None,
         name: str | None = None,
+        distinct: Distinct | None = None,
+        max_asks_per_record: int | None = None,
         cancel: Cancel | None = None,
     ) -> AsyncRowStream[AnnotateRow]: ...
     def annotate_stream(self, *args: Any, **options: Any) -> Any:

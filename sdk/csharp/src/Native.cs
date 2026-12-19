@@ -37,8 +37,8 @@ internal struct Buffer { internal nint Data; internal nuint Length; }
 internal static unsafe partial class Native
 {
     private const string Library = "thinkthen_ffi";
-    // The interface this layer was written against: major 6, minor 1.
-    private const uint InterfaceVersion = 6u << 16 | 1u;
+    // The interface this layer was written against: major 6, minor 2.
+    private const uint InterfaceVersion = 6u << 16 | 2u;
     internal const int Ok = 0, End = 1, NeedsInput = 2;
     private static readonly string[] Functions =
     [

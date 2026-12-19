@@ -133,6 +133,7 @@ pub struct Error {
     pub(crate) http_status: Option<u16>,
     pub(crate) source: Option<Arc<dyn std::error::Error + Send + Sync>>,
     hint: Option<Hint>,
+    ask_cap: bool,
 }
 
 /// A message worded for the caller's language, such as one whose last words name its function.
@@ -197,7 +198,17 @@ impl Error {
             http_status: None,
             source: None,
             hint: None,
+            ask_cap: false,
         }
+    }
+
+    pub(crate) const fn with_ask_cap(mut self) -> Self {
+        self.ask_cap = true;
+        self
+    }
+
+    pub(crate) const fn is_ask_cap(&self) -> bool {
+        self.ask_cap
     }
 
     /// A failure of `kind` that says `message`.
@@ -209,6 +220,7 @@ impl Error {
             http_status: None,
             source: None,
             hint: None,
+            ask_cap: false,
         }
     }
 
@@ -344,6 +356,7 @@ impl<'de> serde::Deserialize<'de> for Error {
             http_status: wire.http_status,
             source: None,
             hint: None,
+            ask_cap: false,
         })
     }
 }

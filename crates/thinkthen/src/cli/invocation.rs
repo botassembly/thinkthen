@@ -48,10 +48,44 @@ pub(super) fn request(function: &str, args: &ArgMatches) -> Result<Request, Erro
     let function_name: crate::FunctionName = serde_json::from_value(function.into())
         .map_err(|_| usage("function", "a registered function", function))?;
     let spec = function_name.command();
-    if let Some((key, field, env, _)) = spec.list {
+    if function == "choose" {
+        let explicit_choices = args
+            .try_get_many::<String>("choice")
+            .ok()
+            .flatten()
+            .is_some();
+        let explicit_field = options::explicit(args, "choices-field");
+        if explicit_choices || explicit_field.is_some() {
+            if let Some(values) = args.try_get_many::<String>("choice").ok().flatten() {
+                question.insert(
+                    "choices".into(),
+                    Value::Array(values.cloned().map(Value::String).collect()),
+                );
+            }
+            if let Some(pointer) = explicit_field {
+                question.insert("choices_field".into(), pointer.into());
+            }
+        } else {
+            if let Some(list) = options::list(args, "choice", "THINKTHEN_CHOICES")? {
+                question.insert("choices".into(), list);
+            }
+            if let Some(pointer) = value(args, "choices-field") {
+                question.insert("choices_field".into(), pointer.into());
+            }
+        }
+        if let Some(fallback) = value(args, "none-of-the-above") {
+            question.insert("none_of_the_above".into(), fallback.into());
+        }
+    } else if let Some((key, field, env, _)) = spec.list {
         let list = options::list(args, key, env)?
             .ok_or_else(|| usage(key, "a supplied list", "absent option"))?;
         question.insert(field.into(), list);
+    }
+    if function == "find"
+        && let Some(by) = value(args, "by")
+    {
+        options::parse_choice::<options::FindBy>("by", &by)?;
+        question.insert("unit".into(), by.into());
     }
     super::question_options::apply(function, args, &mut question)?;
     if function == "relate" {
@@ -169,6 +203,49 @@ fn rules(args: &ArgMatches) -> Result<Value, Error> {
     Ok(rules)
 }
 
+/// Parse `--distinct`, `--distinct-window`, and `--max-asks-per-record` once for both
+/// direct function calls and Tier 1 routine runs.
+pub(super) fn execution_controls(
+    args: &ArgMatches,
+) -> Result<(Option<crate::Distinct>, Option<std::num::NonZeroUsize>), Error> {
+    let distinct_flag = options::boolean("distinct", options::explicit(args, "distinct"))?;
+    let distinct_window = options::explicit(args, "distinct-window");
+    if distinct_flag == Some(true) && distinct_window.is_some() {
+        return Err(usage(
+            "distinct",
+            "--distinct or --distinct-window, not both",
+            "both",
+        ));
+    }
+    let distinct = if let Some(window) = distinct_window {
+        let count = window.parse::<std::num::NonZeroUsize>().map_err(|_| {
+            usage(
+                "distinct-window",
+                "a positive whole number",
+                &format!("`{}`", crate::escape_diagnostic(&window)),
+            )
+        })?;
+        Some(crate::Distinct::Window(count))
+    } else if distinct_flag == Some(true) {
+        Some(crate::Distinct::Exact)
+    } else {
+        None
+    };
+    let max_asks = if let Some(limit) = options::explicit(args, "max-asks-per-record") {
+        let count = limit.parse::<std::num::NonZeroUsize>().map_err(|_| {
+            usage(
+                "max-asks-per-record",
+                "a positive whole number",
+                &format!("`{}`", crate::escape_diagnostic(&limit)),
+            )
+        })?;
+        Some(count)
+    } else {
+        None
+    };
+    Ok((distinct, max_asks))
+}
+
 pub(super) fn overrides(request: Request, args: &ArgMatches) -> Result<Request, Error> {
     let field = if args
         .get_many::<String>("field")
@@ -183,7 +260,14 @@ pub(super) fn overrides(request: Request, args: &ArgMatches) -> Result<Request, 
     } else {
         None
     };
-    if field.is_none() && name.is_none() {
+    let (distinct, max_asks) = execution_controls(args)?;
+    let distinct_value: Option<Value> = match distinct {
+        Some(crate::Distinct::Exact) => Some(Value::from("exact")),
+        Some(crate::Distinct::Window(count)) => Some(Value::from(count.get())),
+        None => None,
+    };
+    let max_asks_value: Option<Value> = max_asks.map(|count| Value::from(count.get()));
+    if field.is_none() && name.is_none() && distinct_value.is_none() && max_asks_value.is_none() {
         return Ok(request);
     }
     let mut encoded = serde_json::to_value(request)
@@ -200,6 +284,18 @@ pub(super) fn overrides(request: Request, args: &ArgMatches) -> Result<Request, 
             .as_object_mut()
             .ok_or_else(|| super::local("the request could not be encoded"))?
             .insert("name".into(), name.into());
+    }
+    if let Some(distinct) = distinct_value {
+        encoded
+            .as_object_mut()
+            .ok_or_else(|| super::local("the request could not be encoded"))?
+            .insert("distinct".into(), distinct);
+    }
+    if let Some(limit) = max_asks_value {
+        encoded
+            .as_object_mut()
+            .ok_or_else(|| super::local("the request could not be encoded"))?
+            .insert("max_asks_per_record".into(), limit);
     }
     Request::from_json(&encoded.to_string())
 }

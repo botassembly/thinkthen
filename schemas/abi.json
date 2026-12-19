@@ -1,5 +1,5 @@
 {
-  "abi_version": 393217,
+  "abi_version": 393218,
   "contract": "contract.json",
   "error": {
     "code": "usage.abi",
@@ -463,6 +463,10 @@
       "name": "thinkthen_sql_call_open_question"
     },
     {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_open_routine(const struct thinkthen_client *client, const struct thinkthen_sql_routine *routine, const struct thinkthen_sql_cell *distinct, int64_t max_asks_per_record, struct thinkthen_sql_call **out, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_call_open_routine"
+    },
+    {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_call_poll(struct thinkthen_sql_call *call, uint32_t timeout_ms, thinkthen_interrupt_probe interrupted, void *context, struct thinkthen_row *out, struct thinkthen_error *error);",
       "name": "thinkthen_sql_call_poll"
     },
@@ -501,6 +505,18 @@
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_question_from_arguments(thinkthen_function function, const struct thinkthen_sql_argument *arguments, size_t count, struct thinkthen_question **out, struct thinkthen_error *error);",
       "name": "thinkthen_sql_question_from_arguments"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_routine_describe(const struct thinkthen_sql_routine *routine, struct thinkthen_buffer *out, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_routine_describe"
+    },
+    {
+      "declaration": "void thinkthen_sql_routine_free(struct thinkthen_sql_routine *routine);",
+      "name": "thinkthen_sql_routine_free"
+    },
+    {
+      "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_routine_open(const char *routines_dir, size_t dir_len, const char *routine_id, size_t id_len, struct thinkthen_sql_routine **out, struct thinkthen_error *error);",
+      "name": "thinkthen_sql_routine_open"
     },
     {
       "declaration": "THINKTHEN_NODISCARD int32_t thinkthen_sql_row_cell(const struct thinkthen_row *row, uint32_t column, struct thinkthen_sql_cell *out, struct thinkthen_error *error);",

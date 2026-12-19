@@ -23,6 +23,7 @@ fn saved(probability: f64) -> SavedRun {
         question_identity: sample.source().question_identity().into(),
         backend: BackendName::Stub,
         model: sample.source().model().into(),
+        service_identity: sample.source().service_identity().cloned(),
         input_representation: "text/v1".into(),
         offset_unit: OffsetUnit::Utf8,
         expected_cases: vec![RecordId::Integer(1), RecordId::Integer(2)],

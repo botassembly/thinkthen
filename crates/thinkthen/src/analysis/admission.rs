@@ -24,6 +24,9 @@ pub(crate) struct Manifest {
     pub(crate) backend: BackendName,
     /// Actual saved model identifier; aliases are not immutable revisions.
     pub(crate) model: String,
+    /// Stable, non-secret service identity (adapter path, normalized address digest, model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) service_identity: Option<crate::results::ServiceIdentity>,
     /// Caller-defined identity for the record/candidate presentation.
     pub(crate) input_representation: String,
     /// Convention used by saved find spans and gold spans.
@@ -90,11 +93,19 @@ impl Manifest {
             function: question.function(),
             backend: source.backend(),
             model: source.model().to_owned(),
+            service_identity: source.service_identity().cloned(),
             input_representation,
             offset_unit: OffsetUnit::CodePoints,
             expected_cases,
             question,
         })
+    }
+
+    /// The run's stable service identity, falling back to the built-in route for older manifests.
+    pub(crate) fn effective_service_identity(&self) -> crate::results::ServiceIdentity {
+        self.service_identity
+            .clone()
+            .unwrap_or_else(|| crate::backend::default_service_identity(self.backend, &self.model))
     }
 
     /// Key used by reviewed labels. Older manifests keep their execution key.
@@ -106,12 +117,17 @@ impl Manifest {
             (1, None) => Ok(self.question_identity.clone()),
             (2, Some(meaning)) if !meaning.trim().is_empty() => {
                 let domain = match &self.question {
-                    Question::Choose(question) => question
-                        .inner
-                        .options
-                        .iter()
-                        .map(|option| option.label())
-                        .collect::<std::collections::BTreeSet<_>>(),
+                    Question::Choose(question) => {
+                        let Some(options) = question.inner.static_options() else {
+                            return Err(invalid(
+                                "audit does not support choose with choices_field",
+                            ));
+                        };
+                        options
+                            .iter()
+                            .map(|option| option.label())
+                            .collect::<std::collections::BTreeSet<_>>()
+                    }
                     _ => std::collections::BTreeSet::new(),
                 };
                 meaning_identity(self.function, meaning, domain)
@@ -127,6 +143,11 @@ impl Manifest {
             return Err(invalid(
                 "audit manifest version or function is incompatible",
             ));
+        }
+        if let Question::Choose(question) = &self.question
+            && question.is_dynamic()
+        {
+            return Err(invalid("audit does not support choose with choices_field"));
         }
         match input {
             AuditInput::Ordinary
@@ -173,6 +194,10 @@ impl Manifest {
             || source.name() != self.name.as_deref()
             || source.backend() != self.backend
             || source.model() != self.model
+            || self
+                .service_identity
+                .as_ref()
+                .is_some_and(|expected| source.service_identity() != Some(expected))
         {
             return Err(invalid(
                 "saved row belongs to a different question, backend or model group",
@@ -237,16 +262,15 @@ pub(crate) enum Gold {
 impl Gold {
     pub(super) fn validate(&self, manifest: &Manifest) -> Result<(), Error> {
         let function = manifest.function;
-        if let (Self::Choice(gold), Question::Choose(question)) = (self, &manifest.question)
-            && !question
-                .inner
-                .options
-                .iter()
-                .any(|option| option.label() == gold)
-        {
-            return Err(invalid(
-                "a gold choice is absent from the admitted question options",
-            ));
+        if let (Self::Choice(gold), Question::Choose(question)) = (self, &manifest.question) {
+            let Some(options) = question.inner.static_options() else {
+                return Err(invalid("audit does not support choose with choices_field"));
+            };
+            if !options.iter().any(|option| option.label() == gold) {
+                return Err(invalid(
+                    "a gold choice is absent from the admitted question options",
+                ));
+            }
         }
         if matches!(
             (function, self),

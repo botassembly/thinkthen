@@ -38,7 +38,7 @@ fn normalize(value: &mut Value, registry: &Value, backend: &Value, model: &Value
         assert_eq!(identity.len(), 64);
         assert!(identity.chars().all(|c| c.is_ascii_hexdigit()));
         let source = source.as_object_mut().unwrap();
-        for field in ["backend", "model", "question_identity"] {
+        for field in ["backend", "model", "question_identity", "service_identity"] {
             source.remove(field);
         }
         if source.is_empty() {

@@ -86,8 +86,11 @@ int main(int argc,char** argv) {
     const auto saved_child=json::parse(child.to_json());
     const auto saved_parent=json::parse(form.to_json());
     assert(saved_child.at("position")==child.position());
-    assert(saved_child.at("source")==json(child.source()));
     assert(saved_child.at("source")==saved_parent.at("source"));
+    auto saved_child_source=saved_child.at("source");
+    assert(saved_child_source.contains("service_identity"));
+    saved_child_source.erase("service_identity");
+    assert(saved_child_source==json(child.source()));
     assert(!saved_parent.at("answer").at("refund").contains("position"));
     if(scenario=="failed") {
         assert(form.answered());bool caught=false;
@@ -160,7 +163,10 @@ int main(int argc,char** argv) {
         assert(entry.source().model==identified.source().model);assert(entry.source().name==identified.source().name);
         const auto saved=json::parse(entry.to_json());
         assert(saved.at("id")==input["id"] && saved.at("position")==entry.position());
-        assert(saved.at("source")==json(entry.source()));
+        auto saved_source=saved.at("source");
+        assert(saved_source.contains("service_identity"));
+        saved_source.erase("service_identity");
+        assert(saved_source==json(entry.source()));
     }
     std::vector<std::string> borrowed{"Please refund my order."};
     for(auto& value:client.decide_each(decide,borrowed))assert(&value.item()==&borrowed[0]);

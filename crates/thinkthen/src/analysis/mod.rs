@@ -35,9 +35,9 @@ pub(crate) use report::{AuditReport, Metric};
 pub(crate) use side::fit_side_rule;
 pub(crate) use side::{Parts, parts};
 pub(crate) use side::{SidePart, SideReport, SideScore, fit_side_questions};
-pub(crate) use side_rule::SideRule;
 #[cfg(feature = "command")]
 pub(crate) use side_rule::apply_side_rule;
+pub(crate) use side_rule::{HardStop, SideRule, validate_hard_stops};
 pub(crate) use split::Split;
 use std::collections::BTreeMap;
 pub(crate) use wording::{WordingReport, compare_wordings};

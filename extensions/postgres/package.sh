@@ -4,9 +4,9 @@ mkdir -p /work/home /work/build /work/package/lib /work/package/share/extension
 cp /src/extensions/postgres/*.c /src/extensions/postgres/*.h /src/extensions/postgres/Makefile \
     /src/extensions/postgres/*.sql /src/extensions/postgres/*.control /work/build/
 cd /work/build
-# The install script is named for the release version, as the copied one is.
-set -- thinkthen--*.sql
-python3 /src/extensions/postgres/generate.py /src/schemas/contract.json "$1"
+# The install script is named for the release version, distinct from any --from--to upgrade scripts.
+install_sql=$(ls thinkthen--*.sql | grep -E '^thinkthen--[0-9]+\.[0-9]+\.[0-9]+\.sql$')
+python3 /src/extensions/postgres/generate.py /src/schemas/contract.json "$install_sql"
 route_object=
 if [ -n "${THINKTHEN_SQL_TEST_BUILD:-}" ]; then
     cc -std=c11 -Wall -Wextra -Werror -fPIC -fvisibility=hidden \

@@ -52,7 +52,9 @@ def swift_command(arguments, mounts=()):
     linker.chmod(0o755)
     command = ['docker', 'run', '--rm', '--network', 'none', *container_labels(ROOT),
                '--user', f'{os.getuid()}:{os.getgid()}', '--workdir', str(ROOT)]
-    for path in dict.fromkeys((ROOT, Path.home(), cargo, *mounts)):
+    target = os.environ.get('CARGO_TARGET_DIR')
+    extra_mounts = (Path(target).resolve(),) if target and Path(target).exists() else ()
+    for path in dict.fromkeys((ROOT, Path.home(), cargo, *extra_mounts, *mounts)):
         command += ['-v', f'{path}:{path}']
     tool_arguments = [str(toolchain), str(rust), str(git_tools)]
     path_selection = 'export PATH="$1/usr/bin:$2:$3:/usr/bin:/bin"; shift 3; exec "$@"'

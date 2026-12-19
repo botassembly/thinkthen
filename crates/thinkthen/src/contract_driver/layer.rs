@@ -4,6 +4,7 @@
 //! [`crate::OperationCall`].
 mod builders;
 mod sql;
+mod sql_routines;
 mod sql_values;
 use super::*;
 use crate::Code;
@@ -12,6 +13,10 @@ use sql::sql_threshold;
 pub use sql::{
     sql_keeps, sql_postgres_id_error, sql_postgres_record, sql_postgres_result, sql_postgres_row,
     sql_question, sql_settings, sql_settings_arguments, sql_settings_with_policy,
+};
+pub use sql_routines::{
+    SqlDistinct, sql_call_engine, sql_load_routine, sql_request_limit, sql_routine_describe_json,
+    sql_routine_distinct, sql_routine_max_asks, sql_routine_without_distinct,
 };
 pub use sql_values::{
     SQL_COLUMNS, SqlCell, sql_argument_names, sql_cells, sql_general_call_error,
@@ -103,12 +108,9 @@ pub struct Opening {
 ///
 /// Three optional members limit the client's general calls, as
 /// [`crate::Allowed`] says: `operations`, the names of the operations its
-/// calls may run; `allow_shell`, false to refuse a request that asks to start
-/// a program; and `other_backends`, false to keep calls to the backend the
-/// client was opened with. A missing member allows everything it governs:
-/// every operation, programs, or other backends, so a host that runs other
-/// people's requests sets all three. Listing `experiment` still lets a request
-/// start a program unless `allow_shell` is false. Null for any of them is
+/// calls may run; `allow_shell`, true to allow a request that asks to start
+/// a program (defaults to false); and `other_backends`, false to keep calls to
+/// the backend the client was opened with. Null for any of them is
 /// refused, never read as no limit. They limit only the general calls of the
 /// client, not the older typed C functions given the same client. A fourth,
 /// `max_request_bytes`, lowers or raises the most bytes a request may hold,
@@ -126,8 +128,8 @@ pub fn opening(json: &str, variable: impl Fn(&str) -> Option<String>) -> Result<
         // Absent is every operation; null is refused, never read as no limit.
         #[serde(default, deserialize_with = "present")]
         operations: Option<Vec<String>>,
-        // A bool refuses null itself.
-        #[serde(default = "yes")]
+        // A bool refuses null itself; shell execution defaults to false.
+        #[serde(default)]
         allow_shell: bool,
         #[serde(default = "yes")]
         other_backends: bool,
@@ -245,10 +247,9 @@ pub fn question_words(question: &crate::Question) -> Vec<String> {
     match question {
         crate::Question::Choose(q) => q
             .inner
-            .options
-            .iter()
-            .map(|v| v.label().to_owned())
-            .collect(),
+            .static_options()
+            .map(|options| options.iter().map(|v| v.label().to_owned()).collect())
+            .unwrap_or_default(),
         crate::Question::Tag(q) => q
             .inner
             .labels

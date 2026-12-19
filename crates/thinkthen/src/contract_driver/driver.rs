@@ -45,6 +45,7 @@ impl Driver {
             offsets,
             InputKind::Asked,
             HOST_INPUT,
+            request.execution_options(),
         )?;
         Ok(Self::from_call(call))
     }
@@ -63,10 +64,10 @@ impl Driver {
             offsets,
             InputKind::Finite,
             HOST_INPUT,
+            request.execution_options(),
         )?;
         Ok(Self::from_call(call))
     }
-    #[cfg(feature = "layer")]
     pub(crate) fn open_records(
         engine: &Engine,
         request: &Request,
@@ -83,6 +84,7 @@ impl Driver {
             offsets,
             InputKind::Finite,
             HOST_INPUT,
+            request.execution_options(),
         )?;
         call.sender.close();
         Ok(Self::from_call(call))

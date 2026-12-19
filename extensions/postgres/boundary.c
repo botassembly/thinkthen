@@ -14,6 +14,7 @@ static int timeout;
 #include "registry.h"
 static char *client_settings;
 static char *allowed_backends;
+static char *routines_dir;
 static char *client_policy;
 static thinkthen_client *connection_client;
 
@@ -108,6 +109,25 @@ static bool tt_check_policy(char **value, void **extra, GucSource source)
     return false;
 }
 
+static bool tt_check_routines_dir(char **value, void **extra, GucSource source)
+{
+    (void)extra;
+    (void)source;
+    if (*value == NULL || (*value)[0] == '\0')
+        return true;
+    if ((*value)[0] == '/')
+        return true;
+    GUC_check_errcode(tt_sqlstate(THINKTHEN_CODE_USAGE_SETTINGS));
+    GUC_check_errmsg("thinkthen.routines_dir must be an absolute path");
+    GUC_check_errdetail("%s", thinkthen_code_name(THINKTHEN_CODE_USAGE_SETTINGS));
+    return false;
+}
+
+const char *tt_routines_dir(void)
+{
+    return routines_dir;
+}
+
 PG_MODULE_MAGIC;
 PGDLLEXPORT void _PG_init(void);
 
@@ -118,6 +138,8 @@ void _PG_init(void)
     TT_REGISTER_SETTINGS
     DefineCustomStringVariable("thinkthen.allowed_backends", "Allowed backend:model pairs, separated by commas.",
         NULL, &allowed_backends, NULL, PGC_SUSET, 0, tt_check_policy, NULL, NULL);
+    DefineCustomStringVariable("thinkthen.routines_dir", "Absolute path to an operator-managed routines directory holding thinkthen.lock.json. Only an administrator may set it.",
+        NULL, &routines_dir, NULL, PGC_SUSET, 0, tt_check_routines_dir, NULL, NULL);
     MarkGUCPrefixReserved("thinkthen");
 }
 
@@ -146,6 +168,8 @@ void tt_release(void *context)
     TT_BRIDGE({
         thinkthen_question_free(owner->question);
         owner->question = NULL;
+        thinkthen_sql_routine_free(owner->routine);
+        owner->routine = NULL;
         thinkthen_sql_call_free(owner->call);
         owner->call = NULL;
         thinkthen_client_free(owner->temporary_client);

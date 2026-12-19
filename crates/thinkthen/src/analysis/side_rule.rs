@@ -1,28 +1,189 @@
-//! Versioned rules for scoring new annotate results offline.
+//! Versioned rules for scoring annotate results offline and live.
 use super::invalid;
-use crate::results::{Annotations, Outcome, Row, Source};
-use crate::{AnyRow, BackendName, Code, Decide, Engine, Error, Probability, Question, Request};
+#[cfg(feature = "command")]
+use crate::Status;
+use crate::core::Verdict;
+use crate::results::{
+    Annotations, Entry, NoDetail, Outcome, Row, RuleMetadata, ServiceIdentity, Source,
+};
+use crate::{
+    AnyRow, BackendName, Code, Cut, Decide, Engine, Error, Probability, Question, Request,
+    Threshold,
+};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub(super) const RULE_VERSION: u32 = 1;
+pub(super) const RULE_VERSION: u32 = 2;
 /// The smallest probability a feature reads, so a certain answer stays finite.
 const MIN_PROBABILITY: f64 = 0.0001;
 
-/// A fitted logistic rule tied to one annotate question, backend and model.
+/// Which side of a decide question activates a hard stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StopPolarity {
+    /// Evaluates `p = P(yes)`.
+    Yes,
+    /// Evaluates `p = 1.0 - P(yes)`.
+    No,
+}
+
+/// Marker for an `"unsure"` hard-stop outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum UnsureTag {
+    /// Emit an unsure result using the combined linear probability.
+    Unsure,
+}
+
+/// The decision emitted when a hard stop triggers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(untagged)]
+pub(crate) enum StopOutcome {
+    /// Emit an answered boolean verdict without a row probability.
+    Boolean(bool),
+    /// Emit an unsure verdict using the combined linear probability.
+    Unsure(UnsureTag),
+}
+
+/// Behavior when a hard-stop side question fails.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StopOnFailure {
+    /// Fail closed: return a failed row.
+    #[default]
+    Fail,
+    /// Trigger the hard stop (admitted only for boolean true/false outcomes).
+    Trigger,
+}
+
+/// Behavior when a hard-stop side question returns unsure.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, schemars::JsonSchema,
+)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum StopOnUnsure {
+    /// Fail closed: force an unsure outcome using the combined probability.
+    #[default]
+    Unsure,
+    /// Trigger the hard stop.
+    Trigger,
+    /// Treat the unsure stop as non-triggered and continue normal evaluation.
+    Pass,
+}
+
+/// One safety OR-gate attached to a fitted side-question rule.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct HardStop {
+    /// Name of the decide question in the rule's annotate form.
+    pub(crate) question: String,
+    /// Whether `P(yes)` or `1 - P(yes)` is compared with `min_probability`.
+    pub(crate) polarity: StopPolarity,
+    /// Finite minimum probability in `(0.0, 1.0]` required to trigger.
+    pub(crate) min_probability: Cut,
+    /// Outcome emitted when triggered (`true`, `false`, or `"unsure"`).
+    pub(crate) outcome: StopOutcome,
+    /// Behavior when the stop question fails (`"fail"` default, or `"trigger"`).
+    #[serde(default)]
+    pub(crate) on_failure: StopOnFailure,
+    /// Behavior when the stop question is unsure (`"unsure"` default, `"trigger"`, or `"pass"`).
+    #[serde(default)]
+    pub(crate) on_unsure: StopOnUnsure,
+    /// Human-readable reason identifier recorded when triggered.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+impl HardStop {
+    fn label(&self) -> String {
+        self.reason.clone().unwrap_or_else(|| self.question.clone())
+    }
+}
+
+/// Validate a list of hard stops against the admitted decide question names.
+pub(crate) fn validate_hard_stops(
+    stops: &[HardStop],
+    decide_questions: &std::collections::BTreeSet<&str>,
+) -> Result<(), Error> {
+    if let Some(first) = stops.first()
+        && stops.iter().any(|stop| stop.outcome != first.outcome)
+    {
+        return Err(invalid(
+            "hard_stops in one rule must all declare the same outcome",
+        ));
+    }
+    for stop in stops {
+        if !decide_questions.contains(stop.question.as_str()) {
+            return Err(invalid(&format!(
+                "hard_stop question `{}` is not a decide question in the rule's annotate form",
+                stop.question
+            )));
+        }
+        if stop.on_failure == StopOnFailure::Trigger
+            && !matches!(stop.outcome, StopOutcome::Boolean(_))
+        {
+            return Err(invalid(
+                "hard_stops with on_failure \"trigger\" require a boolean true or false outcome",
+            ));
+        }
+        if stop
+            .reason
+            .as_deref()
+            .is_some_and(|reason| reason.trim().is_empty())
+        {
+            return Err(invalid("hard_stop reason must be nonblank when provided"));
+        }
+    }
+    Ok(())
+}
+
+/// Validate a v2 rule's service identity.
+pub(super) fn validate_service_identity<'a>(
+    service_identity: Option<&'a ServiceIdentity>,
+    model: &str,
+    kind: &str,
+) -> Result<&'a ServiceIdentity, Error> {
+    let Some(identity) = service_identity else {
+        return Err(invalid(&format!(
+            "{kind} lacks service_identity; refit this rule"
+        )));
+    };
+    if identity.adapter_path().trim().is_empty()
+        || identity.address_digest().trim().is_empty()
+        || identity.model().trim().is_empty()
+        || identity.model() != model
+    {
+        return Err(invalid(&format!("{kind} has an invalid service_identity")));
+    }
+    Ok(identity)
+}
+
+/// A fitted logistic rule tied to one annotate question and service identity.
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SideRule {
+    #[serde(alias = "rule_version")]
     pub(super) version: u32,
     pub(super) question_identity: String,
     pub(super) backend: BackendName,
     pub(super) model: String,
+    /// Stable, non-secret service identity (adapter path, normalized address digest, model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) service_identity: Option<ServiceIdentity>,
     pub(super) main_question: String,
     #[serde(default)]
     pub(super) feature_form: FeatureForm,
     pub(super) strength: f64,
     pub(super) intercept: f64,
     pub(super) weights: BTreeMap<String, f64>,
+    /// Optional cut or `[low, high)` band evaluated over `sigmoid(score)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) threshold: Option<Threshold>,
+    /// Optional fail-closed safety OR-gates evaluated before linear scoring.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub(super) hard_stops: Vec<HardStop>,
     /// The annotate form the rule combines; older rules lack it and serve only offline.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) question: Option<Question>,
@@ -53,6 +214,13 @@ impl FeatureForm {
     }
 }
 
+/// The unified result of evaluating a [`SideRule`] on one answered annotate form.
+#[derive(Debug)]
+pub(super) struct EvaluatedSide {
+    pub(super) outcome: Outcome<bool, NoDetail>,
+    pub(super) rule: Option<RuleMetadata>,
+}
+
 #[cfg(feature = "command")]
 /// A rule's prediction for one original annotate row.
 #[derive(Debug, Serialize)]
@@ -61,10 +229,15 @@ pub(crate) struct SidePrediction {
     pub(crate) id: Option<crate::RecordId>,
     /// One-based position in the original annotate run.
     pub(crate) position: u64,
-    /// Combined answer, absent when a required probability is missing.
+    /// Unified status (`answered`, `unsure`, or `failed`).
+    pub(crate) status: Status,
+    /// Combined answer, absent when unsure or failed.
     pub(crate) answer: Option<bool>,
-    /// Combined probability, absent when a required probability is missing.
+    /// Combined probability, absent on boolean hard-stop overrides or failed rows.
     pub(crate) probability: Option<Probability>,
+    /// Side-rule execution metadata, when available.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) rule: Option<RuleMetadata>,
 }
 
 #[cfg(feature = "command")]
@@ -86,66 +259,87 @@ impl SideRule {
     /// Read a saved rule.
     ///
     /// # Errors
-    /// Refuses invalid JSON and rules from another version or without the main question.
+    /// Refuses invalid JSON, v1 rules, missing service identity, invalid hard stops,
+    /// or rules without the main question.
     pub(crate) fn from_json(json: &str) -> Result<Self, Error> {
         let rule: Self =
             serde_json::from_str(json).map_err(|_| invalid("invalid side-question rule JSON"))?;
+        rule.checked()
+    }
+
+    pub(super) fn checked(self) -> Result<Self, Error> {
+        if self.version < RULE_VERSION {
+            return Err(invalid(
+                "side-question rule version 1 is no longer supported; refit this rule",
+            ));
+        }
+        if self.version != RULE_VERSION {
+            return Err(invalid("incompatible side-question rule"));
+        }
+        validate_service_identity(
+            self.service_identity.as_ref(),
+            &self.model,
+            "side-question rule",
+        )?;
         // A rule that carries its form weighs exactly the form's decide
         // questions; a rule without one is refused when it is served.
-        let form_matches = match &rule.question {
+        let form_matches = match &self.question {
             None => true,
             Some(Question::Annotate(form)) => form
                 .questions()
                 .iter()
                 .filter(|(_, question)| matches!(question, crate::AnnotatableQuestion::Decide(_)))
                 .map(|(name, _)| name)
-                .eq(rule.weights.keys()),
-            Some(_) => true,
+                .eq(self.weights.keys()),
+            Some(_) => false,
         };
-        if rule.version != RULE_VERSION
-            || rule.weights.len() < 2
-            || !rule.weights.contains_key(&rule.main_question)
+        if self.weights.len() < 2
+            || !self.weights.contains_key(&self.main_question)
             || !form_matches
         {
             return Err(invalid("incompatible side-question rule"));
         }
-        Ok(rule)
+        let decide_names: std::collections::BTreeSet<&str> =
+            self.weights.keys().map(String::as_str).collect();
+        validate_hard_stops(&self.hard_stops, &decide_names)?;
+        Ok(self)
     }
 
     /// The request that asks the rule's questions together on `engine`'s route.
     ///
     /// # Errors
-    /// Refuses a rule without its questions, or an engine on another backend or model.
-    pub(crate) fn request(&self, engine: &Engine) -> Result<Request, Error> {
+    /// Refuses a rule without its questions, or an engine on another service or model
+    /// unless `allow_model_mismatch` is explicitly enabled.
+    pub(crate) fn request(
+        &self,
+        engine: &Engine,
+        allow_model_mismatch: bool,
+    ) -> Result<Request, Error> {
+        let service_identity = validate_service_identity(
+            self.service_identity.as_ref(),
+            &self.model,
+            "side-question rule",
+        )?;
         Fitted {
             question: self.question.as_ref(),
             question_identity: &self.question_identity,
-            backend: self.backend,
-            model: &self.model,
+            service_identity,
             name: self.name.as_deref(),
         }
-        .request(engine)
+        .request(engine, allow_model_mismatch)
     }
 
     /// Combine one answered form from [`SideRule::request`] into a decide row.
     ///
-    /// The row's source names the rule by its identity. A form missing a
-    /// required probability becomes a failed row carrying the entry's error.
+    /// The row's source names the rule by its identity. Emits side-rule execution
+    /// metadata in the optional top-level `rule` field (never inside `detail`).
     ///
     /// # Errors
     /// Refuses a row from another function.
     pub(crate) fn decide(&self, row: AnyRow) -> Result<Row<Decide>, Error> {
-        combined(row, self.identity()?, |form| {
-            Ok(match self.combine(Some(form))? {
-                Some((answer, probability)) => Outcome::Answered {
-                    answer,
-                    probability: Some(probability),
-                    detail: None,
-                },
-                None => Outcome::Failed {
-                    error: missing(form, self.weights.keys()),
-                },
-            })
+        combined_with_rule(row, self.identity()?, |form| {
+            let evaluated = self.evaluate(Some(form))?;
+            Ok((evaluated.outcome, evaluated.rule))
         })
     }
 
@@ -156,40 +350,229 @@ impl SideRule {
             question: self.question.as_ref().map(Question::applied),
             ..self.clone()
         };
-        crate::contract_driver::hash_identity(&("thinkthen.side-rule/1", rule))
+        crate::contract_driver::hash_identity(&("thinkthen.side-rule/2", rule))
     }
 
-    fn combine(&self, form: Option<&Annotations>) -> Result<Option<(bool, Probability)>, Error> {
-        let Some(values) = probabilities(form, self.weights.keys().map(String::as_str))? else {
-            return Ok(None);
+    /// Single unified deterministic evaluator shared by live serving, offline
+    /// `--apply-side-rule`, and offline `audit` / `experiment` evaluation.
+    pub(super) fn evaluate(&self, form: Option<&Annotations>) -> Result<EvaluatedSide, Error> {
+        let Some(form) = form else {
+            return Ok(EvaluatedSide {
+                outcome: Outcome::Failed {
+                    error: Error::from_contract(
+                        Code::BackendReply,
+                        "the annotate form was not answered",
+                    ),
+                },
+                rule: None,
+            });
         };
-        let score = linear(
-            self.intercept,
-            self.weights.values().copied(),
-            values.into_iter().map(|p| self.feature_form.value(p)),
-        );
-        let probability = Probability::new(sigmoid(score))
-            .ok_or_else(|| invalid("side-question rule produced an invalid probability"))?;
-        Ok(Some((score >= 0.0, probability)))
+
+        let mut entries: BTreeMap<&str, Entry<Decide>> = BTreeMap::new();
+        for name in self.weights.keys() {
+            entries.insert(name.as_str(), form.decide(name)?);
+        }
+
+        let main_prob = entries
+            .get(self.main_question.as_str())
+            .and_then(Entry::probability);
+        let sides: BTreeMap<String, Probability> = entries
+            .iter()
+            .filter(|(name, _)| **name != self.main_question)
+            .filter_map(|(name, entry)| entry.probability().map(|p| ((*name).to_owned(), p)))
+            .collect();
+
+        // Compute sigmoid(score) whenever every weighted question produced a probability.
+        let combined_probability = {
+            let maybe_values: Option<Vec<Probability>> = self
+                .weights
+                .keys()
+                .map(|name| entries.get(name.as_str()).and_then(Entry::probability))
+                .collect();
+            match maybe_values {
+                Some(values) => {
+                    let score = linear(
+                        self.intercept,
+                        self.weights.values().copied(),
+                        values.into_iter().map(|p| self.feature_form.value(p)),
+                    );
+                    let prob = Probability::new(sigmoid(score)).ok_or_else(|| {
+                        invalid("side-question rule produced an invalid probability")
+                    })?;
+                    Some(prob)
+                }
+                None => None,
+            }
+        };
+
+        let mut triggered_hard_stops = Vec::new();
+        let mut force_unsure = false;
+
+        // Step 1: check failed hard-stop questions first (fail-closed).
+        for stop in &self.hard_stops {
+            let entry = entries.get(stop.question.as_str());
+            if entry.is_none_or(Entry::is_failed) {
+                match stop.on_failure {
+                    StopOnFailure::Fail => {
+                        let error = entry
+                            .and_then(Entry::error)
+                            .cloned()
+                            .unwrap_or_else(|| missing(form, std::iter::once(&stop.question)));
+                        return Ok(EvaluatedSide {
+                            outcome: Outcome::Failed { error },
+                            rule: None,
+                        });
+                    }
+                    StopOnFailure::Trigger => {
+                        triggered_hard_stops.push(stop.label());
+                    }
+                }
+            }
+        }
+
+        // Step 2: evaluate answered and unsure hard-stop questions.
+        for stop in &self.hard_stops {
+            let Some(entry) = entries.get(stop.question.as_str()) else {
+                continue;
+            };
+            if entry.is_failed() {
+                continue;
+            }
+            let Some(raw_p) = entry.probability() else {
+                continue;
+            };
+            let p = match stop.polarity {
+                StopPolarity::Yes => raw_p.get(),
+                StopPolarity::No => 1.0 - raw_p.get(),
+            };
+            let triggered = p >= stop.min_probability.get()
+                || (entry.is_unsure() && stop.on_unsure == StopOnUnsure::Trigger);
+            if triggered {
+                triggered_hard_stops.push(stop.label());
+            } else if entry.is_unsure() && stop.on_unsure == StopOnUnsure::Unsure {
+                force_unsure = true;
+            }
+        }
+
+        if let Some(stop_outcome) = self.hard_stops.first().map(|stop| stop.outcome) {
+            if !triggered_hard_stops.is_empty()
+                && let StopOutcome::Boolean(answer) = stop_outcome
+            {
+                return Ok(EvaluatedSide {
+                    outcome: Outcome::Answered {
+                        answer,
+                        probability: None,
+                        detail: None,
+                    },
+                    rule: Some(RuleMetadata {
+                        main: main_prob,
+                        sides,
+                        combined_probability,
+                        triggered_hard_stops,
+                    }),
+                });
+            }
+            if (!triggered_hard_stops.is_empty() && matches!(stop_outcome, StopOutcome::Unsure(_)))
+                || force_unsure
+            {
+                return match combined_probability {
+                    Some(probability) => Ok(EvaluatedSide {
+                        outcome: Outcome::Unsure {
+                            probability,
+                            detail: None,
+                        },
+                        rule: Some(RuleMetadata {
+                            main: main_prob,
+                            sides,
+                            combined_probability: Some(probability),
+                            triggered_hard_stops,
+                        }),
+                    }),
+                    None => Ok(EvaluatedSide {
+                        outcome: Outcome::Failed {
+                            error: missing(form, self.weights.keys()),
+                        },
+                        rule: None,
+                    }),
+                };
+            }
+        }
+
+        // Step 3: normal linear evaluation against optional [low, high) band or cut over sigmoid(score).
+        let Some(probability) = combined_probability else {
+            return Ok(EvaluatedSide {
+                outcome: Outcome::Failed {
+                    error: missing(form, self.weights.keys()),
+                },
+                rule: None,
+            });
+        };
+        let threshold = self.threshold.unwrap_or_default();
+        let outcome = match threshold.verdict(probability) {
+            Verdict::Yes => Outcome::Answered {
+                answer: true,
+                probability: Some(probability),
+                detail: None,
+            },
+            Verdict::No => Outcome::Answered {
+                answer: false,
+                probability: Some(probability),
+                detail: None,
+            },
+            Verdict::Unsure => Outcome::Unsure {
+                probability,
+                detail: None,
+            },
+        };
+        Ok(EvaluatedSide {
+            outcome,
+            rule: Some(RuleMetadata {
+                main: main_prob,
+                sides,
+                combined_probability: Some(probability),
+                triggered_hard_stops: Vec::new(),
+            }),
+        })
     }
 
     #[cfg(feature = "command")]
     fn predict(&self, row: &AnyRow) -> Result<SidePrediction, Error> {
         let source = row.source();
-        if source.question_identity() != self.question_identity
-            || source.backend() != self.backend
-            || source.model() != self.model
-        {
+        let expected_service = validate_service_identity(
+            self.service_identity.as_ref(),
+            &self.model,
+            "side-question rule",
+        )?;
+        let service_matches = match source.service_identity() {
+            Some(actual) => actual == expected_service,
+            None => {
+                crate::backend::default_service_identity(source.backend(), source.model())
+                    == *expected_service
+            }
+        };
+        if source.question_identity() != self.question_identity || !service_matches {
             return Err(invalid(
                 "saved row belongs to a different side-question rule",
             ));
         }
-        let combined = self.combine(saved_form(row)?)?;
+        let evaluated = self.evaluate(saved_form(row)?)?;
+        let status = evaluated.outcome.status();
+        let (answer, probability) = match evaluated.outcome {
+            Outcome::Answered {
+                answer,
+                probability,
+                ..
+            } => (Some(answer), probability),
+            Outcome::Unsure { probability, .. } => (None, Some(probability)),
+            Outcome::Failed { .. } => (None, None),
+        };
         Ok(SidePrediction {
             id: row.id().cloned(),
             position: row.position(),
-            answer: combined.map(|(answer, _)| answer),
-            probability: combined.map(|(_, probability)| probability),
+            status,
+            answer,
+            probability,
+            rule: evaluated.rule,
         })
     }
 }
@@ -199,24 +582,27 @@ pub(super) fn log_probability(probability: Probability) -> f64 {
     probability.get().max(MIN_PROBABILITY).ln()
 }
 
-/// What serving a fitted rule needs from it: the form it asks and the route it
-/// was fitted on.
+/// What serving a fitted rule needs from it: the form it asks and the service
+/// identity it was fitted on.
 pub(super) struct Fitted<'a> {
     pub(super) question: Option<&'a Question>,
     pub(super) question_identity: &'a str,
-    pub(super) backend: BackendName,
-    pub(super) model: &'a str,
+    pub(super) service_identity: &'a ServiceIdentity,
     pub(super) name: Option<&'a str>,
 }
 
 impl Fitted<'_> {
     /// The request that asks the rule's questions together on `engine`'s route.
-    pub(super) fn request(&self, engine: &Engine) -> Result<Request, Error> {
+    pub(super) fn request(
+        &self,
+        engine: &Engine,
+        allow_model_mismatch: bool,
+    ) -> Result<Request, Error> {
         let question = self
             .question
             .filter(|question| matches!(question, Question::Annotate(_)))
             .ok_or_else(|| {
-                invalid("the side-question rule does not carry its questions; refit it")
+                invalid("the side-question rule does not carry its questions; refit this rule")
             })?;
         let source = crate::contract_driver::source(engine, question, self.name)?;
         if source.question_identity() != self.question_identity {
@@ -224,12 +610,21 @@ impl Fitted<'_> {
                 "the side-question rule does not match its questions",
             ));
         }
-        if source.backend() != self.backend || source.model() != self.model {
-            return Err(invalid(&format!(
-                "the side-question rule was fitted for backend {} and model {}",
-                self.backend.as_str(),
-                self.model
-            )));
+        if !allow_model_mismatch {
+            let actual = source.service_identity().ok_or_else(|| {
+                invalid("the backend provides no service identity for rule verification")
+            })?;
+            if actual != self.service_identity {
+                return Err(invalid(&format!(
+                    "the side-question rule was fitted for service ({}, {}, {}) and does not match ({}, {}, {}); refit this rule or pass --allow-model-mismatch",
+                    self.service_identity.adapter_path(),
+                    self.service_identity.address_digest(),
+                    self.service_identity.model(),
+                    actual.adapter_path(),
+                    actual.address_digest(),
+                    actual.model(),
+                )));
+            }
         }
         let request = Request::new(question.clone());
         match self.name {
@@ -247,27 +642,50 @@ pub(super) fn combined<F: crate::results::Function>(
     identity: String,
     combine: impl FnOnce(&Annotations) -> Result<Outcome<F::Answer, F::Detail>, Error>,
 ) -> Result<Row<F>, Error> {
+    combined_with_rule(row, identity, |form| Ok((combine(form)?, None)))
+}
+
+fn combined_with_rule<F: crate::results::Function>(
+    row: AnyRow,
+    identity: String,
+    combine: impl FnOnce(
+        &Annotations,
+    ) -> Result<(Outcome<F::Answer, F::Detail>, Option<RuleMetadata>), Error>,
+) -> Result<Row<F>, Error> {
     let AnyRow::Annotate(row) = row else {
         return Err(invalid("side-question rules combine annotate rows"));
     };
-    let outcome = match row.outcome() {
+    let (outcome, rule) = match row.outcome() {
         Outcome::Answered { answer: form, .. } => combine(form)?,
-        Outcome::Unsure { .. } => Outcome::Failed {
-            error: Error::from_contract(Code::BackendReply, "the annotate form was not answered"),
-        },
-        Outcome::Failed { error } => Outcome::Failed {
-            error: error.clone(),
-        },
+        Outcome::Unsure { .. } => (
+            Outcome::Failed {
+                error: Error::from_contract(
+                    Code::BackendReply,
+                    "the annotate form was not answered",
+                ),
+            },
+            None,
+        ),
+        Outcome::Failed { error } => (
+            Outcome::Failed {
+                error: error.clone(),
+            },
+            None,
+        ),
     };
     let source = Source {
         name: row.source().name().map(str::to_owned),
         question_identity: identity,
         backend: row.source().backend(),
         model: row.source().model().to_owned(),
+        service_identity: row.source().service_identity().cloned(),
+        routine_id: row.source().routine_id().map(str::to_owned),
+        routine_hash: row.source().routine_hash().map(str::to_owned),
     };
     let position =
         std::num::NonZeroU64::new(row.position()).ok_or_else(crate::results::mismatch)?;
     Ok(Row::new(position, row.id().cloned(), source, outcome)
+        .with_rule(rule)
         .with_original(row.original_record().cloned()))
 }
 

@@ -20,9 +20,11 @@ pub(crate) fn complete_choice(
 ) -> Outcome {
     let question = context.question();
     let mut outcome = core::Choose::read_record(context.for_function(question), limits);
-    if let Some(Ok(answer)) = context.answers().first() {
-        let labels = question
-            .options
+    if let (Ok(options), Some(Ok(answer))) = (
+        question.resolve_options(context.record()),
+        context.answers().first(),
+    ) {
+        let labels = options
             .iter()
             .zip(answer.probabilities())
             .map(|(option, p)| (option.label().to_owned(), *p))

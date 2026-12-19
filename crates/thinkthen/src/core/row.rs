@@ -67,6 +67,27 @@ pub(crate) enum Outcome {
     },
 }
 
+impl Outcome {
+    /// Recursively locate any failure inside this outcome or nested annotation entries.
+    #[must_use]
+    pub(crate) fn failure(&self) -> Option<&Error> {
+        match self {
+            Self::Failed { error } => Some(error),
+            Self::Answered {
+                answer: Answer::Annotations(entries),
+                ..
+            } => entries.values().find_map(Self::failure),
+            Self::Answered { .. } | Self::Unsure { .. } => None,
+        }
+    }
+
+    /// Whether this outcome or any nested annotation entry contains a failure.
+    #[must_use]
+    pub(crate) fn has_failure(&self) -> bool {
+        self.failure().is_some()
+    }
+}
+
 fn serialize_unsure<S: serde::Serializer>(
     p: &Probability,
     detail: &Option<Detail>,

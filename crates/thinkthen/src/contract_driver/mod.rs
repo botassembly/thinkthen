@@ -19,6 +19,7 @@ mod ranked;
 mod signal;
 #[cfg(feature = "stream")]
 mod stream;
+use crate::contract_request::ExecutionOptions;
 use crate::core::{
     records::Record,
     results::{self, AnyRow, Function, Row},
@@ -55,14 +56,12 @@ enum InputKind {
     /// A host that sends only when asked: while it holds no slot it is busy with
     /// a row it was given, so only time spent asked counts as idle.
     Asked,
-    #[cfg(any(feature = "layer", feature = "command"))]
     Finite,
 }
 impl InputKind {
     fn waits_for_end(self) -> bool {
         match self {
             Self::Open | Self::Asked => false,
-            #[cfg(any(feature = "layer", feature = "command"))]
             Self::Finite => true,
         }
     }
@@ -354,6 +353,7 @@ impl Engine {
             InputKind::Open,
             // A full batch of room, so that full means the engine is behind.
             self.batch_size().max(HOST_INPUT),
+            ExecutionOptions::default(),
         )?;
         Ok(Call {
             sender: call.sender,
@@ -377,8 +377,13 @@ impl Engine {
             offsets,
             InputKind::Open,
             HOST_INPUT,
+            request.execution_options(),
         )
     }
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "internal call setup passes explicit owned options without extra allocation"
+    )]
     fn open_any(
         &self,
         question: Question,
@@ -387,6 +392,7 @@ impl Engine {
         offsets: OffsetUnit,
         input_kind: InputKind,
         capacity: usize,
+        options: ExecutionOptions,
     ) -> Result<AnyCall, Error> {
         let engine = self.for_call();
         let input = Queue::new(capacity, &engine.cancel);
@@ -416,7 +422,7 @@ impl Engine {
                     Received::Closed | Received::Cancelled => None,
                 }
             }));
-        let rows = engine.start(question, name, records, offsets)?;
+        let rows = engine.start(question, name, records, offsets, options)?;
         Ok(AnyCall { sender, rows })
     }
     fn any_rows<I>(
@@ -435,6 +441,7 @@ impl Engine {
             name,
             records.into_iter().map(RecordEvent::Record),
             offsets,
+            ExecutionOptions::default(),
         )
     }
     fn start<I>(
@@ -443,6 +450,7 @@ impl Engine {
         name: Option<String>,
         records: I,
         offsets: OffsetUnit,
+        options: ExecutionOptions,
     ) -> Result<AnyRows, Error>
     where
         I: IntoIterator<Item = RecordEvent<Record>> + Send + 'static,
@@ -462,6 +470,7 @@ impl Engine {
                         name.as_deref(),
                         records.into_iter(),
                         offsets,
+                        options,
                         |row| {
                             if send.send(row).is_err() {
                                 engine.cancel.cancel();

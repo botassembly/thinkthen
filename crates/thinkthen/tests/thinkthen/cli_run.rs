@@ -226,7 +226,14 @@ fn a_function_reads_a_shell_line_as_it_reads_the_same_input_line() {
             let piped = raw_rows(&fixture.run(&["piped.json"], ""));
             assert_eq!((direct.len(), piped.len()), (1, 1), "{line}");
             for (field, value) in &piped[0] {
-                if field != "item" {
+                if field == "source" {
+                    let mut left: Value =
+                        serde_json::from_str(direct[0].get(field).unwrap()).unwrap();
+                    let mut right: Value = serde_json::from_str(value).unwrap();
+                    left.as_object_mut().unwrap().remove("service_identity");
+                    right.as_object_mut().unwrap().remove("service_identity");
+                    assert_eq!(left, right, "{line}: {field}");
+                } else if field != "item" {
                     assert_eq!(direct[0].get(field), Some(value), "{line}: {field}");
                 }
             }

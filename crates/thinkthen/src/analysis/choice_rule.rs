@@ -3,8 +3,9 @@
 use super::invalid;
 use super::side_rule::{
     FeatureForm, Fitted, RULE_VERSION, SideRule, combined, log_probability, missing, probability,
+    validate_service_identity,
 };
-use crate::results::{Annotations, LabelDetail, Outcome, Row};
+use crate::results::{Annotations, LabelDetail, Outcome, Row, ServiceIdentity};
 use crate::{
     AnnotatableQuestion, AnyRow, BackendName, Choose, Engine, Error, FunctionName, Probability,
     Question,
@@ -17,10 +18,14 @@ use std::collections::BTreeMap;
 #[derive(Debug, Clone, Serialize, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ChoiceRule {
+    #[serde(alias = "rule_version")]
     pub(super) version: u32,
     pub(super) question_identity: String,
     pub(super) backend: BackendName,
     pub(super) model: String,
+    /// Stable, non-secret service identity (adapter path, normalized address digest, model).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) service_identity: Option<ServiceIdentity>,
     /// The form question whose options the rule chooses among.
     pub(super) main_question: String,
     pub(super) strength: f64,
@@ -141,18 +146,30 @@ impl ChoiceRule {
     /// question's: the main question's options and every other question,
     /// each a decide question.
     fn checked(self) -> Result<Self, Error> {
+        if self.version < RULE_VERSION {
+            return Err(invalid(
+                "choice rule version 1 is no longer supported; refit this rule",
+            ));
+        }
+        if self.version != RULE_VERSION {
+            return Err(invalid("incompatible side-question rule"));
+        }
+        validate_service_identity(self.service_identity.as_ref(), &self.model, "choice rule")?;
         let options = self.choices.keys().collect::<Vec<_>>();
         let sides = self.sides();
         let Question::Annotate(form) = &self.question else {
             return Err(invalid("incompatible side-question rule"));
         };
         let main = match form.questions().get(&self.main_question) {
-            Some(AnnotatableQuestion::Choose(main)) => main
-                .inner
-                .options
-                .iter()
-                .map(|option| option.label())
-                .collect::<std::collections::BTreeSet<_>>(),
+            Some(AnnotatableQuestion::Choose(main)) => {
+                let Some(options) = main.inner.static_options() else {
+                    return Err(invalid("incompatible side-question rule"));
+                };
+                options
+                    .iter()
+                    .map(|option| option.label())
+                    .collect::<std::collections::BTreeSet<_>>()
+            }
             _ => return Err(invalid("incompatible side-question rule")),
         };
         let others = form
@@ -160,8 +177,7 @@ impl ChoiceRule {
             .iter()
             .filter(|(name, _)| **name != self.main_question)
             .collect::<Vec<_>>();
-        if self.version != RULE_VERSION
-            || options.len() < 2
+        if options.len() < 2
             || !main
                 .iter()
                 .copied()
@@ -186,7 +202,7 @@ impl ChoiceRule {
             question: self.question.applied(),
             ..self.clone()
         };
-        contract_driver::hash_identity(&("thinkthen.choice-rule/1", rule))
+        contract_driver::hash_identity(&("thinkthen.choice-rule/2", rule))
     }
 
     fn choose(&self, row: AnyRow) -> Result<Row<Choose>, Error> {
@@ -267,17 +283,63 @@ impl Rule {
     }
 
     /// The request that asks the rule's questions together on `engine`'s route.
-    pub(crate) fn request(&self, engine: &Engine) -> Result<Request, Error> {
+    pub(crate) fn request(
+        &self,
+        engine: &Engine,
+        allow_model_mismatch: bool,
+    ) -> Result<Request, Error> {
         match self {
-            Self::YesNo(rule) => rule.request(engine),
-            Self::Choice(rule) => Fitted {
-                question: Some(&rule.question),
-                question_identity: &rule.question_identity,
-                backend: rule.backend,
-                model: &rule.model,
-                name: rule.name.as_deref(),
+            Self::YesNo(rule) => rule.request(engine, allow_model_mismatch),
+            Self::Choice(rule) => {
+                let service_identity = validate_service_identity(
+                    rule.service_identity.as_ref(),
+                    &rule.model,
+                    "choice rule",
+                )?;
+                Fitted {
+                    question: Some(&rule.question),
+                    question_identity: &rule.question_identity,
+                    service_identity,
+                    name: rule.name.as_deref(),
+                }
+                .request(engine, allow_model_mismatch)
             }
-            .request(engine),
+        }
+    }
+
+    /// The function this rule answers like (`decide` or `choose`).
+    #[must_use]
+    pub(crate) const fn function(&self) -> FunctionName {
+        match self {
+            Self::YesNo(_) => FunctionName::Decide,
+            Self::Choice(_) => FunctionName::Choose,
+        }
+    }
+
+    /// Declared static choice names when this rule answers like `choose`.
+    #[must_use]
+    pub(crate) fn choice_options(&self) -> Option<Vec<&str>> {
+        match self {
+            Self::YesNo(_) => None,
+            Self::Choice(rule) => Some(rule.choices.keys().map(String::as_str).collect()),
+        }
+    }
+
+    /// The underlying annotate question this rule asks, if carried by the rule.
+    #[must_use]
+    pub(crate) fn question(&self) -> Option<&Question> {
+        match self {
+            Self::YesNo(rule) => rule.question.as_ref(),
+            Self::Choice(rule) => Some(&rule.question),
+        }
+    }
+
+    /// The stable service identity this rule is verified against.
+    #[must_use]
+    pub(crate) fn service_identity(&self) -> Option<&ServiceIdentity> {
+        match self {
+            Self::YesNo(rule) => rule.service_identity.as_ref(),
+            Self::Choice(rule) => rule.service_identity.as_ref(),
         }
     }
 

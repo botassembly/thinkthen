@@ -26,6 +26,7 @@ using namespace duckdb_yyjson;
 using ClientOwner = std::shared_ptr<thinkthen_client>;
 using CallOwner = std::unique_ptr<thinkthen_sql_call, decltype(&thinkthen_sql_call_free)>;
 using QuestionOwner = std::shared_ptr<thinkthen_question>;
+using RoutineOwner = std::shared_ptr<thinkthen_sql_routine>;
 using Document = std::unique_ptr<yyjson_doc, decltype(&yyjson_doc_free)>;
 struct BufferOwner {
     thinkthen_buffer value{};
@@ -230,25 +231,38 @@ Value Finished(ClientContext &context, const thinkthen_row &row, uint32_t column
     default: throw InvalidInputException("usage.abi: unknown SQL value kind");
     }
 }
+// Unified live retained byte budget matching core (128 MiB); chunks spill to DuckDB's
+// buffer-managed ColumnDataCollection whenever a rank/routine-with-rank runs or live heap
+// retained chunks would exceed this budget.
+constexpr uint64_t RETAINED_BYTE_BUDGET = 128ULL * 1024ULL * 1024ULL;
 struct PipelineCount { idx_t value = 1; };
 struct Binding : FunctionData {
     string function, identity, name;
     uint32_t id = 0;
-    bool json, has_name = false, raise_if_failed = false;
-    idx_t record;
+    bool json = false, has_name = false, raise_if_failed = false, spills_retained = false;
+    bool is_run = false, encode_record = false;
+    idx_t record = DConstants::INVALID_INDEX;
+    idx_t choices_col = DConstants::INVALID_INDEX;
     std::shared_ptr<PipelineCount> pipelines = std::make_shared<PipelineCount>();
     vector<LogicalType> types;
     QuestionOwner question;
+    RoutineOwner routine;
+    Value distinct;
+    int64_t max_asks = 0;
     unique_ptr<FunctionData> Copy() const override { return make_uniq<Binding>(*this); }
     bool Equals(const FunctionData &other) const override {
         auto &value = other.Cast<Binding>();
-        return identity == value.identity && json == value.json && record == value.record && types == value.types;
+        return identity == value.identity && json == value.json && record == value.record &&
+            choices_col == value.choices_col && is_run == value.is_run &&
+            encode_record == value.encode_record && routine.get() == value.routine.get() &&
+            max_asks == value.max_asks && spills_retained == value.spills_retained && types == value.types;
     }
 };
 struct RetainedChunk {
     DataChunk source;
     unique_ptr<ColumnDataCollection> spilled;
     idx_t remaining = 0;
+    uint64_t bytes = 0;
 };
 struct LocalInvocation : LocalTableFunctionState {
     bool finalized = false, submitted = false;
@@ -260,6 +274,7 @@ struct Invocation : GlobalTableFunctionState {
     bool ended = false;
     uint64_t position = 0;
     std::map<uint64_t, RetainedChunk> retained;
+    uint64_t retained_bytes = 0;
     ColumnDataScanState ranked_scan;
     DataChunk ranked_chunk;
     uint64_t ranked_chunk_end = 0;
@@ -280,8 +295,19 @@ unique_ptr<GlobalTableFunctionState> Init(ClientContext &context, TableFunctionI
     state->remaining_pipelines = bind.pipelines->value;
     thinkthen_sql_call *call = nullptr;
     ErrorOwner error;
-    thinkthen_text name{Bytes(bind.name), bind.name.size()};
-    Checked(thinkthen_sql_call_open_question(client.get(), bind.question.get(), bind.has_name ? &name : nullptr, &call, &error.value), error);
+    if (bind.is_run) {
+        std::deque<string> held;
+        thinkthen_sql_cell distinct_cell{};
+        const thinkthen_sql_cell *distinct_ptr = nullptr;
+        if (!bind.distinct.IsNull()) {
+            distinct_cell = Cell(bind.distinct, held);
+            distinct_ptr = &distinct_cell;
+        }
+        Checked(thinkthen_sql_call_open_routine(client.get(), bind.routine.get(), distinct_ptr, bind.max_asks, &call, &error.value), error);
+    } else {
+        thinkthen_text name{Bytes(bind.name), bind.name.size()};
+        Checked(thinkthen_sql_call_open_question(client.get(), bind.question.get(), bind.has_name ? &name : nullptr, &call, &error.value), error);
+    }
     state->call.reset(call);
     Checked(thinkthen_sql_call_set_raise_if_failed(call, bind.raise_if_failed, &error.value), error);
     return state;
@@ -295,6 +321,10 @@ const uint32_t COLUMNS[] = {THINKTHEN_SQL_COLUMN_POSITION, THINKTHEN_SQL_COLUMN_
     THINKTHEN_SQL_COLUMN_PROBABILITY, THINKTHEN_SQL_COLUMN_STATUS, THINKTHEN_SQL_COLUMN_ERROR_CODE,
     THINKTHEN_SQL_COLUMN_ERROR_MESSAGE, THINKTHEN_SQL_COLUMN_ERROR_HTTP_STATUS, THINKTHEN_SQL_COLUMN_SOURCE,
     THINKTHEN_SQL_COLUMN_DETAIL};
+const uint32_t COLUMNS_RUN[] = {THINKTHEN_SQL_COLUMN_POSITION, THINKTHEN_SQL_COLUMN_ID_JSON, THINKTHEN_SQL_COLUMN_ANSWER,
+    THINKTHEN_SQL_COLUMN_PROBABILITY, THINKTHEN_SQL_COLUMN_STATUS, THINKTHEN_SQL_COLUMN_ERROR_CODE,
+    THINKTHEN_SQL_COLUMN_ERROR_MESSAGE, THINKTHEN_SQL_COLUMN_ERROR_HTTP_STATUS, THINKTHEN_SQL_COLUMN_SOURCE,
+    THINKTHEN_SQL_COLUMN_DETAIL, THINKTHEN_SQL_COLUMN_RULE};
 void Emit(ClientContext &context, DataChunk &output, const thinkthen_row &row, Invocation &state, const Binding &bind) {
     auto original = state.retained.lower_bound(row.position);
     if (original == state.retained.end()) throw InvalidInputException("usage.abi: unknown row position");
@@ -324,7 +354,11 @@ void Emit(ClientContext &context, DataChunk &output, const thinkthen_row &row, I
     }
     idx_t col = 0;
     for (; col < source->ColumnCount(); ++col) output.data[col].Append(source->GetValue(col, offset));
-    for (auto column : COLUMNS) { output.data[col].Append(Finished(context, row, column, bind.types[col])); ++col; }
+    if (bind.is_run) {
+        for (auto column : COLUMNS_RUN) { output.data[col].Append(Finished(context, row, column, bind.types[col])); ++col; }
+    } else {
+        for (auto column : COLUMNS) { output.data[col].Append(Finished(context, row, column, bind.types[col])); ++col; }
+    }
     if (--retained.remaining == 0) {
         // Let go of the scan over this chunk's spill before the spill itself.
         if (state.ranked_chunk_end == original->first) {
@@ -332,6 +366,7 @@ void Emit(ClientContext &context, DataChunk &output, const thinkthen_row &row, I
             state.ranked_scan = ColumnDataScanState{};
             state.ranked_chunk_end = 0;
         }
+        state.retained_bytes -= retained.bytes;
         state.retained.erase(original);
     }
 }
@@ -340,7 +375,39 @@ void Emit(ClientContext &context, DataChunk &output, const thinkthen_row &row, I
 // chunks goes when its last row has been returned.
 void Settle(Invocation &state) {
     auto settled = thinkthen_sql_call_settled(state.call.get());
-    while (!state.retained.empty() && state.retained.begin()->first <= settled) state.retained.erase(state.retained.begin());
+    while (!state.retained.empty() && state.retained.begin()->first <= settled) {
+        auto first = state.retained.begin();
+        if (state.ranked_chunk_end == first->first) {
+            state.ranked_chunk.Reset();
+            state.ranked_scan = ColumnDataScanState{};
+            state.ranked_chunk_end = 0;
+        }
+        state.retained_bytes -= first->second.bytes;
+        state.retained.erase(first);
+    }
+}
+uint64_t ChunkBytes(DataChunk &input) {
+    uint64_t total = static_cast<uint64_t>(input.size()) * static_cast<uint64_t>(input.ColumnCount()) * 32ULL;
+    for (idx_t col = 0; col < input.ColumnCount(); ++col) {
+        auto type = input.data[col].GetType();
+        if (type.id() == LogicalTypeId::VARCHAR || type == LogicalType::JSON()) {
+            for (idx_t row = 0; row < input.size(); ++row) {
+                auto val = input.GetValue(col, row);
+                if (!val.IsNull()) total += val.GetValue<string>().size();
+            }
+        } else if (type.id() == LogicalTypeId::LIST || type.id() == LogicalTypeId::MAP || type.id() == LogicalTypeId::STRUCT) {
+            for (idx_t row = 0; row < input.size(); ++row) {
+                auto val = input.GetValue(col, row);
+                if (!val.IsNull()) total += Encode(val).size();
+            }
+        }
+    }
+    return total;
+}
+void SpillChunk(ClientContext &context, Invocation &state, RetainedChunk &retained, DataChunk &chunk) {
+    retained.spilled = make_uniq<ColumnDataCollection>(context, chunk.GetTypes());
+    if (!state.ranked_chunk.ColumnCount()) retained.spilled->InitializeScanChunk(state.ranked_chunk);
+    retained.spilled->Append(chunk);
 }
 void Submit(ClientContext &context, Invocation &state, const Binding &bind, DataChunk &input) {
     vector<string> values;
@@ -350,15 +417,28 @@ void Submit(ClientContext &context, Invocation &state, const Binding &bind, Data
     state.position += input.size();
     // An empty chunk keeps nothing, and must not replace the chunk that ends at this position.
     if (input.size()) {
+        auto chunk_bytes = ChunkBytes(input);
         auto &retained = state.retained[state.position];
         retained.remaining = input.size();
-        if (bind.function == "rank") {
-            retained.spilled = make_uniq<ColumnDataCollection>(context, input.GetTypes());
-            if (!state.ranked_chunk.ColumnCount()) retained.spilled->InitializeScanChunk(state.ranked_chunk);
-            retained.spilled->Append(input);
+        if (bind.spills_retained || state.retained_bytes + chunk_bytes > RETAINED_BYTE_BUDGET) {
+            if (state.retained_bytes + chunk_bytes > RETAINED_BYTE_BUDGET) {
+                for (auto &entry : state.retained) {
+                    auto &held = entry.second;
+                    if (!held.spilled && held.source.size()) {
+                        SpillChunk(context, state, held, held.source);
+                        held.source.Destroy();
+                        state.retained_bytes -= held.bytes;
+                        held.bytes = 0;
+                    }
+                }
+            }
+            SpillChunk(context, state, retained, input);
+            retained.bytes = 0;
         } else {
             retained.source.Initialize(context, input.GetTypes(), input.size());
             input.Copy(retained.source);
+            retained.bytes = chunk_bytes;
+            state.retained_bytes += chunk_bytes;
         }
     }
 #ifdef THINKTHEN_TEST_BUILD
@@ -368,6 +448,28 @@ void Submit(ClientContext &context, Invocation &state, const Binding &bind, Data
         CheckInterrupt(context, state);
         auto value = input.GetValue(bind.record, i);
         if (value.IsNull()) { records.push_back({THINKTHEN_RECORD_MISSING, nullptr, 0}); continue; }
+        if (bind.choices_col != DConstants::INVALID_INDEX) {
+            auto ch = input.GetValue(bind.choices_col, i);
+            string encoded_choices;
+            if (ch.IsNull()) encoded_choices = "null";
+            else if (ch.type().id() == LogicalTypeId::LIST || ch.type().id() == LogicalTypeId::STRUCT || ch.type().id() == LogicalTypeId::MAP)
+                encoded_choices = Encode(ch);
+            else if (ch.type() == LogicalType::JSON())
+                encoded_choices = ch.GetValue<string>();
+            else if (ch.type().id() == LogicalTypeId::VARCHAR) {
+                auto raw = ch.GetValue<string>();
+                Document probe(yyjson_read(raw.data(), raw.size(), 0), yyjson_doc_free);
+                encoded_choices = probe ? raw : Quote(raw);
+            } else encoded_choices = Encode(ch);
+            values.push_back("{\"text\":" + Quote(value.GetValue<string>()) + ",\"candidates\":" + encoded_choices + "}");
+            records.push_back({static_cast<uint32_t>(THINKTHEN_RECORD_JSON), Bytes(values.back()), values.back().size()});
+            continue;
+        }
+        if (bind.encode_record) {
+            values.push_back(Encode(value));
+            records.push_back({static_cast<uint32_t>(THINKTHEN_RECORD_JSON), Bytes(values.back()), values.back().size()});
+            continue;
+        }
         values.push_back(value.GetValue<string>());
         records.push_back({static_cast<uint32_t>(bind.json ? THINKTHEN_RECORD_JSON : THINKTHEN_RECORD_TEXT),
                            Bytes(values.back()), values.back().size()});
@@ -524,10 +626,33 @@ QuestionOwner Admit(TableFunctionBindInput &input, const Binding &bind) {
     auto list = RequiredList(bind.function);
     bool wording = HasArgument(bind.function, "question");
     if (wording) arguments.push_back(Argument("question", input.inputs[1], held));
-    if (list) arguments.push_back(Argument(list, Argument(input, list, wording ? 2 : 1), held));
-    for (auto name : {"descriptions", "threshold", "low", "high", "field", "top", "yes_means", "no_means"}) {
-        auto value = Argument(input, name);
-        if (!value.IsNull()) arguments.push_back(Argument(name, value, held));
+    if (bind.function == "choose") {
+        auto choices = Argument(input, "choices", 2);
+        auto choices_field = Argument(input, "choices_field");
+        auto field = Argument(input, "field");
+        if (bind.choices_col != DConstants::INVALID_INDEX) {
+            if (!choices.IsNull() || !choices_field.IsNull() || !field.IsNull())
+                throw InvalidInputException("usage.argument: choices_column cannot be combined with choices, choices_field, or field");
+            arguments.push_back(Argument("field", Value("/text"), held));
+            arguments.push_back(Argument("choices_field", Value("/candidates"), held));
+        } else {
+            if (!choices.IsNull()) arguments.push_back(Argument("choices", choices, held));
+            if (!choices_field.IsNull()) arguments.push_back(Argument("choices_field", choices_field, held));
+            if (choices.IsNull() && choices_field.IsNull()) arguments.push_back(Argument("choices", Value(), held));
+            if (!field.IsNull()) arguments.push_back(Argument("field", field, held));
+        }
+        auto nota = Argument(input, "none_of_the_above");
+        if (!nota.IsNull()) arguments.push_back(Argument("none_of_the_above", nota, held));
+        for (auto name : {"descriptions", "threshold"}) {
+            auto value = Argument(input, name);
+            if (!value.IsNull()) arguments.push_back(Argument(name, value, held));
+        }
+    } else {
+        if (list) arguments.push_back(Argument(list, Argument(input, list, wording ? 2 : 1), held));
+        for (auto name : {"descriptions", "threshold", "low", "high", "field", "top", "yes_means", "no_means", "unit"}) {
+            auto value = Argument(input, name);
+            if (!value.IsNull()) arguments.push_back(Argument(name, value, held));
+        }
     }
     thinkthen_question *raw = nullptr;
     ErrorOwner error;
@@ -538,6 +663,122 @@ Document Parse(const string &text) {
     Document doc(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
     if (!doc) throw InvalidInputException("usage.question: questions must be JSON");
     return doc;
+}
+LogicalType StepAnnotationType(yyjson_val *steps, bool bare) {
+    child_list_t<LogicalType> fields;
+    size_t index, size; yyjson_val *key, *child;
+    yyjson_obj_foreach(steps, index, size, key, child) {
+        auto function = yyjson_get_str(child);
+        if (!function) throw InvalidInputException("usage.question: missing step function");
+        fields.emplace_back(yyjson_get_str(key), bare ? AnswerType(function) : LogicalType::STRUCT({
+            {"function", LogicalTypeId::VARCHAR}, {"status", StatusType()},
+            {"answer", AnswerType(function)}, {"probability", LogicalTypeId::DOUBLE},
+            {"error", LogicalType::STRUCT({{"code", CodeType()}, {"message", LogicalTypeId::VARCHAR}, {"http_status", LogicalTypeId::BIGINT}})},
+            {"detail", DetailType(function)}}));
+    }
+    return LogicalType::STRUCT(std::move(fields));
+}
+string RoutineFunctionName(const string &answer_type) {
+    if (answer_type == "boolean") return "decide";
+    if (answer_type == "string") return "choose";
+    if (answer_type == "labels") return "tag";
+    if (answer_type == "number") return "score";
+    if (answer_type == "position") return "rank";
+    if (answer_type == "span") return "find";
+    if (answer_type == "names") return "recognize";
+    if (answer_type == "relations") return "relate";
+    throw InvalidInputException("usage.abi: unknown routine answer type %s", answer_type);
+}
+unique_ptr<LogicalOperator> BindRun(ClientContext &, TableFunctionBindInput &input, TableIndex index, vector<Identifier> &names) {
+    auto bind = make_uniq<Binding>();
+    bind->function = "run";
+    bind->is_run = true;
+    if (input.inputs.size() < 2 || input.inputs[1].IsNull() || input.inputs[1].type().id() != LogicalTypeId::VARCHAR)
+        throw InvalidInputException("usage.argument: thinkthen_run requires a string literal routine_id");
+    auto routine_id = input.inputs[1].GetValue<string>();
+    thinkthen_sql_routine *raw_routine = nullptr;
+    ErrorOwner error;
+    Checked(thinkthen_sql_routine_open(nullptr, 0, Bytes(routine_id), routine_id.size(), &raw_routine, &error.value), error);
+    bind->routine = RoutineOwner(raw_routine, thinkthen_sql_routine_free);
+    BufferOwner desc_buf;
+    Checked(thinkthen_sql_routine_describe(bind->routine.get(), &desc_buf.value, &error.value), error);
+    auto desc_text = Text(desc_buf.value);
+    Document desc_doc(yyjson_read(desc_text.data(), desc_text.size(), 0), yyjson_doc_free);
+    if (!desc_doc) throw InvalidInputException("usage.abi: invalid routine description JSON");
+    auto root = yyjson_doc_get_root(desc_doc.get());
+    auto answer_type_val = yyjson_obj_get(root, "answer_type");
+    auto card_val = yyjson_obj_get(root, "row_cardinality");
+    auto scalar_val = yyjson_obj_get(root, "scalar_text");
+    auto steps_val = yyjson_obj_get(root, "step_functions");
+    string answer_type = answer_type_val && yyjson_is_str(answer_type_val) ? yyjson_get_str(answer_type_val) : "";
+    string cardinality = card_val && yyjson_is_str(card_val) ? yyjson_get_str(card_val) : "preserve";
+    bool scalar_text = scalar_val && yyjson_is_true(scalar_val);
+    bind->spills_retained = (cardinality == "rank" || answer_type == "position");
+
+    auto record = Argument(input, "record");
+    TextArgument("record", record);
+    auto record_name = record.IsNull() ? "record" : record.GetValue<string>();
+    for (idx_t i = 0; i < input.input_table_names.size(); ++i) {
+        if (input.input_table_names[i] == Identifier(record_name)) bind->record = i;
+    }
+    if (bind->record == DConstants::INVALID_INDEX)
+        throw InvalidInputException("usage.sql-selection: record column %s was not found; select a VARCHAR, JSON or STRUCT column with record := 'column_name'", record_name);
+    auto rec_type = input.input_table_types[bind->record];
+    if (rec_type.id() == LogicalTypeId::STRUCT) {
+        bind->encode_record = true;
+        bind->json = true;
+    } else if (rec_type == LogicalType::JSON()) {
+        bind->json = true;
+    } else if (rec_type.id() == LogicalTypeId::VARCHAR) {
+        bind->json = !scalar_text;
+    } else {
+        throw InvalidInputException("usage.sql-selection: record column %s expects VARCHAR, JSON or STRUCT, received %s", record_name, rec_type.ToString());
+    }
+
+    bind->distinct = Argument(input, "distinct_mode");
+    auto max_asks = Argument(input, "max_asks_per_record");
+    if (!max_asks.IsNull()) {
+        if (max_asks.type().id() != LogicalTypeId::INTEGER && max_asks.type().id() != LogicalTypeId::BIGINT &&
+            max_asks.type().id() != LogicalTypeId::UINTEGER && max_asks.type().id() != LogicalTypeId::UBIGINT)
+            throw InvalidInputException("usage.argument: max_asks_per_record expects an integer, received %s", max_asks.type().ToString());
+        bind->max_asks = max_asks.GetValue<int64_t>();
+        if (bind->max_asks <= 0)
+            throw InvalidInputException("usage.argument: max_asks_per_record must be a positive integer");
+    }
+    auto raise = Argument(input, "raise_if_failed");
+    if (!raise.IsNull()) {
+        if (raise.type().id() != LogicalTypeId::BOOLEAN)
+            throw InvalidInputException("usage.option: raise_if_failed expects BOOLEAN, received %s", raise.type().ToString());
+        bind->raise_if_failed = raise.GetValue<bool>();
+    }
+
+    LogicalType answer, detail;
+    if (answer_type == "annotate" && steps_val && yyjson_is_obj(steps_val)) {
+        answer = StepAnnotationType(steps_val, true);
+        detail = StepAnnotationType(steps_val, false);
+    } else if (answer_type == "annotate") {
+        answer = LogicalType::JSON();
+        detail = LogicalType::JSON();
+    } else {
+        auto fn_name = RoutineFunctionName(answer_type);
+        answer = AnswerType(fn_name);
+        detail = DetailType(fn_name);
+    }
+    names = {"position", "id", "answer", "probability", "status", "error_code", "error_message", "error_http_status", "source", "detail", "rule"};
+    vector<LogicalType> types{LogicalTypeId::BIGINT, LogicalType::JSON(), answer, LogicalTypeId::DOUBLE, StatusType(), CodeType(), LogicalTypeId::VARCHAR, LogicalTypeId::BIGINT, SourceType(), detail, RuleType()};
+    case_insensitive_set_t reserved;
+    for (auto &col_name : names) reserved.insert(col_name.GetIdentifierName());
+    for (auto &col_name : input.input_table_names) if (!reserved.insert(col_name.GetIdentifierName()).second) throw InvalidInputException("usage.sql-selection: duplicate or reserved input column %s; alias it, for example id AS item_id", col_name);
+    names.insert(names.begin(), input.input_table_names.begin(), input.input_table_names.end());
+    types.insert(types.begin(), input.input_table_types.begin(), input.input_table_types.end());
+    bind->types = types;
+    bind->identity = "run:" + routine_id + desc_text;
+    for (auto &value : input.named_parameters) bind->identity += value.first.GetIdentifierName() + Encode(value.second);
+    auto fn = input.table_function; fn.bind_operator = nullptr;
+    auto get = make_uniq<LogicalGet>(index, std::move(fn), std::move(bind), types, names);
+    get->input_table_types = input.input_table_types; get->input_table_names = input.input_table_names;
+    for (idx_t i = 0; i < types.size(); ++i) get->AddColumnId(i);
+    return make_uniq<LogicalSequential>(std::move(get));
 }
 // Annotate's columns have a field for each of its questions, typed by that question's function.
 LogicalType AnnotationType(yyjson_val *questions, bool bare) {
@@ -557,6 +798,8 @@ LogicalType AnnotationType(yyjson_val *questions, bool bare) {
 unique_ptr<LogicalOperator> Bind(ClientContext &, TableFunctionBindInput &input, TableIndex index, vector<Identifier> &names) {
     auto bind = make_uniq<Binding>();
     bind->function = input.table_function.GetName().GetIdentifierName().substr(10);
+    // Spill retained input chunks for rank and any future routine containing rank.
+    bind->spills_retained = (bind->function == "rank");
     for (auto id : FunctionIds) if (bind->function == FunctionName(id)) bind->id = id;
     bind->record = DConstants::INVALID_INDEX;
     auto record = Argument(input, "record");
@@ -570,6 +813,19 @@ unique_ptr<LogicalOperator> Bind(ClientContext &, TableFunctionBindInput &input,
     if (input.input_table_types[bind->record].id() != LogicalTypeId::VARCHAR)
         throw InvalidInputException("usage.sql-selection: record column %s expects VARCHAR or JSON, received %s", record_name, input.input_table_types[bind->record].ToString());
     bind->json = input.input_table_types[bind->record] == LogicalType::JSON();
+    if (bind->function == "choose") {
+        auto choices_col = Argument(input, "choices_column");
+        if (!choices_col.IsNull()) {
+            TextArgument("choices_column", choices_col);
+            auto col_name = choices_col.GetValue<string>();
+            for (idx_t i = 0; i < input.input_table_names.size(); ++i) {
+                if (input.input_table_names[i] == Identifier(col_name)) bind->choices_col = i;
+            }
+            if (bind->choices_col == DConstants::INVALID_INDEX)
+                throw InvalidInputException("usage.sql-selection: choices_column %s was not found", col_name);
+            bind->json = true;
+        }
+    }
     bind->question = Admit(input, *bind);
     auto name = Argument(input, "name");
     TextArgument("name", name);
@@ -627,8 +883,9 @@ void Load(ExtensionLoader &loader) {
         auto keyword = [&](const char *name) { fn.GetSignature().AddKeywordOnly(Identifier(name), LogicalType::ANY, Value()); };
         if (list) keyword(list);
         for (auto name : {"name", "record", "field"}) keyword(name);
-        for (auto name : {"threshold", "low", "high", "top", "yes_means", "no_means"})
+        for (auto name : {"threshold", "low", "high", "top", "yes_means", "no_means", "choices_field", "none_of_the_above", "unit"})
             if (HasArgument(function, name)) keyword(name);
+        if (function == "choose") keyword("choices_column");
         // A function whose answers have names takes a description for each.
         for (auto named : {"choices", "labels", "levels"})
             if (HasArgument(function, named)) keyword("descriptions");
@@ -651,6 +908,24 @@ void Load(ExtensionLoader &loader) {
     help.examples.push_back("SELECT result FROM thinkthen_call('{\"operation\": \"describe\"}')");
     call.descriptions.push_back(std::move(help));
     loader.RegisterFunction(std::move(call));
+    TableFunction run_fn(Identifier("thinkthen_run"), {LogicalTypeId::TABLE, LogicalTypeId::VARCHAR}, nullptr);
+    run_fn.GetSignature().AddKeywordOnly(Identifier("record"), LogicalType::ANY, Value());
+    run_fn.GetSignature().AddKeywordOnly(Identifier("distinct_mode"), LogicalType::ANY, Value());
+    run_fn.GetSignature().AddKeywordOnly(Identifier("max_asks_per_record"), LogicalType::ANY, Value());
+    run_fn.GetSignature().AddKeywordOnly(Identifier("raise_if_failed"), LogicalType::ANY, Value());
+    run_fn.bind_operator = BindRun;
+    run_fn.init_global = Init;
+    run_fn.init_local = [](ExecutionContext &, TableFunctionInitInput &, GlobalTableFunctionState *) -> unique_ptr<LocalTableFunctionState> {
+        return make_uniq<LocalInvocation>();
+    };
+    run_fn.in_out_function = Run;
+    run_fn.in_out_function_final = Final;
+    CreateTableFunctionInfo run_info(std::move(run_fn));
+    FunctionDescription run_help;
+    run_help.description = "Run a lock-verified Tier 1 routine from THINKTHEN_SQL_ROUTINES with native typed output columns.";
+    run_help.examples.push_back("SELECT item_id, answer, status FROM thinkthen_run((SELECT id AS item_id, body AS record FROM notes), 'std:dq/phi-leak', distinct_mode := true)");
+    run_info.descriptions.push_back(std::move(run_help));
+    loader.RegisterFunction(std::move(run_info));
 #ifdef THINKTHEN_TEST_BUILD
     loader.RegisterFunction(ScalarFunction(Identifier("thinkthen_test_held_chunks"), vector<LogicalType>(), LogicalType::BIGINT, HeldPeak));
 #endif

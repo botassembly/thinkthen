@@ -51,8 +51,9 @@ impl Function for Tag {
     fn try_asks_record(
         &self,
         record: &crate::core::AdmittedRecord,
-        _limits: crate::core::Limits,
+        limits: crate::core::Limits,
     ) -> Result<Vec<Ask>, Error> {
+        limits.check_asks(0, self.labels.len())?;
         Ok(self
             .labels
             .iter()

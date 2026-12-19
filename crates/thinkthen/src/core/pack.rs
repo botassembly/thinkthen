@@ -111,6 +111,7 @@ impl<F: Function> Packer<F> {
         let mut once = false;
         let entry = record.as_ref().map_err(Clone::clone).and_then(|record| {
             let asks = asks(record)?;
+            self.limits.check_asks(history.len(), asks.len())?;
             let asks = match self.text_once(record, &asks) {
                 Some(single) => {
                     once = true;
@@ -182,6 +183,9 @@ impl<F: Function> Packer<F> {
     }
     pub(crate) fn flush(&mut self) -> Option<Chunk<F>> {
         (!self.open.entries.is_empty()).then(|| self.take())
+    }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.open.entries.is_empty()
     }
     pub(crate) fn flush_full(&mut self) -> Option<Chunk<F>> {
         (self.open.entries.len() == self.batch.get()).then(|| self.take())

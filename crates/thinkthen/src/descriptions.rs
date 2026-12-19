@@ -61,8 +61,31 @@ macro_rules! descriptions {
         }
     )+};
 }
+impl Choose {
+    /// Describe the choices by name, as `[("name", "description")]` or a map.
+    /// # Errors
+    /// Returns the shared question admission error when a name is not one of
+    /// the choices or when the question uses dynamic `choices_field`.
+    pub fn descriptions<N: Into<String>, D: Into<String>>(
+        mut self,
+        descriptions: impl IntoIterator<Item = (N, D)>,
+    ) -> Result<Self, Error> {
+        let Some(options) = self.inner.static_options_mut() else {
+            return Err(Error::from_contract(
+                Code::UsageQuestion,
+                crate::core::diagnostic::requirement(
+                    "descriptions",
+                    "static choices",
+                    "choose with choices_field",
+                ),
+            ));
+        };
+        let unmatched = describe(options, descriptions);
+        admitted(self, unmatched)
+    }
+}
+
 descriptions!(
-    Choose.inner.options => "the choices",
     Tag.inner.labels => "the labels",
     Score.inner.levels => "the levels",
     Rank.inner.levels => "the levels",

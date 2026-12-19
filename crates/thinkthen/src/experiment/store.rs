@@ -12,7 +12,7 @@ use super::{in_file, invalid, spent};
 use crate::analysis::{Manifest, decode_row, id_key};
 use crate::files::new_output::{NewOutput, file_error, replace};
 use crate::questions::Annotate;
-use crate::results::{AnnotationEntry, Annotations, Outcome, Row, Source};
+use crate::results::{AnnotationEntry, Annotations, Outcome, Row, ServiceIdentity, Source};
 use crate::{AnyRow, BackendName, Cancel, Engine, Error, OffsetUnit, Question, Request, Status};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -26,6 +26,7 @@ const ROUNDS: &str = "rounds";
 pub(super) struct Saved {
     pub(super) backend: BackendName,
     pub(super) model: String,
+    pub(super) service_identity: Option<ServiceIdentity>,
     known: Known,
     work: PathBuf,
     stem: String,
@@ -149,21 +150,36 @@ impl Saved {
         }
         // Offline, the latest answers that say where they came from choose
         // the service; answers that do not are never reused.
-        let (backend, model, service) = match engine {
+        let (backend, model, service, service_identity) = match engine {
             Some(engine) => {
                 let source = crate::contract_driver::source(engine, question, None)?;
                 let service = Service::of(engine)?;
-                (source.backend(), source.model().to_owned(), Some(service))
+                (
+                    source.backend(),
+                    source.model().to_owned(),
+                    Some(service),
+                    source.service_identity().cloned(),
+                )
             }
             None => sources
                 .iter()
                 .find_map(|(manifest, _, _, asked)| {
                     let service = asked.as_ref()?.service.clone();
-                    Some((manifest.backend, manifest.model.clone(), Some(service)))
+                    Some((
+                        manifest.backend,
+                        manifest.model.clone(),
+                        Some(service),
+                        manifest.service_identity.clone(),
+                    ))
                 })
                 .or_else(|| {
                     let (manifest, _, _, _) = sources.first()?;
-                    Some((manifest.backend, manifest.model.clone(), None))
+                    Some((
+                        manifest.backend,
+                        manifest.model.clone(),
+                        None,
+                        manifest.service_identity.clone(),
+                    ))
                 })
                 .ok_or_else(|| {
                     super::online("an offline experiment needs saved answers to the same questions")
@@ -247,6 +263,7 @@ impl Saved {
         Ok(Self {
             backend,
             model,
+            service_identity,
             known,
             work: work.to_owned(),
             stem: stem.to_owned(),
@@ -269,6 +286,9 @@ impl Saved {
             question_identity: manifest.question_identity.clone(),
             backend: self.backend,
             model: self.model.clone(),
+            service_identity: self.service_identity.clone(),
+            routine_id: None,
+            routine_hash: None,
         };
         let mut rows = Vec::new();
         // Records to ask, grouped by the form questions each lacks.

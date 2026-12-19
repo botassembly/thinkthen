@@ -16,13 +16,18 @@ int replay_open(Cursor *cursor) {
     if(result==SQLITE_OK) result=sqlite3_exec(cursor->replay,
         "PRAGMA cache_size=-32; PRAGMA journal_mode=OFF;"
         "CREATE TABLE rows(position,id,record,answer,probability,status,error_code,error_message,"
-        "error_http_status,source,detail,answer_json);"
+        "error_http_status,source,detail,rule,answer_json);"
         "CREATE TABLE inputs(position INTEGER PRIMARY KEY,id,record)",NULL,NULL,NULL);
     /* A row's id is the source's own id column when the query names one, else the host's. */
     if(result==SQLITE_OK) result=sqlite3_prepare_v2(cursor->replay,
-        "INSERT INTO rows SELECT ?1,CASE WHEN ?12 THEN id ELSE ?2 END,record,?3,?4,?5,?6,?7,?8,?9,?10,?11 "
+        "INSERT INTO rows SELECT ?1,CASE WHEN ?13 THEN id ELSE ?2 END,record,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12 "
         "FROM inputs WHERE position=?1 RETURNING *",-1,&cursor->save,NULL);
     if(result==SQLITE_OK) result=sqlite3_prepare_v2(cursor->replay,"INSERT INTO inputs VALUES(?,?,?)",-1,&cursor->input_save,NULL);
+    if(result==SQLITE_OK) result=sqlite3_prepare_v2(cursor->replay,
+        "SELECT CASE WHEN typeof(?2)='text' AND json_valid(?2) "
+        "THEN json_object('text',?1,'candidates',json(?2)) "
+        "ELSE json_object('text',?1,'candidates',?2) END",
+        -1,&cursor->pack_json,NULL);
     return result==SQLITE_OK ? result : cursor_error(cursor,result,"cannot open result spool");
 }
 /* Retain exact native values, including invalid input storage classes and rank order. */
@@ -58,8 +63,16 @@ int replay_save(Cursor *cursor,const thinkthen_row *row) {
         if(column==THINKTHEN_SQL_COLUMN_ANSWER)json=cell.kind==THINKTHEN_SQL_JSON;
         result=bind_cell(cursor->save,(int)column+1,&cell);
     }
-    if(result==SQLITE_OK)result=sqlite3_bind_int(cursor->save,11,json);
-    if(result==SQLITE_OK)result=sqlite3_bind_int(cursor->save,12,cursor->id_column>=0);
+    if(result==SQLITE_OK) {
+        thinkthen_sql_cell rule_cell;thinkthen_error error=THINKTHEN_ERROR_INIT;
+        if(thinkthen_sql_row_cell(row,THINKTHEN_SQL_COLUMN_RULE,&rule_cell,&error)!=THINKTHEN_OK) {
+            char *message=NULL;int code=engine_error(&error,&message);
+            code=cursor_error(cursor,code,message?message:"out of memory");sqlite3_free(message);return code;
+        }
+        result=bind_cell(cursor->save,11,&rule_cell);
+    }
+    if(result==SQLITE_OK)result=sqlite3_bind_int(cursor->save,12,json);
+    if(result==SQLITE_OK)result=sqlite3_bind_int(cursor->save,13,cursor->id_column>=0);
     if(result==SQLITE_OK)result=sqlite3_step(cursor->save);
     if(result!=SQLITE_ROW)return cursor_error(cursor,result==SQLITE_OK||result==SQLITE_DONE?SQLITE_ERROR:result,"cannot save result spool");
     cursor->shown=cursor->save;

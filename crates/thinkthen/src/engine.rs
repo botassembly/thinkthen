@@ -22,12 +22,18 @@ mod limits;
 mod threads;
 #[cfg(test)]
 mod threads_tests;
-pub(crate) use contract::RecordEvent;
+pub(crate) use contract::{DistinctRecord, RecordEvent};
 use limits::{REORDER_WINDOW, WORKERS};
 
 enum BatchStage {
     First,
     Later,
+}
+
+#[derive(Clone, Copy)]
+enum FirstBatch4xx {
+    FailCall,
+    RecordError,
 }
 
 enum Split {
@@ -51,6 +57,12 @@ pub struct Engine {
     /// Whether calls may ask only this engine's backend, as a client a host
     /// opened for other people's requests may.
     pub(crate) own_backend_only: bool,
+    /// Whether governed per-record ask caps apply by default (SQL hosts, serving mode, routines).
+    pub(crate) governed: bool,
+    /// Whether an all-refused first batch with a 4xx ends the call or stays per-record.
+    first_batch_4xx: FirstBatch4xx,
+    /// Live key and retained-byte limits for stateless deduplication.
+    pub(crate) distinct_limits: crate::core::DistinctLimits,
     /// The key source this client's settings were resolved with, so a route
     /// to another configured backend reads that backend's key from it too.
     pub(crate) variables: Variables,
@@ -85,6 +97,16 @@ impl Engine {
         }
     }
 
+    /// This client for one SQL call, carrying a fresh per-call request limit so a second
+    /// SQL statement on the same connection starts with a full allowance.
+    #[cfg(feature = "layer")]
+    pub(crate) fn with_fresh_request_limit(&self, limit: Option<u64>) -> Self {
+        Self {
+            account: self.account.for_call_limit(limit),
+            ..self.clone()
+        }
+    }
+
     /// Wait for the thread of every call of this client's that was dropped while it still
     /// ran, as [`OperationCall::count_for`](crate::OperationCall::count_for) says. Freeing a
     /// client calls this, so no such thread outlives it.
@@ -107,6 +129,10 @@ impl Engine {
     pub(crate) const fn batch_setting(&self) -> Batch {
         self.batch
     }
+    /// The retry policy, for engines that should send the same way.
+    pub(crate) fn retry_setting(&self) -> crate::Retry {
+        self.policy.into()
+    }
     /// The locally configured price for this backend, in US dollars.
     #[must_use]
     pub fn backend_price(&self) -> Option<crate::BackendPrice> {
@@ -128,6 +154,9 @@ impl Engine {
             name: None,
             threads: Arc::default(),
             own_backend_only: false,
+            governed: false,
+            first_batch_4xx: FirstBatch4xx::FailCall,
+            distinct_limits: crate::core::DistinctLimits::default(),
             variables: Arc::new(|name: &str| std::env::var(name).ok()),
         }
     }
@@ -195,6 +224,15 @@ impl Engine {
     pub(crate) fn for_call(&self) -> Self {
         self.clone().cancel(self.cancel.child())
     }
+    /// This engine for a later step of a multi-step routine, where an all-refused
+    /// first-batch 4xx (such as 400 or 429) stays a per-record step failure instead of
+    /// aborting earlier paid answers. Auth failures (401/403) still abort at send.
+    pub(crate) fn for_later_step(&self) -> Self {
+        Self {
+            first_batch_4xx: FirstBatch4xx::RecordError,
+            ..self.clone()
+        }
+    }
     pub(crate) fn backend(&self) -> &Backend {
         &self.backend
     }
@@ -216,6 +254,7 @@ impl Engine {
             .flatten()
             .collect::<Vec<_>>();
         if matches!(stage, BatchStage::First)
+            && matches!(self.first_batch_4xx, FirstBatch4xx::FailCall)
             && replies.iter().all(|reply| reply.failure().is_some())
             && let Some(error) = replies
                 .iter()

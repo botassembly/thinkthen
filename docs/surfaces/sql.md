@@ -544,7 +544,15 @@ SET thinkthen_batch = 16;
 
 The settings are `backend`, `model`, `batch`, `max_retries`, the first wait before a retry and the time limit for one attempt. A setting lasts for the session and never changes a statement that is already running. `max_retries` goes from 0 to 3.
 
-SQL can't set a key or a service address. Both come only from the environment of the database process, so no query can read a key or send your records somewhere else.
+SQL can't set a key, a service address, a request limit, or a routines directory. All of them come only from the environment of the database process (or superuser settings in PostgreSQL), so no query can read a key or send your records somewhere else. Set `THINKTHEN_SQL_MAX_REQUESTS` to cap backend send attempts per SQL statement invocation with a fresh counter per call; any failed SQL statement returns no saved rows.
+
+## Routines and dynamic choices
+
+Each database extension exposes `thinkthen_run` (`thinkthen.run` in PostgreSQL) for running lock-verified Tier 1 declarative routines from the operator-only directory named in `THINKTHEN_SQL_ROUTINES` (or PostgreSQL's superuser-only `thinkthen.routines_dir`), requiring a mandatory `thinkthen.lock.json` and safe directory ownership and permissions. Every returned row includes `source` (carrying `routine_id`, `routine_hash`, `model`, and `service_identity`), so incremental tables can store the routine, service and model that produced each answer alongside it. `thinkthen_call` (`thinkthen.call`) always refuses `"operation": "routine"`. Nested `thinkthen_*` calls inside `source_sql` are refused with `usage.not-allowed` while sibling `JOIN`s remain allowed.
+
+`thinkthen_choose` (`thinkthen.choose`) also accepts per-record dynamic candidate lists through `choices_column` (paired with `record` or `record_column`) or pre-packed JSON records through `choices_field` (paired with `field`). In PostgreSQL, because `thinkthen.choose` has both static (`text[]`) and dynamic (`choices_field`) overloads, `GRANT EXECUTE ON FUNCTION thinkthen.choose(...)` requires the full argument type list for each overload you grant.
+
+SQL extensions have two deliberate scope limits in this release: each database process configures one operator routines directory (`THINKTHEN_SQL_ROUTINES`, or PostgreSQL's `thinkthen.routines_dir`), and per-query token and cost usage reporting stays in the command line and language SDKs rather than SQL table results until Gateway `0.4`.
 
 ## Cancel
 

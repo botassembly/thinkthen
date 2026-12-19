@@ -47,7 +47,9 @@ impl Routing {
     /// As [`RouteRule::route`]. A client kept to its own backend runs no route,
     /// so it is refused before it opens (`Allowed::other_backends`).
     pub(crate) fn run(self, engine: &Engine, cancel: &Cancel) -> Result<Vec<Routed>, Error> {
-        let settings = Settings::default().batch(engine.batch_setting());
+        let settings = Settings::default()
+            .batch(engine.batch_setting())
+            .retry(engine.retry_setting());
         self.rule.route(
             &|name| candidate(engine, &settings, name, cancel),
             self.records,

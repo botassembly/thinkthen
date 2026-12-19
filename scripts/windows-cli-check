@@ -16,6 +16,7 @@ from pathlib import Path
 import re
 import signal
 import socketserver
+import stat
 import subprocess
 import sys
 import tempfile
@@ -552,10 +553,130 @@ def watchdog(name, *, child=False, deadline=None):
     return timer, diagnostic
 
 
+def make_writable(root):
+    """Clear read-only bits on installed pack trees so scratch cleanup succeeds on every OS."""
+    if not root.exists():
+        return
+    for current, dirs, files in os.walk(root):
+        current_path = Path(current)
+        if os.name != 'nt':
+            try:
+                os.chmod(current_path, current_path.stat().st_mode | stat.S_IWUSR | stat.S_IXUSR)
+            except OSError:
+                pass
+        for name in dirs:
+            child = current_path / name
+            try:
+                mode = stat.S_IWRITE if os.name == 'nt' else child.stat().st_mode | stat.S_IWUSR | stat.S_IXUSR
+                os.chmod(child, mode)
+            except OSError:
+                pass
+        for name in files:
+            child = current_path / name
+            try:
+                mode = stat.S_IWRITE if os.name == 'nt' else child.stat().st_mode | stat.S_IWUSR
+                os.chmod(child, mode)
+            except OSError:
+                pass
+
+
+def routine_environment(folder, environment):
+    """Isolate pack storage and trust state inside this case's own folders."""
+    profile = folder / 'profile'
+    local = profile / 'local'
+    roaming = profile / 'roaming'
+    for path in (profile, local, roaming):
+        path.mkdir(parents=True, exist_ok=True)
+    isolated = {
+        key: value
+        for key, value in environment.items()
+        if not key.startswith('THINKTHEN_')
+        and key.upper() not in {
+            'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_STATE_HOME', 'XDG_CACHE_HOME',
+            'LOCALAPPDATA', 'APPDATA',
+        }
+    }
+    isolated.update(
+        HOME=str(profile),
+        USERPROFILE=str(profile),
+        LOCALAPPDATA=str(local),
+        APPDATA=str(roaming),
+        PYTHONUTF8='1',
+    )
+    return isolated, profile, local
+
+
+def phi_probability(question):
+    """Discriminate the actual PHI and clean records sent by std:dq/phi-leak."""
+    instructions = question['instructions']
+    if 'Patient Jane Sample' in instructions:
+        return 0.95
+    if 'Parkinson disease' in instructions:
+        return 0.05
+    raise AssertionError('unexpected routine question: ' + repr(instructions))
+
+
+def routine(binary, folder, environment):
+    """Install the built-in std pack, run std:dq/phi-leak against loopback, and reinstall it."""
+    isolated, profile, local = routine_environment(folder, environment)
+    packs_root = (local if os.name == 'nt' else profile / '.local/share') / 'thinkthen/packs'
+    trust_path = profile / '.config/thinkthen/trust.json'
+    records = (
+        json.dumps({'id': 'phi-1', 'text': 'Patient Jane Sample, DOB 1974-08-19.'}) + '\n'
+        + json.dumps({'id': 'clean-2', 'text': 'Parkinson disease follow-up note.'}) + '\n'
+    ).encode('utf-8')
+    try:
+        added = run_case(binary, folder, isolated, 'routine', 'add', 'std', '--json', payload=b'')
+        receipt = json.loads(added.stdout)
+        assert receipt['alias'] == 'std', receipt
+        assert receipt['origin'].startswith('embedded:std-'), receipt
+        assert 'std:dq/phi-leak' in receipt['routines'], receipt
+        assert len(receipt['routines']) >= 18, receipt
+        assert (packs_root / 'std/dq/phi-leak.json').is_file(), packs_root
+        assert (packs_root / 'std/thinkthen.lock.json').is_file(), packs_root
+        assert trust_path.is_file(), trust_path
+
+        verified = json.loads(run_case(binary, folder, isolated, 'routine', 'verify', 'std', '--json',
+                                       payload=b'').stdout)
+        assert verified['verified'] == len(receipt['routines']), verified
+
+        with answer_backend(phi_probability) as backend:
+            run_env = dict(isolated, THINKTHEN_API_KEY='synthetic-loopback-key')
+            result = run_case(binary, folder, run_env, 'run', 'std:dq/phi-leak',
+                              '--backend', 'systemone', '--url', backend.url, '--batch', '1', '--json',
+                              payload=records)
+            rows = [json.loads(line) for line in result.stdout.splitlines()]
+            assert len(rows) == 2, rows
+            assert [row['id'] for row in rows] == ['phi-1', 'clean-2'], rows
+            assert all(row['status'] == 'answered' for row in rows), rows
+            assert [row['answer'] for row in rows] == [True, False], rows
+            assert all(row['source']['routine_id'] == 'std:dq/phi-leak' for row in rows), rows
+            assert all(row['source']['routine_hash'].startswith('sha256:') for row in rows), rows
+            assert len(backend.requests) == 2, len(backend.requests)
+
+            reinstalled = json.loads(run_case(binary, folder, isolated, 'routine', 'add', 'std', '--json',
+                                              payload=b'').stdout)
+            assert reinstalled == receipt, (reinstalled, receipt)
+            assert sorted(path.name for path in packs_root.iterdir()) == ['std'], list(packs_root.iterdir())
+            verified_again = json.loads(run_case(binary, folder, isolated, 'routine', 'verify', 'std', '--json',
+                                                 payload=b'').stdout)
+            assert verified_again['verified'] == len(receipt['routines']), verified_again
+
+            after = run_case(binary, folder, run_env, 'run', 'std:dq/phi-leak',
+                             '--text', 'Patient Jane Sample, DOB 1974-08-19.',
+                             '--backend', 'systemone', '--url', backend.url, '--json', payload=b'')
+            row = json.loads(after.stdout)
+            assert row['status'] == 'answered' and row['answer'] is True, row
+            assert row['source']['routine_id'] == 'std:dq/phi-leak', row
+            assert len(backend.requests) == 3, len(backend.requests)
+    finally:
+        make_writable(profile)
+
+
 CASES = [('saved-run', pipeline, False), ('xlsx', spreadsheet, False),
          ('powershell-unicode', powershell, False), ('powershell-default', default_pipes, False),
          ('ctrl-break', interrupt, False), ('ctrl-c', ctrl_c, False), ('stream', stream, False),
-         ('forced-exit', forced_exit, False), ('recovery', recovery, True)]
+         ('forced-exit', forced_exit, False), ('recovery', recovery, True), ('routine', routine, False)]
 CALLER_CASES = tuple(name for name, _case, caller_owned in CASES if caller_owned)
 
 

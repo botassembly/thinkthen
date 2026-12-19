@@ -67,7 +67,7 @@ def normalize(row, backend, model):
         assert source["backend"] == backend and source["model"] == model, source
         identity = source["question_identity"]
         assert len(identity) == 64 and all(c in "0123456789abcdef" for c in identity), source
-        remaining = {key: value for key, value in source.items() if key not in ("backend", "model", "question_identity")}
+        remaining = {key: value for key, value in source.items() if key not in ("backend", "model", "question_identity", "service_identity")}
         if remaining:
             row["source"] = remaining
     if row.get("error"):

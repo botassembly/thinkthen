@@ -21,9 +21,15 @@ for (const language of ['go', 'java', 'kotlin', 'python', 'typescript']) {
 for (const id of [...['duckdb', 'sqlite', 'postgresql'].map((db) => `sdks/${db}/failed`)]) assert.equal(product.exampleLocalCaptures.includes(id), false);
 assert.deepEqual(outputStreams({ unverified: true, output: '', stderr: '' }), [], 'unrecorded examples show source only, not fabricated empty output');
 assert.deepEqual(outputStreams({ unverified: false, output: '', stderr: '' }), [['stdout', '']], 'a verified empty result remains an actual output');
-assert.equal(menuPages.length, 51);
-assert.equal(new Set(menuPages.map(({ route }) => route)).size, 51);
-for (const route of ['/sdks/pandas/', '/sdks/polars/']) assert.equal(menuPages.filter((page) => page.route === route).length, 1);
+assert.equal(menuPages.length, 54);
+assert.equal(new Set(menuPages.map(({ route }) => route)).size, 54);
+for (const route of [
+  '/sdks/pandas/',
+  '/sdks/polars/',
+  '/command-line/routines/',
+  '/how-tos/run-incremental-data-quality-checks/',
+  '/how-tos/build-local-dedupe-and-match-workflows/',
+]) assert.equal(menuPages.filter((page) => page.route === route).length, 1);
 assert.equal(bannedWords('Read the evidence field.', '/functions/decide/')[0].word, 'evidence');
 assert.equal(bannedWords('Choose a backend.', '/configuration/').length, 0);
 assert.equal(bannedWords('Choose a backend.', '/functions/decide/').length, 1);

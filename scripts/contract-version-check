@@ -19,12 +19,61 @@ IGNORED = {'description', 'abi_version', 'package_version'}
 
 
 # Schemas of what a caller sends, where a newly required member refuses
-# requests that worked before. Each operation's "input" in operations.json is one too.
+# requests that worked before. Each operation's "input" in operations.json is one too,
+# as are question definitions echoed back in operation outputs.
 REQUESTS = {'request.schema.json', 'client.schema.json'}
+QUESTION_DEFS = {'Question', 'SimpleQuestion', 'RawQuestion', 'RawAnnotatableQuestion'}
 # Keys a request schema may gain without refusing a request it admitted:
 # prose, and the maps of members and definitions, whose new entries add.
 # Any other new key, such as a minimum, a length or a "not", narrows it.
 WIDENING = {'description', 'title', 'default', 'examples', 'deprecated', 'properties', '$defs'}
+
+
+def preserves_one_of(old, branches):
+    """Whether a new `oneOf` on a closed request object still admits every value `old` admitted."""
+    if not isinstance(branches, list) or old.get('additionalProperties', True) is not False:
+        return False
+    old_required = set(old.get('required', []))
+    old_props = set(old.get('properties', {}))
+
+    def branch_status(branch):
+        if not isinstance(branch, dict) or not set(branch).issubset({'required', 'not'}):
+            return None
+        req = set(branch.get('required', []))
+        if req - old_props:
+            return False
+        holds = req.issubset(old_required)
+        neg = branch.get('not')
+        if neg is None:
+            return True if holds else None
+        if not isinstance(neg, dict):
+            return None
+        if set(neg) == {'required'} and isinstance(neg['required'], list):
+            nreq = set(neg['required'])
+            if nreq.issubset(old_required):
+                return False
+            if nreq - old_props:
+                return True if holds else None
+            return None
+        if set(neg) == {'anyOf'} and isinstance(neg['anyOf'], list):
+            any_always_true = False
+            all_always_false = True
+            for sub in neg['anyOf']:
+                if not isinstance(sub, dict) or set(sub) != {'required'} or not isinstance(sub['required'], list):
+                    return None
+                sreq = set(sub['required'])
+                if sreq.issubset(old_required):
+                    any_always_true = True
+                if not (sreq - old_props):
+                    all_always_false = False
+            if any_always_true:
+                return False
+            if all_always_false:
+                return True if holds else None
+        return None
+
+    statuses = [branch_status(branch) for branch in branches]
+    return statuses.count(True) == 1 and all(status is not None for status in statuses)
 
 
 def kept(old, new, names=False, request=False):
@@ -37,7 +86,10 @@ def kept(old, new, names=False, request=False):
             return False
         if request and not names and any(item not in old.get('required', []) for item in new.get('required', [])):
             return False
-        if request and not names and any(key not in old and key not in WIDENING for key in new):
+        if request and not names and any(
+                key not in old and key not in WIDENING
+                and not (key == 'oneOf' and preserves_one_of(old, new[key]))
+                for key in new):
             return False
         # An object that admitted any extra member narrows when one gains a type.
         if request and not names and old.get('additionalProperties', True) is not False and any(
@@ -45,9 +97,14 @@ def kept(old, new, names=False, request=False):
                 for name, member in new.get('properties', {}).items()):
             return False
         return all(
-            (key in IGNORED and not names) or (key in new and kept(
+            (key in IGNORED and not names)
+            or (key == 'required' and request and not names)
+            or (key in new and kept(
                 value, new[key], key in ('properties', '$defs') and not names,
-                request or (key == 'input' and not names)))
+                request
+                or (key == 'input' and not names)
+                or (names and key in QUESTION_DEFS)
+                or (key == 'output' and not names and old.get('name') == 'question')))
             for key, value in old.items())
     if isinstance(old, list):
         return isinstance(new, list) and all(any(kept(item, other, request=request) for other in new) for item in old)
@@ -115,7 +172,15 @@ def self_test():
     widened = json.loads(json.dumps(after))
     widened['request.schema.json']['properties']['added'] = {'type': 'string', 'title': 'Added'}
     widened['request.schema.json']['$defs']['Added'] = {'type': 'string'}
+    # Making a previously required request member optional is widening; removing a
+    # required response member is breaking.
+    choose = next(b for b in widened['request.schema.json']['$defs']['RawQuestion']['oneOf']
+                  if b['properties']['function']['const'] == 'choose')
+    choose['required'] = [r for r in choose['required'] if r != 'choices']
     assert breaks(after, widened) == [], breaks(after, widened)
+    weakened_row = json.loads(json.dumps(after))
+    weakened_row['row.schema.json']['$defs']['Source']['required'].remove('model')
+    assert breaks(after, weakened_row) == ['row.schema.json'], breaks(after, weakened_row)
 
 
 def main(arguments):

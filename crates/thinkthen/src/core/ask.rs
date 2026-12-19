@@ -150,6 +150,17 @@ pub(crate) fn distinct_labels<'a>(labels: impl IntoIterator<Item = &'a str>) -> 
         .all(|label| seen.insert(label.nfc().collect::<String>()))
 }
 
+/// Characters that are unsafe to display or pass as dynamic labels/descriptions:
+/// control characters (including NUL, newlines, ANSI escapes) and invisible/bidi
+/// formatting characters.
+pub(crate) fn is_unsafe_display_char(ch: char) -> bool {
+    ch.is_control()
+        || matches!(
+            ch,
+            '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}'
+        )
+}
+
 pub(crate) fn admit_name(name: &str) -> Result<(), crate::core::Error> {
     if name.contains('\0') {
         return Err(crate::core::Error::new(
@@ -160,6 +171,70 @@ pub(crate) fn admit_name(name: &str) -> Result<(), crate::core::Error> {
                 "a string containing U+0000 (contents redacted)",
             ),
         ));
+    }
+    Ok(())
+}
+
+/// Maximum UTF-8 bytes for a dynamic choice name.
+pub(crate) const MAX_DYNAMIC_NAME_BYTES: usize = 256;
+
+/// Maximum UTF-8 bytes for a dynamic choice description.
+pub(crate) const MAX_DYNAMIC_DESCRIPTION_BYTES: usize = 1_024;
+
+/// Enforce byte caps and display-safety rules on a dynamic choice option (or
+/// `none_of_the_above`). Uses `record.invalid` for per-record choices and
+/// `usage.question` for question-level admission.
+pub(crate) fn admit_dynamic_option(
+    option: &ChoiceOption,
+    field: &str,
+    record_error: bool,
+) -> Result<(), crate::core::Error> {
+    let fail = |message: String| {
+        if record_error {
+            crate::core::Error::from_contract(crate::core::Code::RecordInvalid, message)
+        } else {
+            crate::core::Error::new(crate::core::ErrorKind::Question, message)
+        }
+    };
+    let label = option.label();
+    if label.trim().is_empty() {
+        return Err(fail(crate::core::diagnostic::requirement(
+            field,
+            "nonblank option names",
+            "a blank option name",
+        )));
+    }
+    if label.len() > MAX_DYNAMIC_NAME_BYTES {
+        return Err(fail(crate::core::diagnostic::requirement(
+            field,
+            &format!("option names of at most {MAX_DYNAMIC_NAME_BYTES} UTF-8 bytes"),
+            &format!("a name of {} bytes", label.len()),
+        )));
+    }
+    if label.chars().any(is_unsafe_display_char) {
+        return Err(fail(crate::core::diagnostic::requirement(
+            field,
+            "option names without control or invisible directional characters",
+            "an unsafe option name (contents redacted)",
+        )));
+    }
+    if let Some(description) = option.description_text() {
+        if description.len() > MAX_DYNAMIC_DESCRIPTION_BYTES {
+            return Err(fail(crate::core::diagnostic::requirement(
+                field,
+                &format!(
+                    "option descriptions of at most {MAX_DYNAMIC_DESCRIPTION_BYTES} UTF-8 bytes"
+                ),
+                &format!("a description of {} bytes", description.len()),
+            )));
+        }
+        if description.chars().any(is_unsafe_display_char) {
+            return Err(fail(crate::core::diagnostic::requirement(
+                field,
+                "option descriptions without control or invisible directional characters",
+                "an unsafe option description (contents redacted)",
+            )));
+        }
     }
     Ok(())
 }

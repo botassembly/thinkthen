@@ -286,6 +286,92 @@ pub(crate) fn read_image(url: &str, cancel: &Cancel) -> Result<Vec<u8>, Error> {
         .map_err(|_| refused())
 }
 
+/// Download a bounded routine pack archive with zero redirects and HTTPS/loopback enforcement.
+#[cfg(feature = "command")]
+pub(crate) fn download_archive(
+    url: &str,
+    max_bytes: usize,
+    cancel: &Cancel,
+) -> Result<Vec<u8>, Error> {
+    let uri = crate::backend::validate_url(url)?;
+    let loopback = uri.scheme_str() == Some("http");
+    let security = if loopback {
+        scope::Security::Loopback
+    } else {
+        scope::Security::Encrypted
+    };
+    let _exchange = scope::enter(cancel, security);
+    let mut config = ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .max_redirects(0)
+        .timeout_global(Some(RetryPolicy::default().attempt_timeout));
+    if loopback {
+        config = config.proxy(None);
+    }
+    let agent = connect_agent(config.build());
+    let mut response = agent.get(uri).call().map_err(|error| {
+        if cancel.is_cancelled() {
+            crate::retry::cancelled()
+        } else {
+            Error::new(
+                ErrorKind::Transport,
+                format!(
+                    "pack archive could not be fetched: {}",
+                    transport_cause(&error)
+                ),
+            )
+        }
+    })?;
+    if cancel.is_cancelled() {
+        return Err(crate::retry::cancelled());
+    }
+    let status = response.status().as_u16();
+    if (300..400).contains(&status) {
+        return Err(Error::from_contract(
+            crate::Code::UsageUrl,
+            format!(
+                "pack archive URL returned redirect status {status}; redirects are refused, supply a non-redirecting archive URL"
+            ),
+        ));
+    }
+    if !(200..300).contains(&status) {
+        return Err(Error::new(
+            ErrorKind::Transport,
+            format!("pack archive download answered status {status}"),
+        ));
+    }
+    let bytes = response
+        .body_mut()
+        .with_config()
+        .limit(max_bytes.saturating_add(1) as u64)
+        .read_to_vec()
+        .map_err(|error| {
+            if cancel.is_cancelled() {
+                crate::retry::cancelled()
+            } else if matches!(error, ureq::Error::BodyExceedsLimit(_)) {
+                Error::from_contract(
+                    crate::Code::UsageQuestion,
+                    format!("pack archive exceeds the {max_bytes}-byte compressed limit"),
+                )
+            } else {
+                Error::new(
+                    ErrorKind::Transport,
+                    format!(
+                        "pack archive body could not be read: {}",
+                        transport_cause(&error)
+                    ),
+                )
+            }
+        })?;
+    if bytes.len() > max_bytes {
+        return Err(Error::from_contract(
+            crate::Code::UsageQuestion,
+            format!("pack archive exceeds the {max_bytes}-byte compressed limit"),
+        ));
+    }
+    Ok(bytes)
+}
+
 fn before_send(error: &ureq::Error) -> bool {
     matches!(error, ureq::Error::Io(error) if error.kind() == std::io::ErrorKind::ConnectionRefused)
 }

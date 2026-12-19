@@ -161,14 +161,13 @@ jq -f summary.jq run-2.json
   "negligible": [
     "case_report",
     "direct",
-    "drug_resistance",
     "pooled"
   ],
   "wrong": 6
 }
 ```
 
-Worse: 86% and an interval that crosses zero. The new questions carry no weight, and two old ones, `direct` and `pooled`, fell below the cutoff with them. When the first run was made with a key, this round asked only `case_report` and `drug_resistance`, and reused every other answer.
+Worse: 86% and an interval that crosses zero. `case_report` carries almost no weight, and two old questions, `direct` and `pooled`, fell below the cutoff with it. When the first run was made with a key, this round asked only `case_report` and `drug_resistance`, and reused every other answer.
 
 ## 6. Prune what carries no weight
 

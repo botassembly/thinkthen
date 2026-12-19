@@ -1,4 +1,4 @@
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from typing import NoReturn
 
 class Error(Exception): ...
@@ -11,6 +11,11 @@ def call(
     request: str,
     client: NativeClient | None = None,
     source: Iterator[tuple[bool, str | None]] | None = None,
+    allow_shell: bool = False,
+    allow_routines: bool = False,
+    routine_files: Sequence[str] | None = None,
+    routine_dirs: Sequence[str] | None = None,
+    routine_hash: str | None = None,
 ) -> NativeCall: ...
 
 class NativeCall:

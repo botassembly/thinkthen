@@ -15,6 +15,7 @@ mod recover;
 mod render;
 mod review;
 mod route;
+mod routine;
 mod rule;
 mod saved_run;
 mod syntax;
@@ -57,7 +58,10 @@ pub(crate) fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let allowance = if matches!(function, "audit" | "diff" | "recover" | "review") {
+    let allowance = if matches!(
+        function,
+        "audit" | "diff" | "recover" | "review" | "routine"
+    ) {
         None
     } else {
         match options::request_limit(args) {

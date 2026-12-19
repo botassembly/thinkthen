@@ -557,7 +557,13 @@ SET thinkthen_batch = 16;
 
 A setting lasts for the session and never changes a statement that is already running. `RESET thinkthen_model` returns a setting to its default. `SET GLOBAL` is refused.
 
-SQL can't set a key or a service address. Both come only from the environment of the DuckDB process, so no query can read a key or send your records somewhere else. The `openai` service reads its key from `OPENAI_API_KEY`.
+SQL can't set a key, a service address, a request limit, or a routines directory. All of them come only from the environment of the DuckDB process, so no query can read a key or send your records somewhere else. The `openai` service reads its key from `OPENAI_API_KEY`. Set `THINKTHEN_SQL_MAX_REQUESTS` to an unsigned integer to cap backend send attempts per SQL statement invocation; each statement gets a fresh counter, and hitting the limit fails the statement with `local.request-limit` and saves nothing.
+
+## Routines and dynamic choices
+
+`thinkthen_run((SELECT ...), 'pack:path', distinct_mode := true)` runs a lock-verified Tier 1 declarative routine from the operator-only directory named in `THINKTHEN_SQL_ROUTINES` (an absolute path owned by root or the database process user, not world-writable, and containing a mandatory `thinkthen.lock.json`). The routine identifier must be a compile-time string literal. DuckDB snapshots the verified routine at bind time so replacing files on disk cannot alter a prepared statement or break schema decoding, and rechecks current session client authorization at execution time. `thinkthen_run` emits native scalar, list, or `STRUCT` output columns (plus a typed `rule` column) while passing caller columns through (alias `id` as `item_id` to avoid colliding with the output `id` column). `thinkthen_call` always refuses `"operation": "routine"`.
+
+`thinkthen_choose` also accepts per-record dynamic candidate lists via `record := 'note', choices_column := 'candidates'` (accepting `VARCHAR[]`, `LIST(STRUCT(...))`, `JSON`, or JSON `VARCHAR`) or pre-packed JSON records via `field := '/text', choices_field := '/candidates'` (with optional `none_of_the_above`).
 
 ## Cancel
 

@@ -20,7 +20,8 @@ pub(super) fn command() -> Command {
         .arg(Arg::new("fit-threshold").long("fit-threshold").action(ArgAction::SetTrue)
             .help("Fit a cut on reviewed training cases and score it on held-out cases"))
         .arg(Arg::new("fit-band").long("fit-band").action(ArgAction::SetTrue)
-            .requires_all(["fit-threshold", "band-target"]).help("Fit a low/high decide band instead of a cut"))
+            .requires_all(["fitting", "band-target"]).conflicts_with("compare-wording")
+            .help("Fit a low/high decide band instead of a cut"))
         .arg(Arg::new("max-error").long("max-error").requires("fit-band").value_name("RATE")
             .value_parser(clap::value_parser!(f64)).help("Maximum wrong share among answered training cases (0 to 1)"))
         .arg(Arg::new("min-coverage").long("min-coverage").requires("fit-band").value_name("SHARE")
@@ -145,7 +146,12 @@ fn fit(
     }
     Ok(args
         .get_one::<String>("fit-side-questions")
-        .map(|main| AuditFit::SideQuestions { main: main.clone() }))
+        .map(|main| AuditFit::SideQuestions {
+            main: main.clone(),
+            max_error: args.get_one::<f64>("max-error").copied(),
+            min_coverage: args.get_one::<f64>("min-coverage").copied(),
+            hard_stops: Vec::new(),
+        }))
 }
 
 fn apply_side_rule(

@@ -28,8 +28,8 @@ pub enum SqlCell {
 }
 
 /// The SQL columns in the order the interface rules fix, then the id as JSON for the
-/// databases whose id column has one type.
-pub const SQL_COLUMNS: [&str; 11] = [
+/// databases whose id column has one type, then the optional rule metadata as JSON.
+pub const SQL_COLUMNS: [&str; 12] = [
     "position",
     "id",
     "answer",
@@ -41,6 +41,7 @@ pub const SQL_COLUMNS: [&str; 11] = [
     "source",
     "detail",
     "id_json",
+    "rule",
 ];
 
 /// Spell every span in a value as SQL does: an object with integer `start` and `end` says
@@ -170,6 +171,9 @@ fn json(mut value: Value) -> SqlCell {
 fn source(mut value: Value) -> SqlCell {
     if let Some(fields) = value.as_object_mut() {
         fields.entry("name").or_insert(Value::Null);
+        fields.entry("service_identity").or_insert(Value::Null);
+        fields.entry("routine_id").or_insert(Value::Null);
+        fields.entry("routine_hash").or_insert(Value::Null);
     }
     json(value)
 }
@@ -258,6 +262,11 @@ pub fn sql_cells(row: &Value, id: Option<&str>) -> Result<Vec<SqlCell>, Error> {
             .cloned()
             .map_or(SqlCell::Null, json),
         id.map_or(SqlCell::Null, |id| SqlCell::Json(id.to_string())),
+        fields
+            .get("rule")
+            .filter(|rule| !rule.is_null())
+            .cloned()
+            .map_or(SqlCell::Null, json),
     ])
 }
 
@@ -347,11 +356,19 @@ pub fn sql_argument_names(function: crate::FunctionName) -> &'static [&'static s
             "yes_means",
             "no_means",
         ],
-        Choose => &["question", "choices", "descriptions", "threshold", "field"],
+        Choose => &[
+            "question",
+            "choices",
+            "choices_field",
+            "none_of_the_above",
+            "descriptions",
+            "threshold",
+            "field",
+        ],
         Tag => &["question", "labels", "descriptions", "threshold", "field"],
         Score => &["question", "levels", "descriptions", "field"],
         Rank => &["question", "levels", "descriptions", "field", "top"],
-        Find => &["question", "threshold", "field"],
+        Find => &["question", "unit", "threshold", "field"],
         Recognize => &["kinds", "threshold", "field"],
         Relate => &["rules", "threshold", "field"],
         Annotate => &["questions", "field"],
@@ -372,6 +389,9 @@ struct Arguments {
     low: Option<f64>,
     high: Option<f64>,
     field: Option<String>,
+    choices_field: Option<String>,
+    none_of_the_above: Option<String>,
+    unit: Option<String>,
     top: Option<i64>,
 }
 
@@ -407,6 +427,9 @@ impl Arguments {
                 "low" => read.low = Some(number(name, value)?),
                 "high" => read.high = Some(number(name, value)?),
                 "field" => read.field = Some(text(name, value)?),
+                "choices_field" => read.choices_field = Some(text(name, value)?),
+                "none_of_the_above" => read.none_of_the_above = Some(text(name, value)?),
+                "unit" => read.unit = Some(text(name, value)?),
                 "top" => match value {
                     SqlCell::Integer(count) => read.top = Some(*count),
                     _ => return Err(argument_error("top must be an integer")),
@@ -451,13 +474,46 @@ pub fn sql_question_arguments(
             .ok_or_else(|| argument_error("top must be a count of at least 1"))?;
         builder.set_top(top)?;
     }
-    if read.yes_means.is_some() || read.no_means.is_some() || read.descriptions.is_some() {
-        let mut definition =
-            serde_json::to_value(builder.build()?).map_err(|_| super::internal_error())?;
+    if read.yes_means.is_some()
+        || read.no_means.is_some()
+        || read.descriptions.is_some()
+        || read.choices_field.is_some()
+        || read.none_of_the_above.is_some()
+        || read.unit.is_some()
+    {
+        let mut definition = if read.choices_field.is_some() {
+            let mut map = Map::new();
+            map.insert("function".into(), Value::String("choose".into()));
+            map.insert(
+                "question".into(),
+                Value::String(read.question.clone().unwrap_or_default()),
+            );
+            if let Some(choices) = read.lists.first().map(|(_, _, words)| words) {
+                map.insert(
+                    "choices".into(),
+                    Value::Array(choices.iter().cloned().map(Value::String).collect()),
+                );
+            }
+            if let Some(field) = &read.field {
+                map.insert("field".into(), Value::String(field.clone()));
+            }
+            if let Some(cut) = read.cut {
+                map.insert("threshold".into(), serde_json::json!(cut));
+            }
+            Value::Object(map)
+        } else {
+            serde_json::to_value(builder.build()?).map_err(|_| super::internal_error())?
+        };
         let fields = definition
             .as_object_mut()
             .ok_or_else(super::internal_error)?;
-        for (key, value) in [("yes_means", &read.yes_means), ("no_means", &read.no_means)] {
+        for (key, value) in [
+            ("yes_means", &read.yes_means),
+            ("no_means", &read.no_means),
+            ("choices_field", &read.choices_field),
+            ("none_of_the_above", &read.none_of_the_above),
+            ("unit", &read.unit),
+        ] {
             if let Some(value) = value {
                 fields.insert(key.into(), Value::String(value.clone()));
             }

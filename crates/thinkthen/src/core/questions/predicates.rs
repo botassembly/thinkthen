@@ -239,12 +239,30 @@ impl Find {
         self.inner.threshold = threshold.into();
         self
     }
+    /// Select how each document is split into units (`line` or `sentence`).
+    #[must_use]
+    pub fn unit(mut self, unit: crate::core::FindUnit) -> Self {
+        self.inner.unit = unit;
+        self
+    }
+    /// The admitted unit kind (`line` by default).
+    #[must_use]
+    pub const fn find_unit(&self) -> crate::core::FindUnit {
+        self.inner.unit
+    }
 }
 #[derive(Debug, serde::Serialize, serde::Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FindWire {
     #[serde(deserialize_with = "crate::core::diagnostic::question")]
     question: String,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::core::FindUnit::is_line",
+        deserialize_with = "crate::core::diagnostic::unit"
+    )]
+    #[schemars(extend("default" = "line"))]
+    unit: crate::core::FindUnit,
     #[schemars(with = "Cut")]
     #[serde(default, skip_serializing_if = "ThresholdInput::unset")]
     // The default is left unwritten, so the schema names it here.
@@ -266,6 +284,7 @@ impl TryFrom<FindWire> for Find {
         let threshold = value.threshold.admit()?;
         threshold.require_cut()?;
         question.field = admit_field(value.field)?;
+        question.inner.unit = value.unit;
         question.inner.threshold = threshold;
         Ok(question)
     }
@@ -274,6 +293,7 @@ impl From<Find> for FindWire {
     fn from(value: Find) -> Self {
         Self {
             question: value.inner.text,
+            unit: value.inner.unit,
             threshold: value.inner.threshold.into(),
             field: value.field.map(|pointer| pointer.to_string()),
         }

@@ -230,7 +230,12 @@ pub(crate) struct Step {
 
 impl Step {
     fn prepare(spec: &Spec, work: &Path, stage: Stage) -> Result<Self, Error> {
-        let inventory = spec.manifest(spec.question(), crate::BackendName::Stub, "none".into())?;
+        let inventory = spec.manifest(
+            spec.question(),
+            crate::BackendName::Stub,
+            "none".into(),
+            None,
+        )?;
         let labels = spec.labels(&inventory)?;
         let split = spec.split();
         let parts = analysis::parts(&inventory, labels.clone(), &split, AuditOptions::default())?;
@@ -378,7 +383,12 @@ fn side(
 ) -> Result<Report, Error> {
     let question = spec.question();
     let saved = store::Saved::read(&step.work, "rows", question, spec.records(), engine)?;
-    let manifest = spec.manifest(question, saved.backend, saved.model.clone())?;
+    let manifest = spec.manifest(
+        question,
+        saved.backend,
+        saved.model.clone(),
+        saved.service_identity.clone(),
+    )?;
     let labels = step.labels.clone();
     let answers = saved
         .complete(spec.records(), &manifest, &step.needed(), engine, cancel)?
@@ -412,7 +422,14 @@ fn side(
             report.rule_file = step.claim(step.stage_rule(fitted.rule())?)?;
             Fit::Choice(Box::new(fitted.score(split, part, spec.negligible())?))
         } else {
-            let fitted = analysis::fit_side_rule(run, labels, main, split, options)?;
+            let fitted = analysis::fit_side_rule(
+                run,
+                labels,
+                main,
+                split,
+                options,
+                spec.hard_stops().to_vec(),
+            )?;
             report.rule_file = step.claim(step.stage_rule(fitted.rule())?)?;
             Fit::Side(Box::new(fitted.score(split, part, spec.negligible())?))
         };

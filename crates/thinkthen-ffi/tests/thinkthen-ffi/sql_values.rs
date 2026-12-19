@@ -525,11 +525,11 @@ fn postgres() -> Postgres {
     let mut function = None;
     for line in script.lines() {
         if let Some(rest) = line.strip_prefix("CREATE FUNCTION thinkthen.") {
-            // The general call has no answer column; only the ten question functions do.
+            // The general call and routine runner are not among the ten question functions.
             function = rest
                 .split_once('(')
                 .map(|(name, _)| name.to_owned())
-                .filter(|name| name != "call");
+                .filter(|name| name != "call" && name != "run");
         } else if let (Some(name), Some(columns)) = (&function, line.strip_prefix("RETURNS TABLE("))
         {
             let kind = columns

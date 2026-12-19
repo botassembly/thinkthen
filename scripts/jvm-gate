@@ -42,7 +42,7 @@ else
   cargo build --offline --locked -p thinkthen-ffi -p loopback --bin loopback --lib
 fi
 step package
-rm -rf sdk/java/library/target/classes sdk/kotlin/target/classes
+rm -rf sdk/java/library/target/classes sdk/kotlin/target/classes sdk/java/library/target/thinkthen-*.jar sdk/kotlin/target/thinkthen-*.jar
 native_target=${CARGO_TARGET_DIR:-target}
 resource="sdk/java/library/target/classes/io/thinkthen/native/$jvm_platform"
 mkdir -p "$resource"
@@ -64,7 +64,7 @@ trap 'exit 1' HUP INT TERM
 "$jvm_python" scripts/jvm_repository.py seed "$cache/m2" "$scratch/m2"
 mvn -o -B -q -f sdk/java/pom.xml -Dmaven.repo.local="$scratch/m2" install -DskipTests
 step kotlin-reference
-"$jvm_python" sdk/kotlin/tests/api_dump.py "$JAVA_HOME/bin/javap" "$(ls sdk/kotlin/target/thinkthen-kotlin-*.jar)" sdk/kotlin/api/thinkthen-kotlin.api
+"$jvm_python" sdk/kotlin/tests/api_dump.py "$JAVA_HOME/bin/javap" "sdk/kotlin/target/thinkthen-kotlin-$version.jar" sdk/kotlin/api/thinkthen-kotlin.api
 mvn -o -B -q -f sdk/java/pom.xml -Dmaven.repo.local="$scratch/m2" -Pdokka -pl ../kotlin package -DskipTests
 test -s sdk/kotlin/target/dokka/index.html
 echo 'Kotlin reference builds'

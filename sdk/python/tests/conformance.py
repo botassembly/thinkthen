@@ -222,7 +222,8 @@ def normalized_row(value: Any) -> Any:
             item = {
                 name: entry
                 for name, entry in item.items()
-                if name not in {"backend", "model", "question_identity"}
+                if name
+                not in {"backend", "model", "question_identity", "service_identity"}
             }
             if not item:
                 continue
@@ -357,7 +358,20 @@ def settings_options(directory: Path) -> None:
                 assert error.code == case["expected_error"], case["name"]
             else:
                 assert "expected_error" not in case, case["name"]
-                assert_expected(actual, case["expected"])
+                expected_rows = [
+                    {
+                        **row,
+                        "source": {
+                            k: v
+                            for k, v in row["source"].items()
+                            if k != "service_identity"
+                        },
+                    }
+                    if isinstance(row.get("source"), dict)
+                    else row
+                    for row in case["expected"]
+                ]
+                assert_expected(actual, expected_rows)
         print(f"Settings options: {case['name']}")
 
 

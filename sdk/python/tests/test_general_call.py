@@ -93,22 +93,45 @@ def test_an_async_general_call_cancelled_before_its_first_read_stops() -> None:
     asyncio.run(run())
 
 
-def rule(selected: tt.Client, intercept: float, model: str | None = None) -> tt.Rule:
+def _service_identity(selected: tt.Client, model: str | None = None) -> dict[str, Any]:
+    probe = next(
+        selected.call(
+            {
+                "operation": "ask",
+                "question": {"function": "decide", "question": "Ready?"},
+                "records": [RECORDS[0]],
+            }
+        )
+    )
+    identity = dict(probe["source"]["service_identity"])
+    if model is not None:
+        identity["model"] = model
+    return identity
+
+
+def rule(
+    selected: tt.Client,
+    intercept: float,
+    model: str | None = None,
+    hard_stops: list[dict[str, Any]] | None = None,
+) -> tt.Rule:
     form = tt.AnnotateQuestion(QUESTIONS)
     asked = selected.annotate(form, RECORDS[0])
-    return tt.Rule(
-        {
-            "version": 1,
-            "question_identity": asked.source.question_identity,
-            "backend": "stub",
-            "model": model or asked.source.model,
-            "main_question": "refund",
-            "strength": 1.0,
-            "intercept": intercept,
-            "weights": {"refund": 0.0, "late": 0.0},
-            "question": json.loads(form._definition),
-        }
-    )
+    payload: dict[str, Any] = {
+        "version": 2,
+        "question_identity": asked.source.question_identity,
+        "backend": "stub",
+        "model": model or asked.source.model,
+        "service_identity": _service_identity(selected, model),
+        "main_question": "refund",
+        "strength": 1.0,
+        "intercept": intercept,
+        "weights": {"refund": 0.0, "late": 0.0},
+        "question": json.loads(form._definition),
+    }
+    if hard_stops is not None:
+        payload["hard_stops"] = hard_stops
+    return tt.Rule(payload)
 
 
 @pytest.mark.parametrize("intercept", [3.0, -3.0])
@@ -132,6 +155,49 @@ def test_a_fitted_rule_answers_through_call_and_through_decide(
     assert {row["source"]["question_identity"] for row in called} == {
         row.source.question_identity for row in typed
     }
+
+
+def test_a_fitted_rule_emits_rule_field_and_decodes_hard_stop() -> None:
+    with tt.Client(backend="stub") as selected:
+        # Stub always returns P(yes) == 0.75 for decide questions, so min_probability 0.5 triggers.
+        fitted = rule(
+            selected,
+            -3.0,
+            hard_stops=[
+                {
+                    "question": "late",
+                    "polarity": "yes",
+                    "min_probability": 0.5,
+                    "outcome": True,
+                    "reason": "late_override",
+                }
+            ],
+        )
+        called = list(
+            selected.call(
+                {"operation": "ask", "rule": fitted._rule, "records": [RECORDS[0]]}
+            )
+        )
+        typed = selected.decide(fitted, RECORDS[0])
+    row = called[0]
+    assert row["status"] == "answered"
+    assert row["answer"] is True
+    assert "probability" not in row
+    assert "detail" not in row
+    assert row["rule"]["triggered_hard_stops"] == ["late_override"]
+    assert typed.answer is True
+    assert typed.probability is None
+
+
+def test_a_v1_rule_is_refused_with_refit_guidance() -> None:
+    with tt.Client(backend="stub") as selected:
+        v1 = dict(rule(selected, 1.0)._rule)
+        v1["version"] = 1
+        v1.pop("service_identity", None)
+        with pytest.raises(tt.UsageError) as raised:
+            selected.decide(tt.Rule(v1), RECORDS[0])
+    assert raised.value.code == "usage.question"
+    assert "refit this rule" in str(raised.value).lower()
 
 
 def test_a_rule_fitted_for_another_model_is_refused(tmp_path: Path) -> None:
@@ -172,10 +238,11 @@ def choice_rule(selected: tt.Client, favoured: str) -> tt.Rule:
     asked = selected.annotate(form, RECORDS[0])
     return tt.Rule(
         {
-            "version": 1,
+            "version": 2,
             "question_identity": asked.source.question_identity,
             "backend": "stub",
             "model": asked.source.model,
+            "service_identity": _service_identity(selected),
             "main_question": "team",
             "strength": 1.0,
             "choices": {
@@ -414,7 +481,7 @@ def test_an_interrupt_stops_a_held_open_experiment_promptly(tmp_path: Path) -> N
         interrupted_at.append(time.monotonic())
         _thread.interrupt_main()
 
-    with tt.Client(backend="stub") as selected:
+    with tt.Client(backend="stub", allow_shell=True) as selected:
         threading.Thread(target=interrupt, daemon=True).start()
         # The layer reports an interrupt as a cancelled call.
         with pytest.raises(tt.Cancelled):

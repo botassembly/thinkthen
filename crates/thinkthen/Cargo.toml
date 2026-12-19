@@ -25,14 +25,14 @@ required-features = ["command"]
 default = ["command"]
 layer = []
 stream = ["dep:futures-core"]
-command = ["dep:ctrlc", "dep:clap", "dep:clap_complete", "dep:clap_mangen", "dep:quick-xml", "dep:zip", "dep:windows-sys"]
+command = ["dep:ctrlc", "dep:clap", "dep:clap_complete", "dep:clap_mangen", "dep:quick-xml", "dep:zip", "dep:windows-sys", "dep:thiserror"]
 
 [dependencies]
 base64.workspace = true
 httpdate = "1.0.3"
 futures-core = { version = "0.3", optional = true }
 sha2.workspace = true
-thiserror.workspace = true
+thiserror = { workspace = true, optional = true }
 unicode-general-category.workspace = true
 unicode-normalization.workspace = true
 # Every consumer must disable HTTP wire dumps, including library-only builds.

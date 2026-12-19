@@ -83,19 +83,19 @@
 #endif
 #endif
 /** The library version this header describes; thinkthen_version() gives the loaded library's. */
-#define THINKTHEN_VERSION "0.3.0"
+#define THINKTHEN_VERSION "0.3.1"
 /** The major part of THINKTHEN_VERSION. */
 #define THINKTHEN_VERSION_MAJOR 0u
 /** The minor part of THINKTHEN_VERSION. */
 #define THINKTHEN_VERSION_MINOR 3u
 /** The patch part of THINKTHEN_VERSION. */
-#define THINKTHEN_VERSION_PATCH 0u
+#define THINKTHEN_VERSION_PATCH 1u
 /** The binary interface this header needs: THINKTHEN_ABI_MAJOR in the high 16 bits, THINKTHEN_ABI_MINOR in the low 16. Pass it to thinkthen_abi_compatible with thinkthen_abi_version(). */
-#define THINKTHEN_ABI_VERSION 393217u
+#define THINKTHEN_ABI_VERSION 393218u
 /** The binary interface's major version; a library with another major is incompatible. */
 #define THINKTHEN_ABI_MAJOR 6u
 /** The binary interface's minor version; a library with this minor or a later one is compatible. */
-#define THINKTHEN_ABI_MINOR 1u
+#define THINKTHEN_ABI_MINOR 2u
 /** The code name a binding reports when the loaded library's binary interface is incompatible. */
 #define THINKTHEN_ABI_ERROR_CODE "usage.abi"
 /** The message a binding reports when the loaded library's binary interface is incompatible. */
@@ -2094,12 +2094,11 @@ int32_t thinkthen_call_open(const struct thinkthen_client *client,
  * environment chooses them, as for thinkthen_client_open with NULL settings. Three optional
  * members limit the client's general calls, for a host that runs other people's requests:
  * "operations" lists the operations they may run, such as ["ask", "describe"];
- * "allow_shell": false refuses a request that asks to start a program; and
+ * "allow_shell": true permits a request that asks to start a program (defaults to false); and
  * "other_backends": false keeps calls to the backend the client was opened with, reading no
- * other backend's settings or key. A missing member allows everything it governs: every
- * operation, programs, or other backends. So a host that runs other people's requests sets
- * all three; listing "experiment" still lets a request start a program unless "allow_shell"
- * is false. null for any of them is refused, never read as no limit. They limit only the
+ * other backend's settings or key. A missing "operations" or "other_backends" allows everything
+ * it governs, while "allow_shell" defaults to false so shell execution always requires explicit
+ * host consent. null for any of them is refused, never read as no limit. They limit only the
  * general calls this client opens, not the older typed functions given the same client.
  * "max_request_bytes", a positive whole number, lowers or raises the most bytes a request may
  * hold, 64 MiB unless set; a larger request fails with -THINKTHEN_CODE_USAGE_QUESTION before

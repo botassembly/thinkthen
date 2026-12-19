@@ -13,7 +13,7 @@ cgo on Windows needs a 64-bit gcc, such as MinGW-w64, on `PATH`; it can't use th
 ```powershell
 $env:CGO_ENABLED = "1"
 go mod init example
-go get github.com/botassembly/thinkthen/sdk/go/thinkthen@v0.3.0
+go get github.com/botassembly/thinkthen/sdk/go/thinkthen@v0.3.1
 go build -o example.exe .
 .\example.exe
 ```
