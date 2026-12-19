@@ -15,30 +15,30 @@ pub(super) fn invocation(
     args: &ArgMatches,
     cancel: &Cancel,
     account: &crate::usage::Account,
-) -> Result<u8, Error> {
+) -> Result<super::Exit, Error> {
     if function == "audit" {
-        return super::audit::run(args, cancel);
+        return super::audit::run(args, cancel).map(super::Exit::Code);
     }
     if function == "diff" {
-        return super::diff::run(args, cancel);
+        return super::diff::run(args, cancel).map(super::Exit::Code);
     }
     if function == "call" {
-        return super::call::run(args, cancel, account);
+        return super::call::run(args, cancel, account).map(super::Exit::Code);
     }
     if function == "experiment" {
-        return super::experiment::run(args, cancel, account);
+        return super::experiment::run(args, cancel, account).map(super::Exit::Code);
     }
     if function == "route" {
-        return super::route::run(args, cancel, account);
+        return super::route::run(args, cancel, account).map(super::Exit::Code);
     }
     if function == "routine" {
-        return super::routine::run(args, cancel);
+        return super::routine::run(args, cancel).map(super::Exit::Code);
     }
     if function == "review" {
-        return super::review::run(args, cancel);
+        return super::review::run(args, cancel).map(super::Exit::Code);
     }
     if function == "recover" {
-        return super::recover::run(args);
+        return super::recover::run(args).map(super::Exit::Code);
     }
     let output = Output::resolve(args)?;
     let verbose_account;
@@ -61,7 +61,8 @@ pub(super) fn invocation(
         .flatten()
         .filter(|_| matches!(function, "decide" | "choose"))
     {
-        return super::rule::run(args, function, rule, &output, cancel, account);
+        return super::rule::run(args, function, rule, &output, cancel, account)
+            .map(super::Exit::Code);
     }
     let (input, target) = if function == "run" {
         let (target, files) = super::saved_run::target(args)?;
@@ -98,7 +99,8 @@ pub(super) fn invocation(
         request.question().check_image()?;
     }
     if !input.table() && options::explicit(args, "into").is_some() {
-        return super::jsonl::run(input, args, &request, &output, cancel, account);
+        return super::jsonl::run(input, args, &request, &output, cancel, account)
+            .map(super::Exit::Code);
     }
     let engine = options::client(args, account)?;
     if input.images() {
@@ -106,6 +108,7 @@ pub(super) fn invocation(
     }
     if input.table() {
         super::table::run(&input, args, &request, &engine, cancel, output.quiet)
+            .map(super::Exit::Code)
     } else {
         stream(
             input,
@@ -116,6 +119,7 @@ pub(super) fn invocation(
             run_output(args),
             None,
         )
+        .map(super::Exit::Code)
     }
 }
 

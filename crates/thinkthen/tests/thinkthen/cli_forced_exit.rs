@@ -6,6 +6,8 @@ use crate::support;
 
 use std::fs::{self, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Write};
+use std::os::fd::OwnedFd;
+use std::os::unix::net::UnixStream;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use support::process::alive;
@@ -14,6 +16,344 @@ use support::process::alive;
 fn second_signal_removes_owned_children_locks_and_spooled_input() {
     for signal in ["-INT", "-TERM", "-HUP"] {
         forced_cleanup(signal);
+    }
+}
+
+#[test]
+fn forced_exit_with_blocked_stderr_exits_130_and_removes_children() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let payload = root.join("payload.jsonl");
+    fs::write(&payload, format!("\"{}\"\n", "a".repeat(4 * 1024 * 1024))).unwrap();
+    let step = |pids: &std::path::Path| {
+        serde_json::json!({
+            "shell": [
+                "/bin/sh",
+                "-c",
+                "sleep 300 & child=$!; printf '%s %s\\n' \"$$\" \"$child\" > \"$2.tmp\" && mv \"$2.tmp\" \"$2\"; /bin/cat \"$1\"; wait \"$child\"",
+                "held-row",
+                payload,
+                pids,
+            ]
+        })
+    };
+    let pid_files = [root.join("step0.pids"), root.join("step1.pids")];
+    let toolbox = root.join("run.json");
+    fs::write(
+        &toolbox,
+        serde_json::json!({"run": [step(&pid_files[0]), step(&pid_files[1])]}).to_string(),
+    )
+    .unwrap();
+    let (stderr_reader, mut stderr_writer) = UnixStream::pair().unwrap();
+    let child_stderr = stderr_writer.try_clone().unwrap();
+    let mut run = support::command()
+        .args([
+            "run",
+            "--allow-shell",
+            toolbox.to_str().unwrap(),
+            "--backend",
+            "stub",
+        ])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::from(OwnedFd::from(child_stderr)))
+        .spawn()
+        .unwrap();
+    let _deadline = support::deadline(run.id());
+    let mut children = Vec::new();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    for pid_file in &pid_files {
+        while !pid_file.exists() {
+            assert!(Instant::now() < deadline, "step did not publish its pids");
+            std::thread::yield_now();
+        }
+        let line = fs::read_to_string(pid_file).unwrap();
+        let group: Vec<_> = line.split_whitespace().map(str::to_owned).collect();
+        assert_eq!(group.len(), 2);
+        children.extend(group);
+    }
+    let mut output = run.stdout.take().unwrap();
+    let mut first_byte = [0];
+    output.read_exact(&mut first_byte).unwrap();
+    assert_eq!(first_byte, [b'"']);
+    let mut notice = BufReader::new(stderr_reader);
+    interrupt(run.id(), "-INT");
+    let mut line = String::new();
+    notice.read_line(&mut line).unwrap();
+    assert_eq!(line, "thinkthen: cancelling; press Ctrl-C again to exit\n");
+    assert!(
+        children.iter().all(|pid| alive(pid)),
+        "ordinary cleanup ran before the second interrupt"
+    );
+    fill(&mut stderr_writer);
+    interrupt(run.id(), "-INT");
+    let status = wait_bounded(&mut run, Duration::from_secs(5));
+    drop(output);
+    let live: Vec<_> = children.iter().filter(|pid| alive(pid)).collect();
+    let evidence = if live.is_empty() {
+        String::new()
+    } else {
+        support::process::evidence(&children.iter().map(String::as_str).collect::<Vec<_>>())
+    };
+    for pid in &live {
+        let _ = Command::new("kill").args(["-KILL", pid]).status();
+    }
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(130),
+        "saved run forced exit with blocked stderr did not exit 130 within limit"
+    );
+    assert!(
+        live.is_empty(),
+        "saved run left live processes after forced exit with blocked stderr:\n{evidence}"
+    );
+}
+
+#[test]
+fn forced_exit_cleanup_error_with_blocked_stderr_exits_130() {
+    let directory = tempfile::tempdir().unwrap();
+    let root = directory.path();
+    let input = root.join("input.csv");
+    assert!(
+        Command::new("mkfifo")
+            .arg(&input)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let scratch = root.join("scratch");
+    fs::create_dir(&scratch).unwrap();
+    let (stderr_reader, mut stderr_writer) = UnixStream::pair().unwrap();
+    let child_stderr = stderr_writer.try_clone().unwrap();
+    let mut table = support::command()
+        .args([
+            "decide",
+            "Ready?",
+            "--from",
+            "csv",
+            input.to_str().unwrap(),
+            "--column",
+            "evidence",
+            "--into",
+            "ready",
+            "--in-place",
+            "--backend",
+            "stub",
+        ])
+        .env("TMPDIR", &scratch)
+        .stdout(Stdio::null())
+        .stderr(Stdio::from(OwnedFd::from(child_stderr)))
+        .spawn()
+        .unwrap();
+    let _deadline = support::deadline(table.id());
+    let mut writer = OpenOptions::new().write(true).open(&input).unwrap();
+    let written = b"evidence\nwaiting\n";
+    writer.write_all(written).unwrap();
+    let lock = root.join(".input.csv.thinkthen.lock");
+    assert!(lock.exists());
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while !fs::read_dir(&scratch)
+        .unwrap()
+        .any(|entry| entry.unwrap().metadata().unwrap().len() == written.len() as u64)
+    {
+        assert!(
+            Instant::now() < deadline,
+            "the snapshot never held the written rows"
+        );
+        std::thread::yield_now();
+    }
+    // Replace the lock file with a directory so forced file cleanup returns an error to report.
+    fs::remove_file(&lock).unwrap();
+    fs::create_dir(&lock).unwrap();
+    let mut notice = BufReader::new(stderr_reader);
+    interrupt(table.id(), "-INT");
+    let mut line = String::new();
+    notice.read_line(&mut line).unwrap();
+    assert_eq!(line, "thinkthen: cancelling; press Ctrl-C again to exit\n");
+    let table_pid = table.id().to_string();
+    assert!(
+        alive(&table_pid),
+        "the spreadsheet did not reach forced cleanup"
+    );
+    fill(&mut stderr_writer);
+    interrupt(table.id(), "-INT");
+    let status = wait_bounded(&mut table, Duration::from_secs(5));
+    drop(writer);
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(130),
+        "forced exit blocked while reporting a cleanup error to a full stderr"
+    );
+    assert_eq!(
+        fs::read_dir(&scratch).unwrap().count(),
+        0,
+        "spooled input survived forced exit"
+    );
+}
+
+#[test]
+fn forced_exit_with_buffered_stdout_exits_130() {
+    let directory = tempfile::tempdir().unwrap();
+    let toolbox = directory.path().join("run.json");
+    let step = serde_json::json!({
+        "shell": ["/bin/sh", "-c", "printf 'tail'"]
+    });
+    fs::write(&toolbox, serde_json::json!({"run": [step]}).to_string()).unwrap();
+    let (stdout_reader, mut stdout_writer) = UnixStream::pair().unwrap();
+    fill(&mut stdout_writer);
+    let child_stdout = stdout_writer.try_clone().unwrap();
+    let mut run = support::command()
+        .args([
+            "run",
+            "--allow-shell",
+            toolbox.to_str().unwrap(),
+            "--backend",
+            "stub",
+            "--usage",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(child_stdout)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _deadline = support::deadline(run.id());
+    let mut stderr = BufReader::new(run.stderr.take().unwrap());
+    let mut summary = String::new();
+    stderr.read_line(&mut summary).unwrap();
+    assert!(
+        summary.contains("\"kind\":\"thinkthen.usage/1\""),
+        "expected usage summary before exit flush, got {summary:?}"
+    );
+    interrupt(run.id(), "-INT");
+    let mut notice = String::new();
+    stderr.read_line(&mut notice).unwrap();
+    assert_eq!(
+        notice,
+        "thinkthen: cancelling; press Ctrl-C again to exit\n"
+    );
+    interrupt(run.id(), "-INT");
+    let status = wait_bounded(&mut run, Duration::from_secs(5));
+    drop((stdout_writer, stdout_reader));
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(130),
+        "forced exit with buffered no-newline stdout did not exit 130 within limit"
+    );
+}
+
+#[test]
+fn forced_exit_with_buffered_stdout_before_flush_exits_130() {
+    let directory = tempfile::tempdir().unwrap();
+    let toolbox = directory.path().join("run.json");
+    let step = serde_json::json!({
+        "shell": [
+            "/bin/sh",
+            "-c",
+            "printf 'tail'; exec >&-; printf '%s\\n' \"$$\" >&2; exec sleep 300",
+        ]
+    });
+    fs::write(&toolbox, serde_json::json!({"run": [step]}).to_string()).unwrap();
+    let (stdout_reader, mut stdout_writer) = UnixStream::pair().unwrap();
+    fill(&mut stdout_writer);
+    let child_stdout = stdout_writer.try_clone().unwrap();
+    let mut run = support::command()
+        .args([
+            "run",
+            "--allow-shell",
+            toolbox.to_str().unwrap(),
+            "--backend",
+            "stub",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(OwnedFd::from(child_stdout)))
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _deadline = support::deadline(run.id());
+    let mut stderr = BufReader::new(run.stderr.take().unwrap());
+    let mut pid_line = String::new();
+    stderr.read_line(&mut pid_line).unwrap();
+    let step_pid = pid_line.trim().to_owned();
+    assert!(
+        !step_pid.is_empty() && alive(&step_pid),
+        "step did not stay alive after closing stdout: {pid_line:?}"
+    );
+    interrupt(run.id(), "-INT");
+    let mut notice = String::new();
+    stderr.read_line(&mut notice).unwrap();
+    assert_eq!(
+        notice,
+        "thinkthen: cancelling; press Ctrl-C again to exit\n"
+    );
+    interrupt(run.id(), "-INT");
+    let status = wait_bounded(&mut run, Duration::from_secs(5));
+    drop((stdout_writer, stdout_reader));
+    let still_alive = alive(&step_pid);
+    if still_alive {
+        let _ = Command::new("kill").args(["-KILL", &step_pid]).status();
+    }
+    assert_eq!(
+        status.and_then(|status| status.code()),
+        Some(130),
+        "forced exit with buffered stdout before main flush did not exit 130 within limit"
+    );
+    assert!(
+        !still_alive,
+        "step process {step_pid} survived forced exit with buffered stdout"
+    );
+}
+
+#[test]
+fn broken_stdout_on_final_flush_exits_silently_with_141() {
+    let directory = tempfile::tempdir().unwrap();
+    let toolbox = directory.path().join("run.json");
+    let step = serde_json::json!({
+        "shell": ["/bin/sh", "-c", "printf 'tail'"]
+    });
+    fs::write(&toolbox, serde_json::json!({"run": [step]}).to_string()).unwrap();
+    let (output, reader) = support::closed_output();
+    let result = support::command()
+        .args([
+            "run",
+            "--allow-shell",
+            toolbox.to_str().unwrap(),
+            "--backend",
+            "stub",
+        ])
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(Stdio::piped())
+        .output()
+        .unwrap();
+    drop(reader);
+    assert_eq!(result.status.code(), Some(141));
+    assert!(result.stderr.is_empty());
+}
+
+fn fill(writer: &mut UnixStream) {
+    writer.set_nonblocking(true).unwrap();
+    loop {
+        match writer.write(&[0; 8192]) {
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => break,
+            Err(error) => panic!("could not fill stderr: {error}"),
+        }
+    }
+    writer.set_nonblocking(false).unwrap();
+}
+
+fn wait_bounded(child: &mut Child, limit: Duration) -> Option<std::process::ExitStatus> {
+    let deadline = Instant::now() + limit;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return Some(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return None;
+        }
+        std::thread::park_timeout(Duration::from_millis(20));
     }
 }
 

@@ -23,7 +23,6 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::{self, IsTerminal, Read, Write};
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
 use std::process::ExitStatus;
 use std::sync::Arc;
 
@@ -120,15 +119,18 @@ pub(super) fn run(
     output: &Output,
     cancel: &Cancel,
     account: &crate::usage::Account,
-) -> Result<u8, Error> {
+) -> Result<super::Exit, Error> {
     if target.entry.is_none() {
         let toolbox_candidate = local_toolbox_candidate(&target.directory, &target.toolbox);
         match resolve_target_for_run(&target.directory, &target.toolbox, toolbox_candidate)? {
             Resolution::Routine(resolved) => {
-                return run_routine(args, resolved, input, output, cancel, account);
+                return run_routine(args, resolved, input, output, cancel, account)
+                    .map(super::Exit::Code);
             }
             Resolution::Ambiguous(ambiguity) => {
-                return Ok(super::routine::report_ambiguity(&ambiguity));
+                return Ok(super::Exit::Code(super::routine::report_ambiguity(
+                    &ambiguity,
+                )));
             }
             Resolution::NotRoutine => {}
         }
@@ -219,8 +221,10 @@ pub(super) fn run(
         let request = request.clone();
         return if input.table() {
             super::table::run(&input, args, &request, &engine, cancel, output.quiet)
+                .map(super::Exit::Code)
         } else {
             super::execute::stream(input, output, &request, &engine, cancel, run_output, None)
+                .map(super::Exit::Code)
         };
     }
     if input.table() {
@@ -295,21 +299,18 @@ pub(super) fn run(
         }
     });
     match result {
-        RunCompletion::Success => Ok(0),
+        RunCompletion::Success => Ok(super::Exit::Code(0)),
         RunCompletion::Failure(error) => Err(error),
         RunCompletion::RecordFailure(error) => {
             super::report(&error);
-            Ok(6)
+            Ok(super::Exit::Code(6))
         }
-        RunCompletion::Cancelled => Ok(130),
+        RunCompletion::Cancelled => Ok(super::Exit::Code(130)),
         RunCompletion::ChildExit { step, status } => {
             super::report(&super::local(&format!(
                 "run step {step} exited with {status}"
             )));
-            #[cfg(windows)]
-            std::process::exit(status.code().unwrap_or(5));
-            #[cfg(not(windows))]
-            Ok(exit_code(status))
+            Ok(exit_status(status))
         }
     }
 }
@@ -1565,26 +1566,34 @@ fn encode_raw_item(
         .map_err(|_| super::local("the original item could not be encoded"))
 }
 
-#[cfg(not(windows))]
-fn exit_code(status: ExitStatus) -> u8 {
+fn exit_status(status: ExitStatus) -> super::Exit {
+    #[cfg(windows)]
+    {
+        let code = status.code().unwrap_or(5);
+        u8::try_from(code).map_or(super::Exit::Process(code), super::Exit::Code)
+    }
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
-        status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .unwrap_or_else(|| {
-                status
-                    .signal()
-                    .and_then(|signal| u8::try_from(128 + signal).ok())
-                    .unwrap_or(5)
-            })
+        super::Exit::Code(
+            status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .unwrap_or_else(|| {
+                    status
+                        .signal()
+                        .and_then(|signal| u8::try_from(128 + signal).ok())
+                        .unwrap_or(5)
+                }),
+        )
     }
-    #[cfg(not(unix))]
+    #[cfg(not(any(unix, windows)))]
     {
-        status
-            .code()
-            .and_then(|code| u8::try_from(code).ok())
-            .unwrap_or(5)
+        super::Exit::Code(
+            status
+                .code()
+                .and_then(|code| u8::try_from(code).ok())
+                .unwrap_or(5),
+        )
     }
 }

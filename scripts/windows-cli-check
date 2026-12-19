@@ -38,7 +38,7 @@ def utf8_setting():
     return json.loads((ROOT / 'site/src/data/site.json').read_text(encoding='utf-8'))['install']['windowsUtf8']
 
 
-def stopped(pid):
+def _process_wait(pid, timeout_ms):
     kernel = ctypes.WinDLL('kernel32', use_last_error=True)
     kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
     kernel.OpenProcess.restype = wintypes.HANDLE
@@ -48,12 +48,20 @@ def stopped(pid):
     handle = kernel.OpenProcess(0x00100000, False, pid)
     if not handle:
         if ctypes.get_last_error() == 87:
-            return
+            return 0
         raise ctypes.WinError(ctypes.get_last_error())
     try:
-        assert kernel.WaitForSingleObject(handle, 2000) == 0, 'saved run left child process ' + str(pid)
+        return kernel.WaitForSingleObject(handle, timeout_ms)
     finally:
         kernel.CloseHandle(handle)
+
+
+def alive(pid):
+    return _process_wait(pid, 0) == 0x102
+
+
+def stopped(pid):
+    assert _process_wait(pid, 2000) == 0, 'saved run left child process ' + str(pid)
 
 
 def reap(pids):
@@ -418,12 +426,15 @@ def stream(binary, folder, environment):
 
 def forced_exit(binary, folder, environment, *, diagnostics=None):
     """A first interrupt asks and a second forces: exit 130 with every owned process gone."""
-    held = 'import signal,threading;signal.signal(signal.SIGBREAK,signal.SIG_IGN);threading.Event().wait()'
-    # The console interrupt reaches these steps too. Ignoring it leaves only the command to stop them.
-    step = ('import os,signal,subprocess,sys,threading;signal.signal(signal.SIGBREAK,signal.SIG_IGN);'
-            'child=subprocess.Popen([sys.executable,"-c",sys.argv[2]]);'
-            'print(os.getpid(),child.pid,file=sys.stderr,flush=True);'
-            'sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();threading.Event().wait()')
+    held = 'import threading;threading.Event().wait()'
+    # Steps start in their own process group and ignore no signal, so only the command stops them.
+    step = (
+        'import os,subprocess,sys,threading;'
+        'child=subprocess.Popen([sys.executable,"-c",sys.argv[2]]);'
+        'print(os.getpid(),child.pid,file=sys.stderr,flush=True);'
+        'sys.stdout.buffer.write(open(sys.argv[1],"rb").read());sys.stdout.buffer.flush();'
+        'threading.Event().wait()'
+    )
     payload = folder / 'payload.jsonl'
     # One row larger than a pipe holds the command in its output write while this check stops reading.
     payload.write_text(json.dumps('a' * (4 * 1024 * 1024)) + '\n', encoding='utf-8')
@@ -442,6 +453,9 @@ def forced_exit(binary, folder, environment, *, diagnostics=None):
         notice = read_line(child.stderr, timeout=30).strip()
         assert notice == b'thinkthen: cancelling; press Ctrl-C again to exit', notice
         assert child.poll() is None, 'the first interrupt ended the command'
+        # A process the interrupt killed can still look alive for a moment, so give one time to go.
+        assert _process_wait(pids[1], 1000) == 0x102, 'first interrupt ended a child before forced exit: ' + str(pids)
+        assert all(alive(pid) for pid in pids), 'first interrupt ended a child before forced exit: ' + str(pids)
         child.send_signal(signal.CTRL_BREAK_EVENT)
         try:
             assert child.wait(timeout=30) == 130, child.returncode
@@ -458,6 +472,37 @@ def forced_exit(binary, folder, environment, *, diagnostics=None):
             child.wait()
         reap(pids)
 
+
+def hard_kill(binary, folder, environment):
+    """Killing the command outright ends every owned step and grandchild through kill-on-close."""
+    held = 'import threading;threading.Event().wait()'
+    step = (
+        'import os,subprocess,sys,threading;'
+        'child=subprocess.Popen([sys.executable,"-c",sys.argv[1]]);'
+        'print(os.getpid(),child.pid,file=sys.stderr,flush=True);'
+        'threading.Event().wait()'
+    )
+    entry = folder / 'run.json'
+    shell = {'shell': [sys.executable, '-c', step, held]}
+    entry.write_text(json.dumps({'run': [shell, shell]}), encoding='utf-8')
+    child = subprocess.Popen([str(binary), 'run', '--allow-shell', str(entry), '--backend', 'stub'], cwd=folder,
+        env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    pids = []
+    try:
+        for _ in range(2):
+            pids.extend(map(int, read_line(child.stderr, timeout=60).split()))
+        assert len(pids) == 4, pids
+        assert all(alive(pid) for pid in pids), 'step or grandchild exited before kill: ' + str(pids)
+        child.kill()
+        child.wait(timeout=30)
+        for pid in pids:
+            stopped(pid)
+        assert {p.name for p in folder.iterdir()} == {'run.json'}
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+        reap(pids)
 
 
 def forced_exit_snapshot(pid, owned, folder):
@@ -676,7 +721,8 @@ def routine(binary, folder, environment):
 CASES = [('saved-run', pipeline, False), ('xlsx', spreadsheet, False),
          ('powershell-unicode', powershell, False), ('powershell-default', default_pipes, False),
          ('ctrl-break', interrupt, False), ('ctrl-c', ctrl_c, False), ('stream', stream, False),
-         ('forced-exit', forced_exit, False), ('recovery', recovery, True), ('routine', routine, False)]
+         ('forced-exit', forced_exit, False), ('hard-kill', hard_kill, False),
+         ('recovery', recovery, True), ('routine', routine, False)]
 CALLER_CASES = tuple(name for name, _case, caller_owned in CASES if caller_owned)
 
 

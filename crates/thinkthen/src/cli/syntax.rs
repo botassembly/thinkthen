@@ -1,26 +1,37 @@
 //! Translate parser failures using the grammar's own accepted names.
 use super::{grammar, options};
+use crate::{Cancel, Error};
 use clap::ArgMatches;
 use clap::error::{ContextKind, ContextValue, ErrorKind};
 
-pub(super) fn parse() -> ArgMatches {
+pub(super) enum Parsed {
+    Matches(ArgMatches),
+    Exit(u8),
+}
+
+pub(super) fn parse(cancel: &Cancel) -> Result<Parsed, Error> {
     let color = options::diagnostic_color();
     let mut command = grammar::command().color(color);
     if std::env::args_os().len() == 1 {
         use std::io::Write;
-        let _ = command.print_help();
-        let _ = writeln!(std::io::stdout().lock());
-        std::process::exit(0);
+        command
+            .print_help()
+            .and_then(|()| writeln!(std::io::stdout().lock()))
+            .map_err(|error| super::output_error(error, cancel))?;
+        return Ok(Parsed::Exit(0));
     }
     match command.try_get_matches_from_mut(std::env::args_os()) {
-        Ok(matches) => matches,
+        Ok(matches) => Ok(Parsed::Matches(matches)),
         Err(error)
             if matches!(
                 error.kind(),
                 ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
             ) =>
         {
-            error.exit()
+            error
+                .print()
+                .map_err(|error| super::output_error(error, cancel))?;
+            Ok(Parsed::Exit(0))
         }
         Err(mut error)
             if matches!(
@@ -34,7 +45,8 @@ pub(super) fn parse() -> ArgMatches {
         {
             let usage = active(&command).clone().render_usage();
             error.insert(ContextKind::Usage, ContextValue::StyledStr(usage));
-            error.exit()
+            let _ = error.print();
+            Ok(Parsed::Exit(2))
         }
         Err(error) => {
             let active = active(&command);
@@ -101,7 +113,7 @@ pub(super) fn parse() -> ArgMatches {
             } else {
                 super::report(&failure);
             }
-            std::process::exit(2)
+            Ok(Parsed::Exit(2))
         }
     }
 }

@@ -27,110 +27,22 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 
+const FORCED_REPORT_LIMIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+pub(super) enum Exit {
+    Code(u8),
+    #[cfg(windows)]
+    Process(i32),
+}
+
 pub(crate) fn main() -> ExitCode {
-    crate::config::warn_ignored();
-    let matches = syntax::parse();
-    let Some((function, args)) = matches.subcommand() else {
-        return ExitCode::from(2);
-    };
-    if function == "completions" {
-        let mut bytes = Vec::new();
-        if let Some(shell) = args.get_one::<clap_complete::Shell>("shell") {
-            clap_complete::generate(*shell, &mut grammar::command(), "thinkthen", &mut bytes);
-        }
-        return match io::stdout().write_all(&bytes) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(141),
-            Err(_) => ExitCode::from(5),
-        };
-    }
-    if function == "man" {
-        return match clap_mangen::Man::new(grammar::command()).render(&mut io::stdout()) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(error) if error.kind() == io::ErrorKind::BrokenPipe => ExitCode::from(141),
-            Err(_) => ExitCode::from(5),
-        };
-    }
-    let usage_requested = match options::boolean("usage", options::explicit(args, "usage")) {
-        Ok(value) => value.unwrap_or(false),
-        Err(error) => {
-            report(&error);
-            return ExitCode::from(2);
-        }
-    };
-    let allowance = if matches!(
-        function,
-        "audit" | "diff" | "recover" | "review" | "routine"
-    ) {
-        None
-    } else {
-        match options::request_limit(args) {
-            Ok(limit) => limit,
-            Err(error) => {
-                report(&error);
-                return ExitCode::from(2);
-            }
-        }
-    };
-    let account = crate::usage::Account::new(allowance);
     let cancel = Cancel::default();
-    let signal = cancel.clone();
     let interrupt_notice = Arc::new(Mutex::new(None));
-    let handler_notice = interrupt_notice.clone();
-    let result = ctrlc::set_handler(move || {
-        if signal.is_cancelled() {
-            for cleanup in [crate::runs::force_cleanup(), crate::files::force_cleanup()] {
-                if let Err(error) = cleanup {
-                    report(&error);
-                }
-            }
-            std::process::exit(130);
-        }
-        // Publish the notice writer before cancellation can finish main. Keep
-        // this callback free to handle another interrupt if stderr blocks.
-        let mut notice = handler_notice
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        signal.cancel();
-        let (finished, completion) = std::sync::mpsc::channel();
-        *notice = Some(completion);
-        std::thread::spawn(move || {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "thinkthen: cancelling; press Ctrl-C again to exit"
-            );
-            let _ = finished.send(());
-        });
-    })
-    .map_err(|_| local("the interrupt handler could not be installed"))
-    .and_then(|()| execute::invocation(function, args, &cancel, &account));
-    account.settle(&crate::Cancel::default());
-    if usage_requested && !options::switch(args, "quiet").unwrap_or(false) {
-        #[derive(serde::Serialize)]
-        struct Summary {
-            kind: &'static str,
-            status: &'static str,
-            usage: crate::Usage,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            cost: Option<Option<f64>>,
-        }
-        let status = if cancel.is_cancelled() {
-            "cancelled"
-        } else if matches!(&result, Ok(0 | 1 | 3)) {
-            "completed"
-        } else {
-            "failed"
-        };
-        let summary = Summary {
-            kind: "thinkthen.usage/1",
-            status,
-            usage: account.snapshot(),
-            cost: account.cost(),
-        };
-        if let Ok(text) = serde_json::to_string(&summary) {
-            let _ = writeln!(io::stderr().lock(), "{text}");
-        }
-    }
+    let result = run(&cancel, &interrupt_notice);
+    let flush = io::stdout()
+        .flush()
+        .map_err(|error| output_error(error, &cancel));
+    let result = result.and_then(|exit| flush.map(|()| exit));
     match result {
         _ if cancel.is_cancelled() => {
             let notice = interrupt_notice
@@ -148,8 +60,112 @@ pub(crate) fn main() -> ExitCode {
             report(&error);
             ExitCode::from(family_code(error.code().family()))
         }
-        Ok(code) => ExitCode::from(code),
+        Ok(Exit::Code(code)) => ExitCode::from(code),
+        #[cfg(windows)]
+        Ok(Exit::Process(code)) => std::process::exit(code),
     }
+}
+
+fn run(
+    cancel: &Cancel,
+    interrupt_notice: &Arc<Mutex<Option<std::sync::mpsc::Receiver<()>>>>,
+) -> Result<Exit, Error> {
+    crate::config::warn_ignored();
+    let matches = match syntax::parse(cancel)? {
+        syntax::Parsed::Matches(matches) => matches,
+        syntax::Parsed::Exit(code) => return Ok(Exit::Code(code)),
+    };
+    let Some((function, args)) = matches.subcommand() else {
+        return Ok(Exit::Code(2));
+    };
+    if function == "completions" {
+        let mut bytes = Vec::new();
+        if let Some(shell) = args.get_one::<clap_complete::Shell>("shell") {
+            clap_complete::generate(*shell, &mut grammar::command(), "thinkthen", &mut bytes);
+        }
+        io::stdout()
+            .write_all(&bytes)
+            .map_err(|error| output_error(error, cancel))?;
+        return Ok(Exit::Code(0));
+    }
+    if function == "man" {
+        clap_mangen::Man::new(grammar::command())
+            .render(&mut io::stdout())
+            .map_err(|error| output_error(error, cancel))?;
+        return Ok(Exit::Code(0));
+    }
+    let usage_requested =
+        options::boolean("usage", options::explicit(args, "usage"))?.unwrap_or(false);
+    let allowance = if matches!(
+        function,
+        "audit" | "diff" | "recover" | "review" | "routine"
+    ) {
+        None
+    } else {
+        options::request_limit(args)?
+    };
+    let account = crate::usage::Account::new(allowance);
+    let signal = cancel.clone();
+    let handler_notice = interrupt_notice.clone();
+    let result = ctrlc::set_handler(move || {
+        if signal.is_cancelled() {
+            let mut errors = Vec::new();
+            for cleanup in [crate::runs::force_cleanup(), crate::files::force_cleanup()] {
+                if let Err(error) = cleanup {
+                    errors.push(error);
+                }
+            }
+            if !errors.is_empty() {
+                report_bounded(errors, FORCED_REPORT_LIMIT);
+            }
+            signal_hook::low_level::exit(130);
+        }
+        // Publish the notice writer before cancellation can finish main. Keep
+        // this callback free to handle another interrupt if stderr blocks.
+        let mut notice = handler_notice
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        signal.cancel();
+        let (finished, completion) = std::sync::mpsc::channel();
+        *notice = Some(completion);
+        let _ = std::thread::Builder::new().spawn(move || {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "thinkthen: cancelling; press Ctrl-C again to exit"
+            );
+            let _ = finished.send(());
+        });
+    })
+    .map_err(|_| local("the interrupt handler could not be installed"))
+    .and_then(|()| execute::invocation(function, args, cancel, &account));
+    account.settle(&crate::Cancel::default());
+    if usage_requested && !options::switch(args, "quiet").unwrap_or(false) {
+        #[derive(serde::Serialize)]
+        struct Summary {
+            kind: &'static str,
+            status: &'static str,
+            usage: crate::Usage,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            cost: Option<Option<f64>>,
+        }
+        let status = if cancel.is_cancelled() {
+            "cancelled"
+        } else if matches!(&result, Ok(Exit::Code(0 | 1 | 3))) {
+            "completed"
+        } else {
+            "failed"
+        };
+        let summary = Summary {
+            kind: "thinkthen.usage/1",
+            status,
+            usage: account.snapshot(),
+            cost: account.cost(),
+        };
+        if let Ok(text) = serde_json::to_string(&summary) {
+            let _ = writeln!(io::stderr().lock(), "{text}");
+        }
+    }
+    result
 }
 
 fn output_error(error: io::Error, cancel: &Cancel) -> Error {
@@ -179,6 +195,21 @@ fn report(error: &Error) {
         "thinkthen: {}: {error}",
         error.code().as_str()
     );
+}
+
+fn report_bounded(errors: Vec<Error>, limit: std::time::Duration) {
+    let (finished, completion) = std::sync::mpsc::channel();
+    if std::thread::Builder::new()
+        .spawn(move || {
+            for error in &errors {
+                report(error);
+            }
+            let _ = finished.send(());
+        })
+        .is_ok()
+    {
+        let _ = completion.recv_timeout(limit);
+    }
 }
 const fn family_code(family: Family) -> u8 {
     match family {

@@ -1,6 +1,8 @@
 #![doc = include_str!("README.md")]
 
 mod children;
+#[cfg(test)]
+mod children_tests;
 #[cfg(feature = "command")]
 mod entry;
 #[cfg(feature = "command")]

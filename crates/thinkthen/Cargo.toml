@@ -25,7 +25,7 @@ required-features = ["command"]
 default = ["command"]
 layer = []
 stream = ["dep:futures-core"]
-command = ["dep:ctrlc", "dep:clap", "dep:clap_complete", "dep:clap_mangen", "dep:quick-xml", "dep:zip", "dep:windows-sys", "dep:thiserror"]
+command = ["dep:ctrlc", "dep:signal-hook", "dep:clap", "dep:clap_complete", "dep:clap_mangen", "dep:quick-xml", "dep:zip", "dep:windows-sys", "dep:thiserror"]
 
 [dependencies]
 base64.workspace = true
@@ -38,6 +38,7 @@ unicode-normalization.workspace = true
 # Every consumer must disable HTTP wire dumps, including library-only builds.
 log.workspace = true
 ctrlc = { version = "3.5", optional = true, features = ["termination"] }
+signal-hook = { version = "0.4", default-features = false, optional = true }
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "color", "suggestions", "string"], optional = true }
 clap_complete = { version = "4.5", optional = true }
 clap_mangen = { version = "0.2", optional = true }

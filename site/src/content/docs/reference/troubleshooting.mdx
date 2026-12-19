@@ -290,7 +290,7 @@ You see `thinkthen: local.toolbox: shell steps require --allow-shell: …`, foll
 
 You see `thinkthen: cancelling; press Ctrl-C again to exit`, and the exit code is 130.
 
-**Code:** `local.cancelled`. **Cause:** you pressed Ctrl-C, or another program interrupted the run. A second Ctrl-C exits at once. Emitted stream answers remain wherever your caller saved them; incomplete or unreceived answers may be lost, and cancellation does not refund sent requests.
+**Code:** `local.cancelled`. **Cause:** you pressed Ctrl-C, or another program interrupted the run. A second Ctrl-C exits at once. On Windows, a saved run's commands no longer receive Ctrl-C themselves: ThinkThen stops them. On macOS, a second Ctrl-C can leave processes that a saved run's command started still running, if it was starting them at that moment; check for them and end them yourself. Emitted stream answers remain wherever your caller saved them; incomplete or unreceived answers may be lost, and cancellation does not refund sent requests.
 
 For named table operations, use the recovery path reported by the command: `thinkthen recover FILE > completed.jsonl` exports retained completed answers offline. For enriched JSONL or table input on stdin, select a persistent path with `--recovery FILE`; `--no-recovery` disables retention. Export reports missing positions and incomplete operations separately on stderr. It does not continue the job, recover unreceived answers, or supply unfinished rank scores. A multi-step routine emits answers only after its last step ends, so pressing Ctrl-C before then leaves nothing to recover. Keep recovery artifacts private because they retain input and answers.
 
