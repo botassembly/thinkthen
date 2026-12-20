@@ -1217,13 +1217,40 @@ fn review_hardening_sha256_mismatch_symlinks_two_pack_ambiguity_and_trust_rollba
         std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
         let remove_fail = home.run(&["routine", "remove", "std"]);
         assert!(!remove_fail.status.success(), "{remove_fail:?}");
+        assert_kept_after_trust_refusal(&home, &remove_fail);
         let upgrade_fail = home.run(&["routine", "add", "std", src_v2.to_str().unwrap()]);
         std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(!upgrade_fail.status.success(), "{upgrade_fail:?}");
+        assert_kept_after_trust_refusal(&home, &upgrade_fail);
         // Previous working pack must still verify cleanly!
         let still_ok = home.run(&["routine", "verify", "std"]);
         assert_eq!(still_ok.status.code(), Some(0), "{still_ok:?}");
+
+        // With trust writable again, the same upgrade replaces the pack and leaves nothing behind.
+        let upgraded = home.run(&["routine", "add", "std", src_v2.to_str().unwrap()]);
+        assert_eq!(upgraded.status.code(), Some(0), "{upgraded:?}");
+        let installed = home.packs_cache().join("std/dq/phi-leak.json");
+        assert!(
+            std::fs::read_to_string(installed)
+                .unwrap()
+                .contains("Updated identifying")
+        );
+        assert_eq!(std::fs::read_dir(home.packs_cache()).unwrap().count(), 1);
     }
+}
+
+/// The refusal came from saving trust, not from moving the pack, which is back and read-only.
+#[cfg(unix)]
+fn assert_kept_after_trust_refusal(home: &EnvHome, refused: &std::process::Output) {
+    use std::os::unix::fs::PermissionsExt;
+    let stderr = String::from_utf8_lossy(&refused.stderr);
+    assert!(
+        !stderr.contains(home.packs_cache().to_str().unwrap()),
+        "{stderr}"
+    );
+    let pack = std::fs::metadata(home.packs_cache().join("std")).unwrap();
+    assert_eq!(pack.permissions().mode() & 0o777, 0o500);
+    assert_eq!(std::fs::read_dir(home.packs_cache()).unwrap().count(), 1);
 }
 
 #[test]

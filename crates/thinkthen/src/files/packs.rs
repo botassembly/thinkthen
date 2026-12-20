@@ -1338,6 +1338,21 @@ fn check_pack_root(meta: &fs::Metadata) -> Result<(), Error> {
     Ok(())
 }
 
+// macOS 15 refuses to rename a directory its owner cannot write, so a pack is writable while it moves.
+fn rename_pack(from: &Path, to: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    let set_mode = |path: &Path, mode| {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    };
+    #[cfg(unix)]
+    set_mode(from, 0o700);
+    let renamed = fs::rename(from, to);
+    #[cfg(unix)]
+    set_mode(if renamed.is_ok() { to } else { from }, 0o500);
+    renamed
+}
+
 // Keep the read-only directory under the same parent until trust.json commits.
 fn move_pack_aside(dest: &Path, alias: &str) -> Result<Option<PathBuf>, Error> {
     match fs::symlink_metadata(dest) {
@@ -1357,7 +1372,7 @@ fn move_pack_aside(dest: &Path, alias: &str) -> Result<Option<PathBuf>, Error> {
         make_tree_writable(&old);
         let _ = fs::remove_dir_all(&old);
     }
-    fs::rename(dest, &old).map_err(|error| new_output::file_error(dest, &error))?;
+    rename_pack(dest, &old).map_err(|error| new_output::file_error(dest, &error))?;
     Ok(Some(old))
 }
 
@@ -1393,7 +1408,7 @@ pub(crate) fn remove_pack(
         return save_trust_store(&store);
     };
     if let Err(error) = save_trust_store(&store) {
-        fs::rename(&old, &dest).map_err(|restore| new_output::file_error(&old, &restore))?;
+        rename_pack(&old, &dest).map_err(|restore| new_output::file_error(&old, &restore))?;
         return Err(error);
     }
     make_tree_writable(&old);
@@ -1605,18 +1620,13 @@ pub(crate) fn install_pack(
     let backup =
         move_pack_aside(&dest, alias).inspect_err(|_| make_tree_writable(stage_dir.path()))?;
     let stage_path = stage_dir.keep();
-    if let Err(error) = fs::rename(&stage_path, &dest) {
+    if let Err(error) = rename_pack(&stage_path, &dest) {
         make_tree_writable(&stage_path);
         let _ = fs::remove_dir_all(&stage_path);
         if let Some(old) = backup {
-            let _ = fs::rename(&old, &dest);
+            let _ = rename_pack(&old, &dest);
         }
         return Err(new_output::file_error(&dest, &error));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&dest, fs::Permissions::from_mode(0o500));
     }
 
     // Record user publisher approval in ~/.config/thinkthen/trust.json; roll back cache on failure.
@@ -1633,7 +1643,7 @@ pub(crate) fn install_pack(
         make_tree_writable(&dest);
         let _ = fs::remove_dir_all(&dest);
         if let Some(old) = backup {
-            let _ = fs::rename(&old, &dest);
+            let _ = rename_pack(&old, &dest);
         }
         return Err(error);
     }

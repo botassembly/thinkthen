@@ -1,16 +1,19 @@
 name: pack-removal-probe
 on: {push: {branches: [diagnostic/pack-removal]}}
-permissions: {contents: read, actions: read}
+permissions: {contents: read}
 jobs:
-  mac:
-    strategy: {fail-fast: false, matrix: {runner: [macos-14, macos-15, macos-26]}}
+  packs:
+    strategy: {fail-fast: false, matrix: {runner: [macos-15, macos-26, ubuntu-24.04, windows-2025]}}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
+    defaults: {run: {shell: bash}}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: |
-          sw_vers; mount | grep -E ' / |/var|Data '
           cargo build --release -p thinkthen --bin thinkthen 2>&1 | tail -3
-          prog=$PWD/target/release/thinkthen; "$prog" --version
+          prog=$(ls $PWD/target/release/thinkthen $PWD/target/release/thinkthen.exe 2>/dev/null | head -1)
+          [ "$RUNNER_OS" = Windows ] && prog=$(cygpath -w "$prog"); "$prog" --version
           python3 scripts/pack-removal-probe.py "$prog" 400 1
           python3 scripts/pack-removal-probe.py "$prog" 1500 8
+      - if: runner.os != 'Windows'
+        run: cargo test -p thinkthen --test thinkthen cli_routine 2>&1 | tail -30
