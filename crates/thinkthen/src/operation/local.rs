@@ -7,7 +7,7 @@ use crate::analysis::{AuditOptions, GoldCase, labels::Answer};
 use crate::{Code, Engine, Error, FunctionName, Question, SimpleQuestion, Toolbox, Usage};
 use serde_json::Value;
 use serde_json::value::RawValue;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// An admitted local operation.
 #[derive(Debug)]
@@ -23,10 +23,11 @@ pub(super) enum Local {
 
 /// The client's totals now.
 pub(super) fn totals(engine: &Engine) -> Result<Value, Error> {
-    let usage = engine.usage();
+    let (usage, cost) = engine.account.snapshot_with_cost();
     encoded(&Totals {
-        cost: engine.account.cost_of(&usage),
         usage,
+        cost: cost.cost,
+        cost_unknown: cost.unknown,
     })
 }
 
@@ -46,11 +47,17 @@ struct UsageRequest {
 struct Totals {
     #[serde(flatten)]
     usage: Usage,
-    /// Dollars so far at the configured prices of the backends the client sent
-    /// to, or null when they differ or some attempt's tokens are unknown.
-    /// Absent when none of them has a price.
+    /// Dollars so far across every backend the client sent to, each attempt
+    /// priced at the backend that served it, or null when an attempt could not
+    /// be priced or the total overflowed. Absent when no backend has a price.
     #[serde(skip_serializing_if = "Option::is_none")]
     cost: Option<Option<f64>>,
+    /// Why `cost` is null: `unknown_price` when an attempt went to an unpriced
+    /// backend, `unknown_tokens` when a per-token attempt lacked token counts,
+    /// or `overflow` when the total exceeded finite range. Absent when `cost`
+    /// is absent or known.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    cost_unknown: BTreeSet<crate::usage::CostUnknown>,
 }
 
 /// Read a question set from its saved JSON text.

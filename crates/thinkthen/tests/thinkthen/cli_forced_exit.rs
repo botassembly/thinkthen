@@ -499,13 +499,17 @@ fn forced_cleanup(signal: &str) {
 }
 
 fn twice(child: &mut Child, notice: &mut impl BufRead, signal: &str, after_first: impl FnOnce()) {
+    first_interrupt(child, notice, signal);
+    after_first();
+    interrupt(child.id(), signal);
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+}
+
+fn first_interrupt(child: &Child, notice: &mut impl BufRead, signal: &str) {
     interrupt(child.id(), signal);
     let mut line = String::new();
     notice.read_line(&mut line).unwrap();
     assert_eq!(line, "thinkthen: cancelling; press Ctrl-C again to exit\n");
-    after_first();
-    interrupt(child.id(), signal);
-    assert_eq!(child.wait().unwrap().code(), Some(130));
 }
 
 fn interrupt(pid: u32, signal: &str) {
@@ -516,4 +520,59 @@ fn interrupt(pid: u32, signal: &str) {
             .unwrap()
             .success()
     );
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn interrupt_while_forking_stops_the_whole_group() {
+    let directory = tempfile::tempdir().unwrap();
+    let toolbox = directory.path().join("run.json");
+    // Keep any survivor from holding the run's output reader open. Each
+    // descendant inherits the stderr socket until it exits.
+    let script = "exec >/dev/null; echo $$ >&2; i=0; while [ $i -lt 150 ]; do sleep 60 & i=$((i+1)); done; wait";
+    fs::write(
+        &toolbox,
+        serde_json::json!({"run": [{"shell": ["/bin/sh", "-c", script]}]}).to_string(),
+    )
+    .unwrap();
+
+    for signals in [1, 2] {
+        for _ in 0..20 {
+            let (reader, writer) = UnixStream::pair().unwrap();
+            reader
+                .set_read_timeout(Some(Duration::from_secs(15)))
+                .unwrap();
+            let mut run = support::command()
+                .args(["run", "--allow-shell"])
+                .arg(&toolbox)
+                .args(["--backend", "stub"])
+                .stdin(Stdio::null())
+                .stderr(Stdio::from(OwnedFd::from(writer)))
+                .spawn()
+                .unwrap();
+            let _deadline = support::deadline(run.id());
+            let mut notice = BufReader::new(reader);
+            let mut line = String::new();
+            notice.read_line(&mut line).unwrap();
+            let group = line.trim().parse::<u32>().unwrap();
+            if signals == 2 {
+                twice(&mut run, &mut notice, "-INT", || {});
+            } else {
+                first_interrupt(&run, &mut notice, "-INT");
+                assert_eq!(run.wait().unwrap().code(), Some(130));
+            }
+            let mut trailing = Vec::new();
+            if let Err(error) = notice.read_to_end(&mut trailing) {
+                let _ = Command::new("/bin/sh")
+                    .args(["-c", "kill -KILL -- -$1", "cleanup", &group.to_string()])
+                    .status();
+                panic!("group {group} held stderr after {signals} interrupt(s): {error}");
+            }
+            assert!(
+                trailing.is_empty(),
+                "{}",
+                String::from_utf8_lossy(&trailing)
+            );
+        }
+    }
 }

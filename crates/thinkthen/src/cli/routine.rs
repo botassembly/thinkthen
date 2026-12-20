@@ -11,7 +11,7 @@ const ROUTINE_INHERITED: &[&str] = &["json", "format", "quiet", "color"];
 
 pub(super) fn command() -> Command {
     Command::new("routine")
-        .about("Install, verify, lock, list, describe, and scaffold Tier 1 routines")
+        .about("Install, remove, verify, lock, list, describe, and scaffold Tier 1 routines")
         .subcommand_required(true)
         .subcommand(
             Command::new("add")
@@ -33,6 +33,11 @@ pub(super) fn command() -> Command {
                         .value_name("DIGEST")
                         .help("Expected SHA-256 archive digest (required for remote URLs)"),
                 ),
+        )
+        .subcommand(
+            Command::new("remove")
+                .about("Remove an installed pack and its trust record")
+                .arg(Arg::new("alias").required(true).value_name("ALIAS")),
         )
         .subcommand(
             Command::new("init")
@@ -129,12 +134,20 @@ pub(super) fn run(args: &ArgMatches, cancel: &Cancel) -> Result<u8, Error> {
     let cwd = std::env::current_dir()
         .map_err(|_| super::local("the current directory could not be read"))?;
 
+    let on_wait = || {
+        if !output.quiet {
+            let _ = writeln!(
+                io::stderr().lock(),
+                "thinkthen: waiting for another pack install or removal to release trust.lock"
+            );
+        }
+    };
     match action {
         "add" => {
             let alias = required(sub, "alias")?;
             let source = sub.get_one::<String>("source").map(String::as_str);
             let sha256 = sub.get_one::<String>("sha256").map(String::as_str);
-            let receipt = packs::install_pack(alias, source, sha256, cancel)?;
+            let receipt = packs::install_pack(alias, source, sha256, cancel, on_wait)?;
             if output.json {
                 write_json(&receipt, output.quiet, cancel)?;
             } else if !output.quiet {
@@ -147,6 +160,17 @@ pub(super) fn run(args: &ArgMatches, cancel: &Cancel) -> Result<u8, Error> {
                     receipt.lockfile_sha256
                 )
                 .map_err(|error| super::output_error(error, cancel))?;
+            }
+            Ok(0)
+        }
+        "remove" => {
+            let alias = required(sub, "alias")?;
+            packs::remove_pack(alias, cancel, on_wait)?;
+            if output.json {
+                write_json(&serde_json::json!({"alias": alias}), output.quiet, cancel)?;
+            } else if !output.quiet {
+                writeln!(io::stdout().lock(), "removed pack `{alias}`")
+                    .map_err(|error| super::output_error(error, cancel))?;
             }
             Ok(0)
         }

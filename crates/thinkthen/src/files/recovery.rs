@@ -69,6 +69,12 @@ impl Journal {
     }
 
     pub(crate) fn instruction(&self) -> String {
+        if self.emitted == 0 {
+            return format!(
+                "no completed answers in recovery file {}",
+                self.path.display()
+            );
+        }
         format!(
             "completed answers retained at {}; export with thinkthen recover FILE",
             self.path.display()
@@ -76,13 +82,8 @@ impl Journal {
     }
 
     pub(crate) fn retained_error(&self, error: crate::Error) -> crate::Error {
-        let mut retained = crate::Error::from_contract(
-            error.code(),
-            format!(
-                "{error}; completed answers retained at {}; export with thinkthen recover FILE",
-                self.path.display()
-            ),
-        );
+        let mut retained =
+            crate::Error::from_contract(error.code(), format!("{error}; {}", self.instruction()));
         retained.source = error.source;
         retained.http_status = error.http_status;
         retained

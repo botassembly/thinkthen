@@ -285,6 +285,7 @@ impl BackendTable {
                 base,
                 key: None,
                 adapter,
+                price: entry.price,
             })
         } else {
             None
@@ -295,7 +296,6 @@ impl BackendTable {
             remote,
             model: model.to_owned(),
             limits: entry.limits,
-            price: entry.price,
             images: entry.images,
         })
     }
@@ -379,7 +379,6 @@ pub(crate) struct Backend {
     remote: Option<Remote>,
     model: String,
     limits: crate::Limits,
-    price: Option<crate::BackendPrice>,
     images: Option<bool>,
 }
 
@@ -388,6 +387,7 @@ pub(crate) struct Remote {
     base: String,
     pub(crate) key: Option<Key>,
     pub(crate) adapter: Adapter,
+    pub(crate) price: Option<crate::BackendPrice>,
 }
 
 impl Backend {
@@ -421,7 +421,7 @@ impl Backend {
     }
 
     pub(crate) fn price(&self) -> Option<crate::BackendPrice> {
-        self.price
+        self.remote.as_ref().and_then(|remote| remote.price)
     }
 
     pub(crate) fn name(&self) -> &str {

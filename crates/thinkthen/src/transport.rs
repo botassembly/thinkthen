@@ -172,10 +172,12 @@ pub(crate) fn post(
         } else {
             request
         };
-        let mut attempt = account.begin(body.len(), reason).map_err(|error| Refused {
-            error,
-            too_large: false,
-        })?;
+        let mut attempt = account
+            .begin(body.len(), reason, backend.price)
+            .map_err(|error| Refused {
+                error,
+                too_large: false,
+            })?;
         let sent = request
             .header("content-type", "application/json")
             .header("authorization", &format!("Bearer {}", key.as_str()))

@@ -8,6 +8,8 @@
 #include "duckdb/planner/operator/logical_extension_operator.hpp"
 #include "duckdb/planner/operator/logical_get.hpp"
 #include "duckdb/execution/physical_plan_generator.hpp"
+#include "duckdb/function/cast/cast_function_set.hpp"
+#include "duckdb/function/scalar_function.hpp"
 #include "duckdb/parallel/meta_pipeline.hpp"
 #include "duckdb/parallel/pipeline.hpp"
 #include "thinkthen_sql.h"
@@ -165,6 +167,34 @@ template <int Option> void Configure(ClientContext &context, SetScope scope, Val
     if (scope == SetScope::GLOBAL) throw InvalidInputException("usage.option: ThinkThen settings are session-only");
     context.registered_state->GetOrCreate<Session>("thinkthen")->Configure(SettingKey(Option), value);
 }
+// Cast one value. A cast's local state can own the text its result points to, as the state of
+// DuckDB's JSON cast does, so copy the value out before that state goes. Value::CastAs and
+// Value::DefaultCastAs free the state first, so nothing here calls them.
+Value CastValue(CastFunctionSet &set, GetCastFunctionInput &input, const Value &value, const LogicalType &type) {
+    auto cast = set.GetCastFunction(value.type(), type, input);
+    unique_ptr<FunctionLocalState> state;
+    if (cast.HasInitLocalState()) {
+        CastLocalStateParameters parameters(input.context, cast.GetCastData());
+        state = cast.InitLocalState(parameters);
+    }
+    Vector source(value, count_t(1));
+    Vector result(type);
+    string error;
+    CastParameters parameters(cast.GetCastData(), false, &error, state.get());
+    if (!cast.Cast(source, result, 1, parameters)) throw InvalidInputException("Failed to cast value: %s", error);
+    return result.GetValue(0);
+}
+// With the casts this database has, its JSON functions' among them.
+Value DatabaseCast(ClientContext &context, const Value &value, const LogicalType &type) {
+    GetCastFunctionInput input(context);
+    return CastValue(CastFunctionSet::Get(context), input, value, type);
+}
+// With only the casts built into DuckDB.
+Value BuiltInCast(const Value &value, const LogicalType &type) {
+    CastFunctionSet set;
+    GetCastFunctionInput input;
+    return CastValue(set, input, value, type);
+}
 string Write(yyjson_val *value) {
     size_t length = 0;
     auto text = yyjson_val_write(value, 0, &length);
@@ -203,17 +233,17 @@ string Complete(yyjson_val *value, const LogicalType &type) {
 }
 // A nested value comes as JSON text; DuckDB's JSON functions give it the column's type.
 Value Nested(ClientContext &context, const string &text, const LogicalType &type) {
-    auto json = Value(text).DefaultCastAs(LogicalType::JSON());
+    auto json = BuiltInCast(Value(text), LogicalType::JSON());
     if (type == LogicalType::JSON()) return json;
-    try { return json.CastAs(context, type); }
+    try { return DatabaseCast(context, json, type); }
     catch (const Exception &) {}
     Document doc(yyjson_read(text.data(), text.size(), 0), yyjson_doc_free);
     if (!doc) throw InvalidInputException("usage.abi: the library gave a value that is not JSON");
-    return Value(Complete(yyjson_doc_get_root(doc.get()), type)).DefaultCastAs(LogicalType::JSON()).CastAs(context, type);
+    return DatabaseCast(context, BuiltInCast(Value(Complete(yyjson_doc_get_root(doc.get()), type)), LogicalType::JSON()), type);
 }
 Value Scalar(const Value &value, const LogicalType &type) {
     if (value.type() == type) return value;
-    try { return value.DefaultCastAs(type); }
+    try { return BuiltInCast(value, type); }
     catch (const Exception &) { throw InvalidInputException("usage.abi: the library gave %s, which is not a %s", value.ToString(), type.ToString()); }
 }
 // One finished column of a row, as the library gives it, in the column's DuckDB type.
@@ -595,7 +625,7 @@ void CallScan(ClientContext &context, TableFunctionInput &data, DataChunk &outpu
         auto status = thinkthen_sql_call_poll_json(state.call.get(), count ? 0 : 20, Interrupted, &context, &result.value, &error.value);
         if (context.IsInterrupted()) { state.call.reset(); throw InterruptException(); }
         Checked(status, error);
-        if (status == THINKTHEN_OK) { output.data[0].Append(Value(Text(result.value)).DefaultCastAs(LogicalType::JSON())); ++count; }
+        if (status == THINKTHEN_OK) { output.data[0].Append(BuiltInCast(Value(Text(result.value)), LogicalType::JSON())); ++count; }
         else if (status == THINKTHEN_NEEDS_INPUT) thinkthen_sql_call_end_input(state.call.get());
         else if (status == THINKTHEN_END) state.ended = true;
         else if (count) break;

@@ -2619,63 +2619,79 @@ fn multi_step_later_step_auth_error_keeps_finished_records_without_partial_answe
             }
         }
     }
+}
 
-    // Case C: A 401 in step 1 still returns zero rows, even when a record failed projection
-    // before any request and earlier step-1 records answered cleanly.
-    let step1_401 = Loopback::start(|request| {
-        let body: Value = request.json().unwrap_or_default();
-        if body.to_string().contains("TRIGGER_401") {
-            return Reply::json(401, &json!({"error": {"message": "unauthorized"}}));
-        }
-        Reply::json(200, &answer_all_questions(&body, |_| false))
-    })
-    .unwrap();
-    let mut step1_records =
-        vec![json!({"id": "bad", "finding": "melanoma", "stored_status": "present"})];
-    for i in 0..17 {
-        step1_records.push(json!({
-            "id": format!("clean_{i:02}"),
-            "quote": format!("CLEAN_{i:02}"),
-            "finding": "melanoma",
-            "stored_status": "present"
-        }));
-    }
-    step1_records.push(json!({
-        "id": "trigger",
-        "quote": "TRIGGER_401",
-        "finding": "melanoma",
-        "stored_status": "present"
-    }));
-    let (rows, error) = drain_until_end(
-        allowed
-            .call(
-                &json!({
-                    "operation": "routine",
-                    "action": "run",
-                    "id": "std:dq/negated-limit",
-                    "records": step1_records
-                })
-                .to_string(),
-                || {
-                    Settings::default()
-                        .with_backend(BackendName::SystemOne)
-                        .url(step1_401.base())
-                        .api_key(Key::new(loopback::KEY).unwrap())
-                        .model("routine-test-1")
-                        .batch(1_u64.try_into().unwrap())
-                        .retry(Retry::new(0, Duration::ZERO, Duration::from_secs(30)).unwrap())
-                        .engine(|_| None)
-                },
-                Language::Rust,
-                OffsetUnit::Utf8,
+#[test]
+fn multi_step_first_step_auth_error_keeps_only_finished_records_after_an_answer() {
+    let mut reg = RoutineRegistry::new();
+    reg.register("std:dq/negated-limit", &negated_like_routine_json())
+        .unwrap();
+    let allowed = Allowed::serving()
+        .routines(true)
+        .routine_registry(Arc::new(reg));
+
+    // A projection failure alone must not count as an answer. With batch size one,
+    // 18 requests exceed the 16-slot reorder window, so both the clean record and
+    // a record needing step two have reached the routine before the rejection.
+    for (before, status) in [(0, 401_u16), (18, 401), (18, 403)] {
+        let server = Loopback::start(move |request| {
+            let body: Value = request.json().unwrap();
+            if body.to_string().contains("REJECT") {
+                return Reply::json(status, &json!({"error": "invalid key"}));
+            }
+            Reply::json(
+                200,
+                &answer_all_questions(&body, |text| text.contains("YES_")),
             )
-            .unwrap(),
-    );
-    assert!(
-        rows.is_empty(),
-        "step 1 auth refusal must return zero rows, got {rows:?}"
-    );
-    let error = error.expect("step 1 auth refusal must end the run");
-    assert_eq!(error.code(), Code::BackendStatus);
-    assert_eq!(error.http_status(), Some(401));
+        })
+        .unwrap();
+        let mut records = vec![json!({
+            "id": "bad", "finding": "melanoma", "stored_status": "present"
+        })];
+        for i in 0..=before {
+            let quote = if i == before {
+                "REJECT".to_owned()
+            } else if i == 0 {
+                "CLEAN".to_owned()
+            } else {
+                format!("YES_{i}")
+            };
+            records.push(json!({
+                "id": i.to_string(),
+                "quote": quote,
+                "finding": "melanoma",
+                "stored_status": "present"
+            }));
+        }
+        let request = json!({
+            "operation": "routine",
+            "action": "run",
+            "id": "std:dq/negated-limit",
+            "records": records
+        });
+        let (rows, error) = drain_until_end(
+            allowed
+                .call(
+                    &request.to_string(),
+                    || loopback_engine(&server),
+                    Language::Rust,
+                    OffsetUnit::Utf8,
+                )
+                .unwrap(),
+        );
+        let error = error.expect("step 1 auth refusal must end the run");
+        assert_eq!(error.code(), Code::BackendStatus);
+        assert_eq!(error.http_status(), Some(status));
+        if before == 0 {
+            assert!(rows.is_empty(), "{rows:?}");
+        } else {
+            assert_eq!(rows.len(), 2, "{rows:?}");
+            assert_eq!(rows[0]["position"], 1);
+            assert_eq!(rows[0]["error"]["code"], "record.missing");
+            assert_eq!(rows[1]["position"], 2);
+            assert_eq!(rows[1]["status"], "answered");
+            assert_eq!(rows[1]["answer"]["flag"]["answer"], false);
+            assert!(rows[1]["answer"].get("why").is_none());
+        }
+    }
 }

@@ -59,7 +59,7 @@ pub(crate) const LOCKFILE_NAME: &str = "thinkthen.lock.json";
 /// User-owned trust store inside `$XDG_CONFIG_HOME/thinkthen/`.
 const TRUST_FILE_NAME: &str = "trust.json";
 
-/// Advisory lock file serializing concurrent pack installs updating `trust.json`.
+/// Advisory lock file serializing updates to `trust.json`.
 const TRUST_LOCK_NAME: &str = "trust.lock";
 
 /// Project-scoped requested pack list (zero-trust: refs & revisions only).
@@ -577,7 +577,7 @@ fn load_trust_store() -> Result<TrustStore, Error> {
     Ok(store)
 }
 
-fn lock_trust_store() -> Result<File, Error> {
+fn lock_trust_store(cancel: &Cancel, on_wait: impl FnOnce()) -> Result<File, Error> {
     let trust_path = trust_file_path()?;
     let parent = trust_path.parent().ok_or_else(|| {
         crate::core::local("user configuration directory could not be determined")
@@ -616,9 +616,26 @@ fn lock_trust_store() -> Result<File, Error> {
             "trust.lock must be a regular file, not a symlink",
         ));
     }
-    file.lock()
-        .map_err(|error| new_output::file_error(&lock_path, &error))?;
-    Ok(file)
+    let mut notice = Some(on_wait);
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                cancel.complete(Ok(()))?;
+                return Ok(file);
+            }
+            Err(fs::TryLockError::WouldBlock) => {
+                if let Some(notify) = notice.take() {
+                    notify();
+                }
+                if cancel.wait(std::time::Duration::from_millis(100)) {
+                    return Err(crate::retry::cancelled());
+                }
+            }
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(new_output::file_error(&lock_path, &error));
+            }
+        }
+    }
 }
 
 fn save_trust_store(store: &TrustStore) -> Result<(), Error> {
@@ -1245,18 +1262,14 @@ fn make_tree_writable(dir: &Path) {
             }
             if meta.is_dir() {
                 make_tree_writable(&path);
-            } else {
-                #[cfg(unix)]
-                {
-                    use std::os::unix::fs::PermissionsExt;
-                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
-                }
-                #[cfg(not(unix))]
-                {
-                    let mut perms = meta.permissions();
-                    perms.set_readonly(false);
-                    let _ = fs::set_permissions(&path, perms);
-                }
+                continue;
+            }
+            // On Unix only the parent needs write permission to unlink a file.
+            #[cfg(not(unix))]
+            {
+                let mut perms = meta.permissions();
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(&path, perms);
             }
         }
     }
@@ -1315,6 +1328,78 @@ fn with_offline_install_hint(error: Error) -> Error {
     }
 }
 
+fn check_pack_root(meta: &fs::Metadata) -> Result<(), Error> {
+    if is_symlink_or_reparse(meta) || !meta.is_dir() {
+        return Err(Error::from_contract(
+            Code::LocalToolbox,
+            "installed pack root is a symlink or not a directory",
+        ));
+    }
+    Ok(())
+}
+
+// Keep the read-only directory under the same parent until trust.json commits.
+fn move_pack_aside(dest: &Path, alias: &str) -> Result<Option<PathBuf>, Error> {
+    match fs::symlink_metadata(dest) {
+        Ok(meta) if is_symlink_or_reparse(&meta) || !meta.is_dir() => {
+            return Err(Error::from_contract(
+                Code::LocalToolbox,
+                format!("installed pack path `{alias}` is a symlink or not a directory"),
+            ));
+        }
+        Ok(_) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(new_output::file_error(dest, &error)),
+    }
+    let old = dest.with_file_name(format!(".old-{alias}-{}", std::process::id()));
+    // A previous process with the same PID may have left a read-only backup.
+    if fs::symlink_metadata(&old).is_ok() {
+        make_tree_writable(&old);
+        let _ = fs::remove_dir_all(&old);
+    }
+    fs::rename(dest, &old).map_err(|error| new_output::file_error(dest, &error))?;
+    Ok(Some(old))
+}
+
+pub(crate) fn remove_pack(
+    alias: &str,
+    cancel: &Cancel,
+    on_wait: impl FnOnce(),
+) -> Result<(), Error> {
+    validate_pack_alias(alias)?;
+    let _trust_lock = lock_trust_store(cancel, on_wait)?;
+    let mut store = load_trust_store()?;
+    let entry = store.packs.remove(alias).ok_or_else(|| {
+        Error::from_contract(Code::UsageName, format!("pack `{alias}` is not installed"))
+    })?;
+    if entry.cache_dir != alias || store.packs.values().any(|pack| pack.cache_dir == alias) {
+        return Err(Error::from_contract(
+            Code::LocalToolbox,
+            format!(
+                "trust.json does not assign the pack folder `{alias}` exclusively to this alias"
+            ),
+        ));
+    }
+    let root = packs_data_root()?;
+    match fs::symlink_metadata(&root) {
+        Ok(meta) => check_pack_root(&meta)?,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return save_trust_store(&store);
+        }
+        Err(error) => return Err(new_output::file_error(&root, &error)),
+    }
+    let dest = root.join(alias);
+    let Some(old) = move_pack_aside(&dest, alias)? else {
+        return save_trust_store(&store);
+    };
+    if let Err(error) = save_trust_store(&store) {
+        fs::rename(&old, &dest).map_err(|restore| new_output::file_error(&old, &restore))?;
+        return Err(error);
+    }
+    make_tree_writable(&old);
+    fs::remove_dir_all(&old).map_err(|error| new_output::file_error(&old, &error))
+}
+
 /// Install a routine pack from the embedded official `std` archive (100% offline),
 /// an explicit non-redirecting HTTPS/loopback zip URL (with `--sha256`), or a local
 /// directory/zip archive.
@@ -1323,6 +1408,7 @@ pub(crate) fn install_pack(
     source: Option<&str>,
     expected_sha256: Option<&str>,
     cancel: &Cancel,
+    on_wait: impl FnOnce(),
 ) -> Result<InstallReceipt, Error> {
     validate_pack_alias(alias)?;
     let normalized_expected = expected_sha256.map(normalize_sha256).transpose()?;
@@ -1488,7 +1574,7 @@ pub(crate) fn install_pack(
     let lockfile_sha256 = sha256_digest(&lock_bytes);
 
     // Serialize pack publication and trust.json read-modify-write across concurrent installs.
-    let _trust_lock = lock_trust_store()?;
+    let _trust_lock = lock_trust_store(cancel, on_wait)?;
     let mut store = load_trust_store()?;
 
     // Stage and atomically publish into read-only pack data directory.
@@ -1516,37 +1602,9 @@ pub(crate) fn install_pack(
         .map_err(|error| new_output::file_error(stage_dir.path(), &error))?;
 
     let dest = data_root.join(alias);
-    let dest_exists = match fs::symlink_metadata(&dest) {
-        Ok(meta) => {
-            if is_symlink_or_reparse(&meta) || !meta.is_dir() {
-                return Err(Error::from_contract(
-                    Code::LocalToolbox,
-                    format!("installed pack path `{alias}` is a symlink or not a directory"),
-                ));
-            }
-            true
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
-        Err(error) => return Err(new_output::file_error(&dest, &error)),
-    };
-
+    let backup =
+        move_pack_aside(&dest, alias).inspect_err(|_| make_tree_writable(stage_dir.path()))?;
     let stage_path = stage_dir.keep();
-    let backup = if dest_exists {
-        let old = data_root.join(format!(".old-{alias}-{}", std::process::id()));
-        if fs::symlink_metadata(&old).is_ok() {
-            make_tree_writable(&old);
-            let _ = fs::remove_dir_all(&old);
-        }
-        fs::rename(&dest, &old).map_err(|error| {
-            make_tree_writable(&stage_path);
-            let _ = fs::remove_dir_all(&stage_path);
-            new_output::file_error(&dest, &error)
-        })?;
-        Some(old)
-    } else {
-        None
-    };
-
     if let Err(error) = fs::rename(&stage_path, &dest) {
         make_tree_writable(&stage_path);
         let _ = fs::remove_dir_all(&stage_path);
@@ -1611,12 +1669,7 @@ fn load_verified_pack_lockfile(
             format!("installed pack root could not be inspected: {error}"),
         )
     })?;
-    if is_symlink_or_reparse(&data_root_meta) || !data_root_meta.is_dir() {
-        return Err(Error::from_contract(
-            Code::LocalToolbox,
-            "installed pack root is a symlink or not a directory",
-        ));
-    }
+    check_pack_root(&data_root_meta)?;
     let canon_data_root = fs::canonicalize(&data_root).map_err(|error| {
         Error::from_contract(
             Code::LocalToolbox,

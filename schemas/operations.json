@@ -24762,6 +24762,26 @@
     "name": "usage",
     "output": {
       "$defs": {
+        "CostUnknown": {
+          "description": "Why a client's cumulative dollar cost is unknown (`cost: null`).",
+          "oneOf": [
+            {
+              "const": "overflow",
+              "description": "The running dollar total exceeded finite floating-point range.",
+              "type": "string"
+            },
+            {
+              "const": "unknown_price",
+              "description": "At least one attempt went to a backend without a configured price.",
+              "type": "string"
+            },
+            {
+              "const": "unknown_tokens",
+              "description": "At least one attempt on a per-token backend lacked an admitted token count.",
+              "type": "string"
+            }
+          ]
+        },
         "TokenUsage": {
           "description": "Provider-reported tokens, with unavailable finished attempts kept explicit.",
           "properties": {
@@ -24815,12 +24835,20 @@
           "type": "integer"
         },
         "cost": {
-          "description": "Dollars so far at the configured prices of the backends the client sent\nto, or null when they differ or some attempt's tokens are unknown.\nAbsent when none of them has a price.",
+          "description": "Dollars so far across every backend the client sent to, each attempt\npriced at the backend that served it, or null when an attempt could not\nbe priced or the total overflowed. Absent when no backend has a price.",
           "format": "double",
           "type": [
             "number",
             "null"
           ]
+        },
+        "cost_unknown": {
+          "description": "Why `cost` is null: `unknown_price` when an attempt went to an unpriced\nbackend, `unknown_tokens` when a per-token attempt lacked token counts,\nor `overflow` when the total exceeded finite range. Absent when `cost`\nis absent or known.",
+          "items": {
+            "$ref": "#/$defs/CostUnknown"
+          },
+          "type": "array",
+          "uniqueItems": true
         },
         "input_tokens": {
           "$ref": "#/$defs/TokenUsage",

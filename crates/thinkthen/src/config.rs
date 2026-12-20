@@ -26,6 +26,23 @@ impl BackendPrice {
         (self.unpriced(usage) == 0)
             .then(|| self.priced(usage))
             .flatten()
+            .filter(|dollars| dollars.is_finite())
+    }
+
+    /// Dollars for one finished attempt, or `None` when a per-token price lacks
+    /// an admitted token count. May return `+INFINITY` if a large price and
+    /// token count exceed finite floating-point range; the caller treats
+    /// non-finite totals as overflow.
+    pub(crate) fn attempt_cost(self, tokens: (Option<u64>, Option<u64>)) -> Option<f64> {
+        match self {
+            Self::PerCall(price) => Some(price),
+            Self::PerToken { input, output } => {
+                let (Some(input_tokens), Some(output_tokens)) = tokens else {
+                    return None;
+                };
+                Some(input * (input_tokens as f64) + output * (output_tokens as f64))
+            }
+        }
     }
 
     /// Dollars between two readings of one client: the part its attempts

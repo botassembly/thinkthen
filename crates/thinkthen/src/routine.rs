@@ -1240,6 +1240,7 @@ enum MultiPhase {
         records: Vec<RecordState>,
         step_index: usize,
         step_prepared: bool,
+        received_answer: bool,
         pending_groups: VecDeque<(NonZeroUsize, Vec<usize>)>,
         collected_final: Vec<AnyRow>,
         active: Option<Box<ActiveStep>>,
@@ -1374,6 +1375,7 @@ impl RoutineMulti {
                         records: states,
                         step_index: 0,
                         step_prepared: false,
+                        received_answer: false,
                         pending_groups: VecDeque::new(),
                         collected_final: Vec::new(),
                         active: None,
@@ -1383,6 +1385,7 @@ impl RoutineMulti {
                     records,
                     step_index,
                     step_prepared,
+                    received_answer,
                     pending_groups,
                     collected_final,
                     active,
@@ -1562,7 +1565,8 @@ impl RoutineMulti {
                         Ok(event) => event,
                         Err(error)
                             if error.code() == Code::LocalRequestLimit
-                                || (*step_index > 0 && error.code() != Code::LocalCancelled) =>
+                                || (*step_index > 0 && error.code() != Code::LocalCancelled)
+                                || (*received_answer && error.is_key_rejection()) =>
                         {
                             let finished: Vec<RecordState> = std::mem::take(records)
                                 .into_iter()
@@ -1621,6 +1625,7 @@ impl RoutineMulti {
                                     self.engine.backend().limits(),
                                     running.budget,
                                 );
+                                *received_answer |= spent > 0 && row.error().is_none();
                                 state.asks_used = state.asks_used.saturating_add(spent);
                             }
                             if running.is_filter_stage {

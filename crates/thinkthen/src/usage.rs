@@ -2,6 +2,7 @@
 use crate::retry::CancelWake;
 use crate::{Cancel, Code, Error};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::thread::JoinHandle;
@@ -57,28 +58,103 @@ pub struct Usage {
     pub output_tokens: TokenUsage,
 }
 
+/// Why a client's cumulative dollar cost is unknown (`cost: null`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum CostUnknown {
+    /// The running dollar total exceeded finite floating-point range.
+    Overflow,
+    /// At least one attempt went to a backend without a configured price.
+    UnknownPrice,
+    /// At least one attempt on a per-token backend lacked an admitted token count.
+    UnknownTokens,
+}
+
+/// Cumulative dollar cost and why it is unknown, when any backend has a price.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct CostReport {
+    /// Dollars so far when every attempt was priced and the total is finite,
+    /// `Some(None)` when unknown, or `None` when no backend has a price.
+    pub(crate) cost: Option<Option<f64>>,
+    /// Reasons `cost` is `null`; empty whenever `cost` is absent or known.
+    pub(crate) unknown: BTreeSet<CostUnknown>,
+}
+
+#[derive(Debug, Default)]
+struct State {
+    usage: Usage,
+    cost: CostState,
+}
+
+#[derive(Debug, Default)]
+struct CostState {
+    has_price: bool,
+    sum: f64,
+    compensation: f64,
+    unknown: BTreeSet<CostUnknown>,
+}
+
+impl CostState {
+    fn record_attempt(
+        &mut self,
+        price: Option<crate::BackendPrice>,
+        tokens: (Option<u64>, Option<u64>),
+    ) {
+        let Some(price) = price else {
+            self.unknown.insert(CostUnknown::UnknownPrice);
+            return;
+        };
+        self.has_price = true;
+        match price.attempt_cost(tokens) {
+            Some(dollars) => self.add_dollars(dollars),
+            None => {
+                self.unknown.insert(CostUnknown::UnknownTokens);
+            }
+        }
+    }
+
+    fn add_dollars(&mut self, dollars: f64) {
+        let next = self.sum + dollars;
+        let correction = if self.sum >= dollars {
+            (self.sum - next) + dollars
+        } else {
+            (dollars - next) + self.sum
+        };
+        let compensation = self.compensation + correction;
+        if !(next + compensation).is_finite() {
+            self.unknown.insert(CostUnknown::Overflow);
+            return;
+        }
+        self.sum = next;
+        self.compensation = compensation;
+    }
+
+    fn report(&self) -> CostReport {
+        if !self.has_price {
+            return CostReport::default();
+        }
+        if !self.unknown.is_empty() {
+            return CostReport {
+                cost: Some(None),
+                unknown: self.unknown.clone(),
+            };
+        }
+        CostReport {
+            cost: Some(Some((self.sum + self.compensation).max(0.0))),
+            unknown: BTreeSet::new(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Default)]
 pub(crate) struct Account {
-    usage: Arc<Mutex<Usage>>,
+    state: Arc<Mutex<State>>,
     lifecycle: Arc<Lifecycle>,
     limit: Option<u64>,
-    price: Arc<Mutex<Pricing>>,
     transport_diagnostic: Option<fn(u64, Duration, &Error)>,
     /// The client's account, for an account of one operation's own work, which counts each
     /// of its requests and calls there too: see [`Account::for_operation`].
     client: Option<Box<Account>>,
-}
-/// The prices of the backends that share an account.
-#[derive(Debug, Default)]
-enum Pricing {
-    /// No engine has named its backend's price yet.
-    #[default]
-    Unset,
-    /// Every engine so far sends to backends with this price, or none.
-    One(Option<crate::BackendPrice>),
-    /// Engines send to backends with different prices, so one price cannot
-    /// cover the shared usage.
-    Mixed,
 }
 #[derive(Debug, Default)]
 struct Lifecycle {
@@ -181,14 +257,7 @@ impl Account {
     /// operation's own call on the client is not one it waits for, and another call open on
     /// the client neither delays it nor adds to it.
     pub(crate) fn for_operation(&self) -> Self {
-        Self {
-            usage: Arc::default(),
-            lifecycle: Arc::default(),
-            limit: self.limit,
-            price: self.price.clone(),
-            transport_diagnostic: None,
-            client: Some(Box::new(self.clone())),
-        }
+        self.child(self.limit)
     }
 
     /// An account of one SQL statement's own work on this client: it enforces a fresh
@@ -196,39 +265,38 @@ impl Account {
     /// connection's client.
     #[cfg(feature = "layer")]
     pub(crate) fn for_call_limit(&self, limit: Option<u64>) -> Self {
+        self.child(limit)
+    }
+
+    fn child(&self, limit: Option<u64>) -> Self {
+        let mut state = State::default();
+        state.cost.has_price = self
+            .state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cost
+            .has_price;
         Self {
-            usage: Arc::default(),
+            state: Arc::new(Mutex::new(state)),
             lifecycle: Arc::default(),
             limit,
-            price: self.price.clone(),
             transport_diagnostic: None,
             client: Some(Box::new(self.clone())),
         }
     }
 
-    /// Note the price of a backend an engine on this account sends to.
-    pub(crate) fn set_price(&self, price: Option<crate::BackendPrice>) {
-        let mut pricing = self.price.lock().unwrap_or_else(PoisonError::into_inner);
-        *pricing = match &*pricing {
-            Pricing::Unset => Pricing::One(price),
-            Pricing::One(known) if *known == price => Pricing::One(price),
-            _ => Pricing::Mixed,
-        };
-    }
-    /// Dollars so far when a price is set: absent with no price, and unknown
-    /// when backends with different prices share the usage or the price cannot
-    /// be applied to it, as [`crate::BackendPrice::cost`] says.
-    #[cfg(feature = "command")]
-    pub(crate) fn cost(&self) -> Option<Option<f64>> {
-        self.cost_of(&self.snapshot())
-    }
-    /// Dollars for `usage`, a snapshot of this account, at the prices the
-    /// engines sharing it recorded, as [`Account::cost`] says.
-    pub(crate) fn cost_of(&self, usage: &Usage) -> Option<Option<f64>> {
-        match &*self.price.lock().unwrap_or_else(PoisonError::into_inner) {
-            Pricing::Unset | Pricing::One(None) => None,
-            Pricing::One(Some(price)) => Some(price.cost(usage)),
-            Pricing::Mixed => Some(None),
+    /// Note that a backend attached to this account has a configured price.
+    pub(crate) fn note_price(&self, price: Option<crate::BackendPrice>) {
+        if price.is_none() {
+            return;
+        }
+        self.state
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .cost
+            .has_price = true;
+        if let Some(client) = &self.client {
+            client.note_price(price);
         }
     }
 
@@ -293,17 +361,28 @@ impl Account {
     }
 
     pub(crate) fn snapshot(&self) -> Usage {
+        self.snapshot_with_cost().0
+    }
+
+    pub(crate) fn snapshot_with_cost(&self) -> (Usage, CostReport) {
         drop(self.lifecycle.dropped());
         let calls = self
             .lifecycle
             .calls
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let mut usage = *self.usage.lock().unwrap_or_else(PoisonError::into_inner);
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut usage = state.usage;
         usage.active_calls = *calls;
-        usage
+        (usage, state.cost.report())
     }
-    pub(crate) fn begin(&self, bytes: usize, reason: Reason) -> Result<Attempt, Error> {
+
+    pub(crate) fn begin(
+        &self,
+        bytes: usize,
+        reason: Reason,
+        price: Option<crate::BackendPrice>,
+    ) -> Result<Attempt, Error> {
         let overflow = || {
             Error::from_contract(
                 Code::LocalAccounting,
@@ -312,14 +391,17 @@ impl Account {
         };
         let body_bytes = u64::try_from(bytes).map_err(|_| overflow())?;
         let attempt_number = {
-            let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-            if self.limit.is_some_and(|limit| usage.attempts >= limit) {
+            let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+            if self
+                .limit
+                .is_some_and(|limit| state.usage.attempts >= limit)
+            {
                 return Err(Error::from_contract(
                     Code::LocalRequestLimit,
                     "the client request allowance is exhausted; work is incomplete and no further request was sent",
                 ));
             }
-            let mut next = *usage;
+            let mut next = state.usage;
             next.attempts = next.attempts.checked_add(1).ok_or_else(overflow)?;
             next.request_body_bytes = next
                 .request_body_bytes
@@ -339,29 +421,31 @@ impl Account {
                         .ok_or_else(overflow)?;
                 }
             }
-            *usage = next;
+            state.usage = next;
             next.attempts
         };
         let client = match self
             .client
             .as_deref()
-            .map(|client| client.begin(bytes, reason))
+            .map(|client| client.begin(bytes, reason, price))
             .transpose()
         {
             Ok(client) => client,
             Err(error) => {
                 // Roll back this account's reservation if the parent client refused.
-                let mut usage = self.usage.lock().unwrap_or_else(PoisonError::into_inner);
-                usage.attempts = usage.attempts.saturating_sub(1);
-                usage.request_body_bytes = usage.request_body_bytes.saturating_sub(body_bytes);
-                usage.active_attempts = usage.active_attempts.saturating_sub(1);
+                let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+                state.usage.attempts = state.usage.attempts.saturating_sub(1);
+                state.usage.request_body_bytes =
+                    state.usage.request_body_bytes.saturating_sub(body_bytes);
+                state.usage.active_attempts = state.usage.active_attempts.saturating_sub(1);
                 match reason {
                     Reason::Initial => {}
                     Reason::Status => {
-                        usage.status_retries = usage.status_retries.saturating_sub(1);
+                        state.usage.status_retries = state.usage.status_retries.saturating_sub(1);
                     }
                     Reason::Connection => {
-                        usage.connection_retries = usage.connection_retries.saturating_sub(1);
+                        state.usage.connection_retries =
+                            state.usage.connection_retries.saturating_sub(1);
                     }
                 }
                 return Err(error);
@@ -370,6 +454,7 @@ impl Account {
         Ok(Attempt {
             account: self.clone(),
             client: client.map(Box::new),
+            price,
             tokens: (None, None),
             response: false,
             started: self
@@ -383,6 +468,7 @@ pub(crate) struct Attempt {
     account: Account,
     /// The same attempt on the client's account, for an operation's own account.
     client: Option<Box<Attempt>>,
+    price: Option<crate::BackendPrice>,
     tokens: (Option<u64>, Option<u64>),
     response: bool,
     started: Option<(u64, Instant)>,
@@ -431,15 +517,16 @@ impl Attempt {
 }
 impl Drop for Attempt {
     fn drop(&mut self) {
-        let mut usage = self
+        let mut state = self
             .account
-            .usage
+            .state
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        usage.active_attempts -= 1;
-        usage.responses += u64::from(self.response);
-        usage.input_tokens.add(self.tokens.0);
-        usage.output_tokens.add(self.tokens.1);
+        state.usage.active_attempts -= 1;
+        state.usage.responses += u64::from(self.response);
+        state.usage.input_tokens.add(self.tokens.0);
+        state.usage.output_tokens.add(self.tokens.1);
+        state.cost.record_attempt(self.price, self.tokens);
     }
 }
 
@@ -453,8 +540,8 @@ mod tests {
     #[test]
     fn a_full_count_refuses_another_request_and_another_call() {
         let account = Account::default();
-        account.usage.lock().unwrap().request_body_bytes = u64::MAX;
-        let refused = account.begin(1, Reason::Initial).err();
+        account.state.lock().unwrap().usage.request_body_bytes = u64::MAX;
+        let refused = account.begin(1, Reason::Initial, None).err();
         assert_eq!(
             refused.map(|error| error.code()),
             Some(Code::LocalAccounting)

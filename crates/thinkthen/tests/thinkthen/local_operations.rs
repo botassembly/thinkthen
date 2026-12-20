@@ -454,15 +454,18 @@ fn the_command_runs_usage_and_toolbox_round_trips() {
     assert_eq!(read["questions"]["ready"]["question"], "Ready?");
 }
 
-/// Names the client a child run of the routed-cost test opens. The child's
-/// configuration points its backends at the parent's loopback servers; it
-/// routes one record through two of them, then writes the client's usage
-/// beside its configuration.
+/// Names the client and candidate pair a child run of the routed-cost test
+/// opens. The child's configuration points its backends at the parent's
+/// loopback servers; it routes one record through the two candidates, then
+/// writes the client's usage beside its configuration.
 const ROUTED_CLIENT: &str = "THINKTHEN_TEST_ROUTED_CLIENT";
+const ROUTED_CANDIDATES: &str = "THINKTHEN_TEST_ROUTED_CANDIDATES";
 
 #[test]
 fn usage_prices_routed_calls_at_the_prices_the_client_shares() {
     if let Ok(name) = std::env::var(ROUTED_CLIENT) {
+        let pair = std::env::var(ROUTED_CANDIDATES).unwrap();
+        let (first, second) = pair.split_once(',').unwrap();
         let client = Settings::default()
             .with_backend_name(&name)
             .unwrap()
@@ -471,8 +474,8 @@ fn usage_prices_routed_calls_at_the_prices_the_client_shares() {
         // Every probability is in the band, so the record goes to both.
         let rule = json!({"version": 1, "policy": "cascade", "low": 0.0, "high": 1.0,
             "question": {"function": "decide", "question": "Urgent?"},
-            "candidates": [{"backend": "cheap", "model": "cheap-1"},
-                {"backend": "strong", "model": "strong-1"}]});
+            "candidates": [{"backend": first, "model": format!("{first}-1")},
+                {"backend": second, "model": format!("{second}-1")}]});
         let route = json!({"operation": "route", "rule": rule, "records": ["Ship today."]});
         let mut call = thinkthen::call(
             &route.to_string(),
@@ -493,35 +496,61 @@ fn usage_prices_routed_calls_at_the_prices_the_client_shares() {
         .unwrap();
         return;
     }
-    let cheap = Loopback::answering(|_| json!({"type": "noul", "noul": 0.5})).unwrap();
-    let strong = Loopback::answering(|_| json!({"type": "noul", "noul": 0.5})).unwrap();
-    let route = |server: &Loopback, model: &str, price: Option<f64>| {
+    let plain_reply = Loopback::answering(|_| json!({"type": "noul", "noul": 0.5})).unwrap();
+    let metered_reply = Loopback::start(|request| {
+        let body = request.json().unwrap();
+        let answers = body["questions"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .map(|key| (key.clone(), json!({"type": "noul", "noul": 0.5})))
+            .collect::<serde_json::Map<_, _>>();
+        Reply::json(
+            200,
+            &json!({
+                "model": body["model"],
+                "answers": answers,
+                "usage": {"input_tokens": 100, "output_tokens": 50},
+            }),
+        )
+    })
+    .unwrap();
+    let route = |server: &Loopback, model: &str, prices: Value| {
         let mut route = json!({"format": "systemone", "address": server.base(),
             "model": model, "key_variable": "ROUTED_KEY"});
-        if let Some(price) = price {
-            route["price_per_call"] = json!(price);
+        for (key, value) in prices.as_object().unwrap() {
+            route[key] = value.clone();
         }
         route
     };
-    let usage = |client: &str, strong_price: f64| {
-        let home = tempfile::tempdir().unwrap();
-        std::fs::create_dir(home.path().join("thinkthen")).unwrap();
-        let backends = json!({"backends": {
-            "cheap": route(&cheap, "cheap-1", Some(0.25)),
-            "strong": route(&strong, "strong-1", Some(strong_price)),
-            "plain": route(&cheap, "cheap-1", None),
-        }});
-        std::fs::write(
-            home.path().join("thinkthen/config.json"),
-            backends.to_string(),
-        )
-        .unwrap();
+    let home = tempfile::tempdir().unwrap();
+    std::fs::create_dir(home.path().join("thinkthen")).unwrap();
+    let backends = json!({"backends": {
+        "cheap": route(&plain_reply, "cheap-1", json!({"price_per_call": 0.25})),
+        "same": route(&plain_reply, "same-1", json!({"price_per_call": 0.25})),
+        "strong": route(&plain_reply, "strong-1", json!({"price_per_call": 1.0})),
+        "tokened": route(&metered_reply, "tokened-1", json!({"price_per_input_token": 0.001, "price_per_output_token": 0.002})),
+        "missing": route(&plain_reply, "missing-1", json!({"price_per_token": 0.001})),
+        "plain": route(&plain_reply, "plain-1", json!({})),
+        "plain-two": route(&plain_reply, "plain-two-1", json!({})),
+        "huge": route(&plain_reply, "huge-1", json!({"price_per_call": 1.0e15})),
+        "bigger": route(&plain_reply, "bigger-1", json!({"price_per_call": 2.0e15})),
+        "overflow-a": route(&plain_reply, "overflow-a-1", json!({"price_per_call": 1.0e308})),
+        "overflow-b": route(&plain_reply, "overflow-b-1", json!({"price_per_call": 1.0e308})),
+    }});
+    std::fs::write(
+        home.path().join("thinkthen/config.json"),
+        backends.to_string(),
+    )
+    .unwrap();
+    let usage = |client: &str, first: &str, second: &str| {
         let output = support::isolated(std::env::current_exe().unwrap())
             .args([
                 "--exact",
                 "local_operations::usage_prices_routed_calls_at_the_prices_the_client_shares",
             ])
             .env(ROUTED_CLIENT, client)
+            .env(ROUTED_CANDIDATES, format!("{first},{second}"))
             .env("XDG_CONFIG_HOME", home.path())
             .env("ROUTED_KEY", KEY)
             .output()
@@ -530,19 +559,86 @@ fn usage_prices_routed_calls_at_the_prices_the_client_shares() {
         let totals = std::fs::read_to_string(home.path().join("totals.json")).unwrap();
         serde_json::from_str::<Value>(&totals).unwrap()
     };
+
     // One price on every backend the client sent to: the sum over both.
-    let same = usage("cheap", 0.25);
+    let same = usage("cheap", "cheap", "same");
     assert_eq!(same["attempts"], 2, "{same}");
     assert_eq!(same["cost"], 0.5, "{same}");
-    // Two prices cannot price shared totals, rather than the client's own price for all.
-    let mixed = usage("cheap", 1.0);
+    assert!(same.get("cost_unknown").is_none(), "{same}");
+
+    // Different per-call prices: each attempt is priced at the backend that served it.
+    let mixed = usage("cheap", "cheap", "strong");
     assert_eq!(mixed["attempts"], 2, "{mixed}");
-    assert_eq!(mixed["cost"], Value::Null, "{mixed}");
-    // A client without a price still reports that its routed calls had one.
-    let unpriced = usage("plain", 0.25);
-    assert!(unpriced.get("cost").is_some(), "{unpriced}");
-    assert_eq!(unpriced["cost"], Value::Null, "{unpriced}");
-    assert_eq!(cheap.count() + strong.count(), 6);
+    assert_eq!(mixed["cost"], 1.25, "{mixed}");
+    assert!(mixed.get("cost_unknown").is_none(), "{mixed}");
+
+    // An unpriced client that served no call does not make routed priced calls unknown.
+    let unpriced_client = usage("plain", "cheap", "strong");
+    assert_eq!(unpriced_client["attempts"], 2, "{unpriced_client}");
+    assert_eq!(unpriced_client["cost"], 1.25, "{unpriced_client}");
+    assert!(
+        unpriced_client.get("cost_unknown").is_none(),
+        "{unpriced_client}"
+    );
+
+    // Mixing a per-call backend (no token counts) with a per-token backend sums both.
+    let call_and_token = usage("cheap", "cheap", "tokened");
+    assert_eq!(call_and_token["attempts"], 2, "{call_and_token}");
+    let total = call_and_token["cost"].as_f64().unwrap();
+    assert!((total - 0.45).abs() < 1e-12, "{call_and_token}");
+    assert!(
+        call_and_token.get("cost_unknown").is_none(),
+        "{call_and_token}"
+    );
+
+    // An attempt on a per-token backend with unknown tokens makes cost null and says so.
+    let unknown_tokens = usage("cheap", "cheap", "missing");
+    assert_eq!(unknown_tokens["attempts"], 2, "{unknown_tokens}");
+    assert_eq!(unknown_tokens["cost"], Value::Null, "{unknown_tokens}");
+    assert_eq!(
+        unknown_tokens["cost_unknown"],
+        json!(["unknown_tokens"]),
+        "{unknown_tokens}"
+    );
+
+    // An attempt served by an unpriced backend makes cost null and says so.
+    let unknown_price = usage("cheap", "cheap", "plain");
+    assert_eq!(unknown_price["attempts"], 2, "{unknown_price}");
+    assert_eq!(unknown_price["cost"], Value::Null, "{unknown_price}");
+    assert_eq!(
+        unknown_price["cost_unknown"],
+        json!(["unknown_price"]),
+        "{unknown_price}"
+    );
+
+    // Both causes on one client are reported together.
+    let unknown_both = usage("missing", "missing", "plain");
+    assert_eq!(unknown_both["attempts"], 2, "{unknown_both}");
+    assert_eq!(unknown_both["cost"], Value::Null, "{unknown_both}");
+    assert_eq!(
+        unknown_both["cost_unknown"],
+        json!(["unknown_price", "unknown_tokens"]),
+        "{unknown_both}"
+    );
+
+    // When no backend has a price, cost and cost_unknown stay absent.
+    let no_prices = usage("plain", "plain", "plain-two");
+    assert_eq!(no_prices["attempts"], 2, "{no_prices}");
+    assert!(no_prices.get("cost").is_none(), "{no_prices}");
+    assert!(no_prices.get("cost_unknown").is_none(), "{no_prices}");
+
+    // Very large totals sum accurately and overflow becomes an explicit unknown reason.
+    let large = usage("bigger", "bigger", "huge");
+    assert_eq!(large["attempts"], 2, "{large}");
+    assert_eq!(large["cost"], 3.0e15, "{large}");
+    assert!(large.get("cost_unknown").is_none(), "{large}");
+
+    let overflow = usage("overflow-a", "overflow-a", "overflow-b");
+    assert_eq!(overflow["attempts"], 2, "{overflow}");
+    assert_eq!(overflow["cost"], Value::Null, "{overflow}");
+    assert_eq!(overflow["cost_unknown"], json!(["overflow"]), "{overflow}");
+
+    assert_eq!(plain_reply.count() + metered_reply.count(), 20);
 }
 
 /// How long `work` takes on a thread of its own, failing at five seconds so

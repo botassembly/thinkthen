@@ -378,7 +378,7 @@ fn named_engine(
         .with_backend_name(name)?
         .engine(move |key| variables(key))?;
     engine.account = client.account.clone();
-    client.account.set_price(engine.backend_price());
+    client.account.note_price(engine.backend_price());
     Ok(engine.cancel(cancel.clone()))
 }
 

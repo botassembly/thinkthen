@@ -147,6 +147,8 @@ fn run(
             usage: crate::Usage,
             #[serde(skip_serializing_if = "Option::is_none")]
             cost: Option<Option<f64>>,
+            #[serde(skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+            cost_unknown: std::collections::BTreeSet<crate::usage::CostUnknown>,
         }
         let status = if cancel.is_cancelled() {
             "cancelled"
@@ -155,11 +157,13 @@ fn run(
         } else {
             "failed"
         };
+        let (usage, cost) = account.snapshot_with_cost();
         let summary = Summary {
             kind: "thinkthen.usage/1",
             status,
-            usage: account.snapshot(),
-            cost: account.cost(),
+            usage,
+            cost: cost.cost,
+            cost_unknown: cost.unknown,
         };
         if let Ok(text) = serde_json::to_string(&summary) {
             let _ = writeln!(io::stderr().lock(), "{text}");

@@ -207,6 +207,10 @@ impl Error {
         self
     }
 
+    pub(crate) const fn is_key_rejection(&self) -> bool {
+        matches!(self.http_status, Some(401 | 403))
+    }
+
     pub(crate) const fn is_ask_cap(&self) -> bool {
         self.ask_cap
     }

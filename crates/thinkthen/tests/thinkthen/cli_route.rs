@@ -347,11 +347,11 @@ fn cascade_sends_the_cheap_backends_unsure_band_to_the_strong_backend() {
     );
     let run = json_output(&output);
     assert_eq!(fixture.counts(), (4, 4));
-    // The usage line cannot price calls to two backends at one backend's price.
+    // The usage line sums each attempt at the backend that served it.
     let usage: Value = serde_json::from_slice(&output.stderr).unwrap();
     assert_eq!(usage["kind"], "thinkthen.usage/1", "{usage}");
-    assert!(usage.get("cost").is_some(), "{usage}");
-    assert_eq!(usage["cost"], Value::Null, "{usage}");
+    close(&usage["cost"], 4.0 * 0.001 + 4.0 * 0.01);
+    assert!(usage.get("cost_unknown").is_none(), "{usage}");
     let fit = &run[0]["fit"];
     assert_eq!(fit["policy"], "cascade");
     assert_eq!(fit["rule"]["accuracy"], 1.0, "{fit}");
@@ -697,15 +697,25 @@ fn a_retried_request_leaves_a_per_token_cost_unknown_and_the_run_going() {
     );
     let batch = ["--backend", "cheap", "--batch", "8"];
     for (round, sent) in [(0, 5), (1, 5)] {
-        let run = json_output(
-            &fixture.command(&[&["experiment", "run", "cascade.json"][..], &batch].concat()),
+        let output = fixture.command(
+            &[
+                &["experiment", "run", "cascade.json", "--usage"][..],
+                &batch,
+            ]
+            .concat(),
         );
+        let run = json_output(&output);
+        let usage: Value = serde_json::from_slice(&output.stderr).unwrap();
         assert_eq!(flaky.count(), sent);
         // The first run's retried attempt has no token count; the rerun spends nothing.
         if round == 0 {
             assert!(run[0]["cost"].is_null(), "{}", run[0]);
+            assert_eq!(usage["cost"], Value::Null, "{usage}");
+            assert_eq!(usage["cost_unknown"], json!(["unknown_tokens"]), "{usage}");
         } else {
             close(&run[0]["cost"], 0.0);
+            close(&usage["cost"], 0.0);
+            assert!(usage.get("cost_unknown").is_none(), "{usage}");
         }
         // Four answered requests of 110 tokens each over 32 records.
         let cheap = &run[0]["fit"]["candidates"]["cheap"];

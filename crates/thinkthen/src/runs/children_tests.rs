@@ -111,12 +111,19 @@ fn group_kill_failure_with_stuck_leader_returns_within_limit() {
 #[test]
 fn group_kill_retry_after_reaping_leader_succeeds_when_group_is_killed() {
     let mut child = StubChild::new(
-        vec![group_err(io::ErrorKind::PermissionDenied), Ok(())],
+        vec![
+            group_err(io::ErrorKind::PermissionDenied),
+            Ok(()),
+            Err(io::Error::from_raw_os_error(3)),
+        ],
         None,
         Some(1),
     );
     stop_with(&mut child, Duration::from_secs(1)).unwrap();
-    assert_eq!(child.group_kills, 2);
+    assert_eq!(
+        child.group_kills,
+        if cfg!(target_os = "macos") { 3 } else { 2 }
+    );
     assert_eq!(child.leader_kills, 1);
     assert_eq!(child.wait_calls, 1);
 }
@@ -153,16 +160,52 @@ fn missing_exit_returns_timeout_within_limit() {
 #[test]
 fn exit_after_polling_succeeds_and_second_stop_does_not_rekill() {
     let child = Mutex::new(ManagedChild::new(StubChild::new(
-        vec![Ok(())],
+        vec![Ok(()), Err(io::Error::from_raw_os_error(3))],
         None,
         Some(3),
     )));
     stop_managed(&child, Duration::from_secs(1)).unwrap();
     stop_managed(&child, Duration::from_secs(1)).unwrap();
     let state = child.lock().unwrap();
-    assert_eq!(state.child.group_kills, 1);
+    assert_eq!(
+        state.child.group_kills,
+        if cfg!(target_os = "macos") { 2 } else { 1 }
+    );
     assert_eq!(state.child.leader_kills, 0);
     assert_eq!(state.child.wait_calls, 3);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn group_kill_retries_until_exited_descendants_are_reaped() {
+    let mut child = StubChild::new(
+        vec![
+            Ok(()),
+            Err(io::Error::from_raw_os_error(1)), // EPERM
+            Err(io::Error::from_raw_os_error(1)),
+            Err(io::Error::from_raw_os_error(3)), // ESRCH
+        ],
+        None,
+        Some(1),
+    );
+    assert_eq!(
+        stop_with(&mut child, Duration::from_secs(1)).unwrap(),
+        exited()
+    );
+    assert_eq!(child.group_kills, 4);
+    assert_eq!(child.leader_kills, 0);
+    assert_eq!(child.wait_calls, 1);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn persistent_group_after_leader_exit_times_out() {
+    // The stub keeps accepting group kills without ever reporting ESRCH.
+    let mut child = StubChild::new(vec![], None, Some(1));
+    let error = stop_with(&mut child, Duration::ZERO).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    assert_eq!(child.group_kills, 2);
+    assert_eq!(child.wait_calls, 1);
 }
 
 fn exited_command() -> std::process::Command {

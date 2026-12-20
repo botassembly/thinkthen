@@ -174,7 +174,7 @@ pub(super) fn client(
         .attempt_timeout_seconds(value(matches, "timeout"))?
         .engine(|key| std::env::var(key).ok())?;
     engine.account = account.clone();
-    account.set_price(engine.backend_price());
+    account.note_price(engine.backend_price());
     Ok(engine)
 }
 

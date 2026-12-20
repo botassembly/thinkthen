@@ -71,6 +71,25 @@ assert len(actual) == 1 and actual[0]['status'] == 'failed' and actual[0]['error
 json_query = "SELECT json_transform('{\"a\":[1,2]}', '{\"a\":[\"INTEGER\"]}').a[2] AS transformed, ('{\"a\":[1,2]}'::JSON::STRUCT(a INTEGER[])).a[2] AS converted"
 output = subprocess.check_output([str(cli), '-unsigned', '-json', '-init', '/dev/null', ':memory:', prefix + json_query], env=env, text=True)
 assert json.loads(output) == [{'transformed': 2, 'converted': 2}], output
+# Nested text is right when freed memory is overwritten at once. DuckDB's JSON cast keeps its
+# text in memory it frees with its local state, so a value read later comes back as filler.
+# An annotate answer takes the plain cast; its detail leaves fields out and takes the second.
+choices = ['the billing and refunds team', 'the shipping and returns team']
+questions = {'team': {'function': 'choose', 'question': 'Which team owns this?', 'choices': choices}}
+nested = ("SELECT to_json(t)::VARCHAR AS result FROM (SELECT answer, detail, source FROM thinkthen_annotate("
+          "(SELECT 'Please refund the duplicate charge.' AS record), questions := " + quote(json.dumps(questions)) + '::JSON)) t')
+overwrite, confirmation = (({'MallocScribble': '1', 'MallocDebugReport': 'stderr'}, 'scribbl') if sys.platform == 'darwin' else
+                           ({'DUCKDB_JE_MALLOC_CONF': 'junk:true,confirm_conf:true'}, 'junk:true'))
+overwritten = subprocess.run([str(cli), '-unsigned', '-json', '-init', '/dev/null', ':memory:', prefix + nested],
+                             env={**env, **overwrite}, capture_output=True, text=True, errors='replace')
+# The allocator names the setting it took, so a renamed one fails here.
+assert confirmation in overwritten.stderr, overwritten.stderr
+assert overwritten.returncode == 0, (overwritten.returncode, overwritten.stderr)
+nested_row = json.loads(json.loads(overwritten.stdout)[0]['result'])
+team = nested_row['detail']['team']
+assert nested_row['answer']['team'] in choices and team['answer'] == nested_row['answer']['team'], nested_row
+assert sorted(team['detail']['labels']) == choices and team['function'] == 'choose', nested_row
+assert re.fullmatch('[0-9a-f]{64}', nested_row['source']['question_identity']), nested_row
 statements = (root / 'databases/duckdb/examples/all-ten.sql').read_text().splitlines()
 counts = (1, 1, 1, 1, 0, 2, 1, 1, 1, 1)
 for statement, count in zip(statements, counts, strict=True):

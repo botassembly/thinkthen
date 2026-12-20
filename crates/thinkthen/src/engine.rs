@@ -310,9 +310,7 @@ impl Engine {
             Err(refused) if refused.error.code() == crate::Code::LocalAccounting => {
                 Err(refused.error)
             }
-            Err(refused) if matches!(refused.error.http_status(), Some(401 | 403)) => {
-                Err(refused.error)
-            }
+            Err(refused) if refused.error.is_key_rejection() => Err(refused.error),
             Err(refused) if refused.too_large && matches!(split, Split::Allowed) => {
                 if let Some((left, right)) = request.split() {
                     let mut answers = self.send(left, url, Split::Spent)?;

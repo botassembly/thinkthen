@@ -1114,6 +1114,10 @@ fn review_hardening_sha256_mismatch_symlinks_two_pack_ambiguity_and_trust_rollba
         assert_eq!(support::reported(&sym_root), "local.toolbox");
         assert_eq!(server.count(), 0);
 
+        let refused = home.run(&["routine", "remove", "std"]);
+        assert_eq!(support::reported(&refused), "local.toolbox");
+        assert!(outside_pack.join("thinkthen.lock.json").is_file());
+
         // Symlinked local `./routines/dq/phi-leak.json` is refused on unqualified resolution.
         let home = EnvHome::new();
         let outside_routine = home.root.path().join("outside-phi.json");
@@ -1211,6 +1215,8 @@ fn review_hardening_sha256_mismatch_symlinks_two_pack_ambiguity_and_trust_rollba
         .unwrap();
         let cfg_dir = home.config.join("thinkthen");
         std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o500)).unwrap();
+        let remove_fail = home.run(&["routine", "remove", "std"]);
+        assert!(!remove_fail.status.success(), "{remove_fail:?}");
         let upgrade_fail = home.run(&["routine", "add", "std", src_v2.to_str().unwrap()]);
         std::fs::set_permissions(&cfg_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
         assert!(!upgrade_fail.status.success(), "{upgrade_fail:?}");
@@ -3155,104 +3161,108 @@ fn parallel_routine_add_under_different_aliases_trusts_all_packs_and_cleans_up_t
 }
 
 #[test]
-fn multi_step_routine_csv_later_step_auth_error_recovers_finished_rows() {
+fn multi_step_routine_csv_auth_error_recovers_finished_rows() {
     let home = EnvHome::new();
     assert!(home.run(&["routine", "add", "std"]).status.success());
 
-    let server = Loopback::start(|request| {
-        let body: Value = request.json().unwrap_or_default();
-        let raw = body.to_string();
-        if raw.contains("family_history") {
-            return Reply::json(401, &json!({"error": {"message": "invalid key"}}));
+    for (trigger, expected) in [
+        ("quote", vec![]),
+        ("REJECT", vec![1, 4, 6]),
+        ("family_history", vec![1, 4, 6, 24]),
+    ] {
+        let server = Loopback::start(move |request| {
+            let body: Value = request.json().unwrap_or_default();
+            let raw = body.to_string();
+            if raw.contains(trigger) {
+                return Reply::json(401, &json!({"error": {"message": "invalid key"}}));
+            }
+            let answers: serde_json::Map<String, Value> = body
+                .get("questions")
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .map(|(name, q)| {
+                    let text = q["instructions"].as_str().unwrap_or("");
+                    let prob = if text.contains("YES") { 0.95 } else { 0.05 };
+                    (name.clone(), json!({"type": "noul", "noul": prob}))
+                })
+                .collect();
+            Reply::json(
+                200,
+                &json!({"model": body.get("model"), "answers": answers}),
+            )
+        })
+        .unwrap();
+
+        let case_dir = home.work.join(trigger);
+        std::fs::create_dir_all(&case_dir).unwrap();
+        let csv_path = case_dir.join("notes.csv");
+        let mut csv = String::from("id,quote,finding,stored_status\n");
+        for i in 1..=24 {
+            let quote = match i {
+                1 | 4 | 6 => "CLEAN",
+                24 => "REJECT",
+                _ => "YES",
+            };
+            csv.push_str(&format!("{i},{quote} quote {i},melanoma,present\n"));
         }
-        let answers: serde_json::Map<String, Value> = body
-            .get("questions")
-            .and_then(Value::as_object)
-            .into_iter()
-            .flatten()
-            .map(|(name, q)| {
-                let text = q["instructions"].as_str().unwrap_or("");
-                let prob = if text.contains("YES") { 0.95 } else { 0.05 };
-                (name.clone(), json!({"type": "noul", "noul": prob}))
-            })
+        std::fs::write(&csv_path, csv).unwrap();
+
+        let out = home.run_on(
+            &server,
+            &[
+                "run",
+                "std:dq/negated-stored-present",
+                csv_path.to_str().unwrap(),
+                "--batch",
+                "1",
+            ],
+            b"",
+        );
+        assert_eq!(out.status.code(), Some(6), "{out:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("backend.status"),
+            "expected backend.status on stderr: {stderr}"
+        );
+        let rec_files = recovery_files_in(&case_dir);
+        assert_eq!(
+            rec_files.len(),
+            1,
+            "expected one recovery file in {case_dir:?}, stderr={stderr}"
+        );
+        assert!(
+            stderr.contains(&rec_files[0].display().to_string()),
+            "stderr must name the recovery file: {stderr}"
+        );
+
+        assert_eq!(
+            stderr.contains("completed answers retained"),
+            !expected.is_empty(),
+            "{stderr}"
+        );
+        let recovered = home.run(&["recover", rec_files[0].to_str().unwrap()]);
+        assert_eq!(recovered.status.code(), Some(0), "{recovered:?}");
+        let rows: Vec<Value> = String::from_utf8_lossy(&recovered.stdout)
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
             .collect();
-        Reply::json(
-            200,
-            &json!({"model": body.get("model"), "answers": answers}),
-        )
-    })
-    .unwrap();
-
-    let case_dir = home.work.join("csv-401");
-    std::fs::create_dir_all(&case_dir).unwrap();
-    let csv_path = case_dir.join("notes.csv");
-    std::fs::write(
-        &csv_path,
-        concat!(
-            "id,quote,finding,stored_status\n",
-            "1,\"CLEAN quote 1\",melanoma,present\n",
-            "2,\"YES quote 2\",melanoma,present\n",
-            "3,\"YES quote 3\",melanoma,present\n",
-            "4,\"CLEAN quote 4\",melanoma,present\n",
-            "5,\"YES quote 5\",melanoma,present\n",
-            "6,\"CLEAN quote 6\",melanoma,present\n",
-        ),
-    )
-    .unwrap();
-
-    let out = home.run_on(
-        &server,
-        &[
-            "run",
-            "std:dq/negated-stored-present",
-            csv_path.to_str().unwrap(),
-            "--batch",
-            "1",
-        ],
-        b"",
-    );
-    assert_eq!(out.status.code(), Some(6), "{out:?}");
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(
-        stderr.contains("backend.status"),
-        "expected backend.status on stderr: {stderr}"
-    );
-    let rec_files = recovery_files_in(&case_dir);
-    assert_eq!(
-        rec_files.len(),
-        1,
-        "expected one recovery file in {case_dir:?}, stderr={stderr}"
-    );
-    assert!(
-        stderr.contains(&rec_files[0].display().to_string()),
-        "stderr must name the recovery file: {stderr}"
-    );
-
-    let recovered = home.run(&["recover", rec_files[0].to_str().unwrap()]);
-    assert_eq!(recovered.status.code(), Some(0), "{recovered:?}");
-    let rows: Vec<Value> = String::from_utf8_lossy(&recovered.stdout)
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    let positions: Vec<u64> = rows
-        .iter()
-        .map(|row| row["position"].as_u64().unwrap())
-        .collect();
-    assert_eq!(
-        positions,
-        vec![1, 4, 6],
-        "expected only the 3 finished rows in recovery file, got {rows:?}"
-    );
-    for row in &rows {
-        assert_eq!(row["status"], "answered");
-        assert_eq!(row["answer"]["flag"]["status"], "answered");
-        assert_eq!(row["answer"]["flag"]["answer"], false);
-        assert!(row["answer"].get("why").is_none());
+        let positions: Vec<u64> = rows
+            .iter()
+            .map(|row| row["position"].as_u64().unwrap())
+            .collect();
+        assert_eq!(positions, expected, "{rows:?}");
+        for row in &rows {
+            assert_eq!(row["status"], "answered");
+            assert_eq!(row["answer"]["flag"]["status"], "answered");
+            assert_eq!(row["answer"]["flag"]["answer"], false);
+            assert!(row["answer"].get("why").is_none());
+        }
     }
 }
 
 #[test]
-fn manual_pack_removal_leaves_remaining_packs_listable() {
+fn pack_removal_leaves_remaining_packs_listable() {
     let home = EnvHome::new();
     assert!(home.run(&["routine", "add", "std"]).status.success());
 
@@ -3273,29 +3283,42 @@ fn manual_pack_removal_leaves_remaining_packs_listable() {
     assert!(before_ids.contains(&"std:dq/phi-leak"), "{before_ids:?}");
     assert!(before_ids.contains(&"extra:dq/phi-leak"), "{before_ids:?}");
 
-    // Step 1: make the pack folder writable and delete it.
-    let extra_dir = home.packs_cache().join("extra");
-    support::make_tree_writable(&extra_dir);
-    std::fs::remove_dir_all(&extra_dir).unwrap();
-
-    // Deleting only the folder leaves its trust.json entry behind, so `routine list` fails.
-    let broken = home.run(&["routine", "list"]);
-    assert!(
-        !broken.status.success(),
-        "deleting only the pack folder without trust.json should fail routine list: {broken:?}"
+    // Hold the lock until a previous process's backup matches the child's PID.
+    let lock = std::fs::File::create(home.trust_path().with_file_name("trust.lock")).unwrap();
+    lock.lock().unwrap();
+    let child = home
+        .cmd()
+        .args(["routine", "remove", "extra", "--json"])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let old = home
+        .packs_cache()
+        .join(format!(".old-extra-{}", child.id()));
+    std::fs::create_dir(&old).unwrap();
+    std::fs::write(old.join("thinkthen.lock.json"), "{}").unwrap();
+    let mut permissions = old.metadata().unwrap().permissions();
+    permissions.set_readonly(true);
+    std::fs::set_permissions(&old, permissions).unwrap();
+    drop(lock);
+    let removed = child.wait_with_output().unwrap();
+    assert_eq!(removed.status.code(), Some(0), "{removed:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&removed.stdout).unwrap(),
+        json!({"alias":"extra"})
     );
+    assert!(!home.packs_cache().join("extra").exists());
+    assert_eq!(std::fs::read_dir(home.packs_cache()).unwrap().count(), 1);
+    assert!(extra_src.is_dir());
+    let trust: Value = serde_json::from_slice(&std::fs::read(home.trust_path()).unwrap()).unwrap();
+    assert_eq!(trust["packs"].as_object().unwrap().len(), 1);
+    assert!(trust["packs"]["std"].is_object());
 
-    // Step 2: remove the pack's entry from trust.json.
-    let trust_path = home.trust_path();
-    let mut trust: Value = serde_json::from_slice(&std::fs::read(&trust_path).unwrap()).unwrap();
-    assert!(
-        trust["packs"]
-            .as_object_mut()
-            .unwrap()
-            .remove("extra")
-            .is_some()
-    );
-    std::fs::write(&trust_path, serde_json::to_vec_pretty(&trust).unwrap()).unwrap();
+    let missing = home.run(&["routine", "remove", "extra"]);
+    assert_eq!(missing.status.code(), Some(2), "{missing:?}");
+    assert_eq!(support::reported(&missing), "usage.name");
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("extra"));
 
     // Now `routine list` succeeds for the remaining pack.
     let after = home.run(&["routine", "list", "--json"]);
@@ -3309,4 +3332,50 @@ fn manual_pack_removal_leaves_remaining_packs_listable() {
         .collect();
     assert!(after_ids.contains(&"std:dq/phi-leak"), "{after_ids:?}");
     assert!(!after_ids.contains(&"extra:dq/phi-leak"), "{after_ids:?}");
+
+    assert_eq!(after_ids.len(), before_ids.len() - 1);
+
+    // A previously deleted folder still breaks listing until its approval is removed.
+    let dir = home.packs_cache().join("std");
+    support::make_tree_writable(&dir);
+    std::fs::remove_dir_all(dir).unwrap();
+    assert!(!home.run(&["routine", "list"]).status.success());
+    let stale = home.run(&["routine", "remove", "std"]);
+    assert_eq!(stale.status.code(), Some(0), "{stale:?}");
+    assert!(home.run(&["routine", "list"]).status.success());
+}
+
+#[cfg(unix)]
+#[test]
+fn pack_install_wait_can_be_interrupted_once() {
+    use std::io::{BufRead, BufReader};
+
+    let home = EnvHome::new();
+    let path = home.trust_path().with_file_name("trust.lock");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let lock = std::fs::File::create(path).unwrap();
+    lock.lock().unwrap();
+    let mut child = home
+        .cmd()
+        .args(["routine", "add", "std"])
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _deadline = support::deadline(child.id());
+    let mut stderr = BufReader::new(child.stderr.take().unwrap());
+    let mut notice = String::new();
+    stderr.read_line(&mut notice).unwrap();
+    assert!(
+        notice.contains("waiting") && notice.contains("trust.lock"),
+        "{notice}"
+    );
+    assert!(
+        Command::new("kill")
+            .args(["-INT", &child.id().to_string()])
+            .status()
+            .unwrap()
+            .success()
+    );
+    assert_eq!(child.wait().unwrap().code(), Some(130));
+    assert_no_published_packs(&home);
 }

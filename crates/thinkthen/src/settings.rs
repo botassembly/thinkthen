@@ -605,7 +605,7 @@ impl Settings {
         engine.variables = Arc::new(variable);
         engine.account = crate::usage::Account::new(self.max_requests);
         // A route on this client shares its totals, so its price goes on the record too.
-        engine.account.set_price(engine.backend_price());
+        engine.account.note_price(engine.backend_price());
         Ok(engine)
     }
 }

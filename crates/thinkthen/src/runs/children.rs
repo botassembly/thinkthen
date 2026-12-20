@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 
 const STOP_LIMIT: Duration = Duration::from_secs(3);
 const STOP_POLL: Duration = Duration::from_millis(10);
+#[cfg(target_os = "macos")]
+const EPERM: i32 = 1;
 #[cfg(unix)]
 const ESRCH: i32 = 3;
 #[cfg(windows)]
@@ -144,23 +146,31 @@ pub(super) fn stop_managed<C: Stoppable>(
 }
 
 pub(super) fn stop_with(child: &mut impl Stoppable, limit: Duration) -> io::Result<ExitStatus> {
-    match child.kill_group() {
-        Ok(()) => wait_with_limit(child, limit),
-        Err(error) => {
-            let _ = child.kill_leader();
-            let wait = wait_with_limit(child, limit);
-            if is_no_such_process(&error) {
-                wait
-            } else {
-                match wait {
-                    Ok(status) => match child.kill_group() {
-                        Ok(()) => Ok(status),
-                        Err(retry) if is_no_such_process(&retry) => Ok(status),
-                        Err(retry) => Err(retry),
-                    },
-                    Err(_) => Err(error),
-                }
-            }
+    let first = child.kill_group();
+    if first.is_err() {
+        let _ = child.kill_leader();
+    }
+    let deadline = Instant::now() + limit;
+    let wait = wait_with_limit(child, deadline);
+    let status = match first {
+        Err(error) if is_no_such_process(&error) => return wait,
+        Err(error) => wait.map_err(|_| error)?,
+        Ok(()) if !cfg!(target_os = "macos") => return wait,
+        Ok(()) => wait?,
+    };
+
+    // On macOS a fork can join the group after a successful group kill.
+    // Once the leader is gone, stop any late arrivals until the group is
+    // empty. A descendant can itself be forking, so share the stop deadline.
+    loop {
+        match child.kill_group() {
+            Err(error) if is_no_such_process(&error) => return Ok(status),
+            // macOS can report EPERM while only unreaped descendants remain.
+            #[cfg(target_os = "macos")]
+            Err(error) if error.raw_os_error() == Some(EPERM) => wait_for_poll(deadline)?,
+            Err(error) => return Err(error),
+            Ok(()) if !cfg!(target_os = "macos") => return Ok(status),
+            Ok(()) => wait_for_poll(deadline)?,
         }
     }
 }
@@ -175,21 +185,25 @@ fn is_no_such_process(_error: &io::Error) -> bool {
     false
 }
 
-fn wait_with_limit(child: &mut impl Stoppable, limit: Duration) -> io::Result<ExitStatus> {
-    let deadline = Instant::now() + limit;
+fn wait_with_limit(child: &mut impl Stoppable, deadline: Instant) -> io::Result<ExitStatus> {
     loop {
         if let Some(status) = child.try_wait_leader()? {
             return Ok(status);
         }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return Err(io::Error::new(
-                io::ErrorKind::TimedOut,
-                "timed out waiting for declared command to exit",
-            ));
-        }
-        std::thread::park_timeout(remaining.min(STOP_POLL));
+        wait_for_poll(deadline)?;
     }
+}
+
+fn wait_for_poll(deadline: Instant) -> io::Result<()> {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    if remaining.is_zero() {
+        return Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "timed out waiting for declared command to exit",
+        ));
+    }
+    std::thread::park_timeout(remaining.min(STOP_POLL));
+    Ok(())
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

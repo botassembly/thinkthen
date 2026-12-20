@@ -231,7 +231,7 @@ Four rules keep Tier 1 routines predictable:
 
 - **Exact input disclosure:** Every JSON Pointer referenced by any step must be listed in `required_fields` or `optional_fields`, and every listed field must be used by at least one step. Before calling a model, ThinkThen projects only those declared pointers so undeclared columns never leave your machine. Missing required fields fail cleanly with `record.missing`, blank required fields fail with `record.empty`, and missing optional fields are omitted.
 - **Scalar auto-binding:** When `text_field` is the only required field, scalar input (`--text`, a single pandas or Polars Series, or SQL default text input) binds to `text_field` automatically.
-- **Safe multi-step shapes:** A multi-step routine returns an `annotate`-shaped map keyed by each step `name`. Skipped gated steps are absent from the map (becoming `pd.NA` in pandas and `null` in Polars), and a failed step stays as a failed entry inside the map without aborting the stream. A rejected key (401 or 403) ends the run instead. In a later step, only items with no steps left are returned before the error; in the first step, none are, even if their answers were already paid for. `annotate`, `filter` and `rank` are refused inside gated routines; non-gated filter pipelines declare `"row_cardinality": "filter"` and keep original IDs. A multi-step routine prints nothing until its last step ends, so Ctrl-C loses its answers.
+- **Safe multi-step shapes:** A multi-step routine returns an `annotate`-shaped map keyed by each step `name`. Skipped gated steps are absent from the map (becoming `pd.NA` in pandas and `null` in Polars), and a failed step stays as a failed entry inside the map without aborting the stream. A rejected key (401 or 403) ends the run instead. The routine first returns each item with no steps left, in input order, then reports the error. Within each step, answers are accepted in input order, so one that arrives while an earlier item in that step is still waiting for its reply is lost, and its item is not returned. If the key is rejected before step one's first answer is accepted, you get no results at all, not even for items that failed their input checks. `annotate`, `filter` and `rank` are refused inside gated routines; non-gated filter pipelines declare `"row_cardinality": "filter"` and keep original IDs. Unless an error such as a rejected key ends the run early, a multi-step routine prints nothing until its last step ends, so Ctrl-C loses its answers.
 - **Verification-only `service_identity`:** Inside a `rule` step, `service_identity` (`adapter_path`, `address_digest`, `model`) can only refuse a mismatched run; it never selects a service address or credential. Setting `"distinct": true` inside a routine always uses bounded-window deduplication so large batches never abort after paying for answers.
 
 ## Trust boundary and installation
@@ -254,7 +254,9 @@ thinkthen routine add acme ./local-pack
 
 Archives are streamed under strict caps (32 MiB compressed, 32 MiB expanded, 500 files, 1 MiB per file), reject symlinks and case-folded duplicate paths, pass full Tier 1 admission in memory, write `thinkthen.lock.json`, and publish atomically. At `thinkthen run` time, ThinkThen makes zero network calls to fetch packs: it opens each routine once with `O_NOFOLLOW`, hashes the exact bytes in memory against `thinkthen.lock.json`, and parses that verified buffer.
 
-To remove an installed pack by hand, make its read-only folder under `$XDG_DATA_HOME/thinkthen/packs/<alias>` (`~/.local/share/thinkthen/packs/<alias>` on Linux, `%LOCALAPPDATA%\thinkthen\packs\<alias>` on Windows) writable, delete that folder, and delete the pack's `<alias>` entry from `"packs"` in `~/.config/thinkthen/trust.json` (`$XDG_CONFIG_HOME/thinkthen/trust.json`). Deleting only the folder leaves its entry in `trust.json`, which makes `thinkthen routine list` fail until you remove that entry or install the pack again.
+If another pack install or removal holds the trust lock, ThinkThen tells you it’s waiting. Press Ctrl-C once to cancel the wait.
+
+To remove a pack, run `thinkthen routine remove ALIAS`. For example, `thinkthen routine remove acme` deletes the installed copy and its entry in `trust.json`. Your original `./local-pack` folder stays intact. If you already deleted the installed folder by hand, the same command clears the leftover trust entry.
 
 Need local shell steps alongside questions? Keep those in a strictly local [toolbox](/command-line/toolboxes/) (`thinkthen.json` or `thinkthen/`), which requires affirmative `--allow-shell` consent on the command line and is never installed from remote packs.
 
@@ -330,7 +332,7 @@ FROM thinkthen.run(
 ) AS r;
 ```
 
-In SQLite, DuckDB and PostgreSQL, each database process uses one operator routines directory (`THINKTHEN_SQL_ROUTINES` or PostgreSQL `thinkthen.routines_dir`), and per-query token and dollar usage reporting lives in the command line and language SDKs rather than SQL table outputs until Gateway 0.4.
+In SQLite, DuckDB and PostgreSQL, each database process uses one operator routines directory (`THINKTHEN_SQL_ROUTINES` or PostgreSQL `thinkthen.routines_dir`), and per-query token and dollar usage reporting lives in the command line (`--usage`) and the general call's `usage` operation in the language SDKs rather than SQL table outputs until Gateway 0.4.
 
 See the [SQLite](/sdks/sqlite/), [DuckDB](/sdks/duckdb/) and [PostgreSQL](/sdks/postgresql/) guides for installation and permission setup.
 
