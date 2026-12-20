@@ -11,8 +11,9 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - run: |
           cargo build --release -p thinkthen --bin thinkthen 2>&1 | tail -3
-          prog=$(ls $PWD/target/release/thinkthen $PWD/target/release/thinkthen.exe 2>/dev/null | head -1)
-          [ "$RUNNER_OS" = Windows ] && prog=$(cygpath -w "$prog"); "$prog" --version
+          prog=$PWD/target/release/thinkthen
+          if [ "$RUNNER_OS" = Windows ]; then prog=$(cygpath -w "$prog.exe"); fi
+          "$prog" --version
           python3 scripts/pack-removal-probe.py "$prog" 400 1
           python3 scripts/pack-removal-probe.py "$prog" 1500 8
       - if: runner.os != 'Windows'
